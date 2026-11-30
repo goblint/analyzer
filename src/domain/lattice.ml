@@ -11,8 +11,7 @@ module Pretty = GoblintCil.Pretty
      val in_rel : t -> relation -> t -> bool
    end *)
 
-(* partial order: elements might not be comparable and no bot/top -> join etc. might fail with exception Uncomparable *)
-exception Uncomparable
+(** partial order: elements might not be comparable and no bot/top -> join etc. might fail with exception {!BotValue}/{!TopValue} *)
 module type PO =
 sig
   include Printable.S
