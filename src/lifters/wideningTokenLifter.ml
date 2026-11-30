@@ -175,6 +175,7 @@ struct
 
   let query man (type a) (q: a Queries.t): a Queries.result =
     lift_fun man Fun.const S.query (fun (x) -> x q)
+  let pure man e      = lift_fun man lift'   S.pure   ((|>) e)
   let assign man lv e = lift_fun man lift'   S.assign ((|>) e % (|>) lv)
   let vdecl man v     = lift_fun man lift'   S.vdecl  ((|>) v)
   let branch man e tv = lift_fun man lift'   S.branch ((|>) tv % (|>) e)

@@ -208,6 +208,12 @@ sig
   (** Should {e not} raise {!Deadcode}. *)
   val query : (D.t, G.t, C.t, V.t) man -> 'a Queries.t -> 'a Queries.result
 
+  (** A transfer function which handles the evaluation of an side-effect-less expression, i.e.,
+      it handles program points of the form "exp;"
+
+      @raise Deadcode if resulting state is unreachable. *)
+  val pure: (D.t, G.t, C.t, V.t) man -> exp -> D.t
+
   (** A transfer function which handles the assignment of a rval to a lval, i.e.,
       it handles program points of the form "lval = rval;"
 
@@ -392,6 +398,8 @@ struct
   let finalize () = ()
   (* no inits nor finalize -- only analyses like Mutex, Base, ... need
      these to do postprocessing or other imperative hacks. *)
+
+  let pure man _ = man.local (* TODO: don't ignore by default? *)
 
   let vdecl man _ = man.local
 
