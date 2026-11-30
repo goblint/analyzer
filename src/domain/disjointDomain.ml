@@ -186,7 +186,7 @@ module ProjectiveSetPairwiseMeet (E: Lattice.S) (B: MayEqualSetDomain with type 
                     add m acc
                   else
                     acc
-                with Lattice.Uncomparable ->
+                with Lattice.BotValue -> (* TODO: just handle like normal bot? *)
                   failwith (GobPretty.sprintf "Elements %a and %a are in same bucket, but meet throws!" E.pretty e1 E.pretty e2)
               else if B.may_be_equal e1 e2 then
                 add e1 (add e2 acc)
