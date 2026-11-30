@@ -1,4 +1,4 @@
-// PARAM: --set ana.base.structs.domain keyed
+// PARAM: --enable ana.sv-comp.functions --set ana.base.structs.domain keyed
 // The union u is chosen as the key of the keyed struct domain.
 // Joining structs whose keys are unions with different active fields raised Uncomparable from the meet of the keys,
 // so the code after the join was considered dead.

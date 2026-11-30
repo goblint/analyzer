@@ -1,4 +1,4 @@
-// PARAM: --set ana.base.structs.domain sets --enable ana.int.interval
+// PARAM: --enable ana.sv-comp.functions --set ana.base.structs.domain sets --enable ana.int.interval
 // FIXPOINT
 // Reduced from SV-COMP intel-tdx-module tasks.
 // The struct is a set of two structs whose union members have different active fields.
