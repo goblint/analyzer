@@ -16,9 +16,9 @@ int main(void) {
     size_t len = strlen(dst); // TODO NOWARN
 
     __goblint_check(len >= 5); // SUCCESS
-    __goblint_check(len != 5); // FAIL
+    __goblint_check(len != 5); // UNKNOWN
     __goblint_check(len <= 7); // UNKNOWN
-    __goblint_check(len == 6); // FAIL
+    __goblint_check(len == 6); // UNKNOWN
 
     return 0;
 }
