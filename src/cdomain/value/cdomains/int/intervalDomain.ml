@@ -21,11 +21,10 @@ struct
         Some (Ints_t.zero, unsigned_upper_bound)
     | _ -> Some (range ik)
   let bot () : t = None
-  let bot_of ik : t = bot () (* TODO: improve *)
 
   let show = function None -> "bottom" | Some (x,y) -> "["^Ints_t.to_string x^","^Ints_t.to_string y^"]"
 
-  include Std (struct type nonrec t = t let name = name let top_of = top_of let bot_of = bot_of let show = show let equal = equal end)
+  include Std (struct type nonrec t = t let name = name let top_of = top_of let bot = bot let show = show let equal = equal end)
 
   let equal_to i = function
     | None -> failwith "unsupported: equal_to with bottom"
@@ -180,7 +179,7 @@ struct
 
   let bit f ik i1 i2 =
     match is_bot i1, is_bot i2 with
-    | true, _ | _   , true -> bot_of ik
+    | true, _ | _   , true -> bot ()
     | _ ->
       match to_int i1, to_int i2 with
       | Some x, Some y -> (try of_int ik (f ik x y) |> fst with Division_by_zero -> top_of ik)
@@ -274,7 +273,7 @@ struct
 
   let bit1 f ik i1 f' =
     if is_bot i1 then
-      bot_of ik
+      bot ()
     else
       match to_int i1 with
       | Some x -> of_int ik (f ik x) |> fst
@@ -289,7 +288,7 @@ struct
 
   let shift_right ik i1 i2 =
     match is_bot i1, is_bot i2 with
-    | true, _ | _, true -> (bot_of ik, {underflow=false; overflow=false})
+    | true, _ | _, true -> (bot (), {underflow=false; overflow=false})
     | _, _ ->
       match to_int i1, to_int i2 with
       | Some x, Some y -> (try of_int ik (Ints_t.shift_right x (Ints_t.to_int y)) with Division_by_zero | Invalid_argument _ -> (top_of ik, {underflow=false; overflow=false}))
@@ -303,7 +302,7 @@ struct
   let neg ?no_ov ik = function None -> (None,{underflow=false; overflow=false}) | Some x -> norm ik @@ Some (IArith.neg x)
 
   let binary_op_with_norm ?no_ov op ik x y = match x, y with
-    | None, _ | _, None -> (bot_of ik, {overflow=false; underflow=false})
+    | None, _ | _, None -> (bot (), {overflow=false; underflow=false})
     | Some x, Some y -> norm ik @@ Some (op x y)
 
   let add ?no_ov = binary_op_with_norm IArith.add
@@ -312,7 +311,7 @@ struct
 
   let shift_left ik a b =
     match is_bot a, is_bot b with
-    | true, _ | _   , true -> (bot_of ik, {underflow=false; overflow=false})
+    | true, _ | _   , true -> (bot (), {underflow=false; overflow=false})
     | _ ->
       match a, minimal b, maximal b with
       | Some a, Some bl, Some bu when (Ints_t.compare bl Ints_t.zero >= 0) ->
@@ -323,7 +322,7 @@ struct
       | _              -> (top_of ik,{underflow=true; overflow=true})
 
   let rem ik x y = match x, y with
-    | None, _ | _, None -> bot_of ik
+    | None, _ | _, None -> bot ()
     | Some (xl, xu), Some (yl, yu) ->
       if is_top_of ik x && is_top_of ik y then
         (* This is needed to preserve soundness also on things bigger than int32 e.g.  *)
@@ -345,7 +344,7 @@ struct
 
   let div ?no_ov ik x y =
     match x, y with
-    | None, _ | _, None -> (bot_of ik, {underflow=false; overflow=false})
+    | None, _ | _, None -> (bot (), {underflow=false; overflow=false})
     | Some x, Some y ->
       let (neg, pos) = IArith.div x y in
       let (r, ov) = norm ik (join_no_norm ik neg pos) in (* normal join drops overflow info *)

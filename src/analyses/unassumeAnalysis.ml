@@ -14,6 +14,7 @@ struct
   let name () = "unassume"
 
   module Locator = WitnessUtil.Locator (Node)
+  module FundecH = GobHashtbl.Make (CilType.Fundec)
 
   let location_locator: Locator.t = Locator.create () (* empty default, so don't have to use option everywhere *)
   let loop_locator: Locator.t = Locator.create () (* empty default, so don't have to use option everywhere *)
@@ -59,6 +60,9 @@ struct
         | _ -> ()
       );
 
+    let location_file_hashes = WitnessUtil.FileHashes.of_locator location_locator in
+    let loop_file_hashes = WitnessUtil.FileHashes.of_locator loop_locator in
+
     let yaml = match GobResult.Syntax.(Fpath.of_string (GobConfig.get_string "witness.yaml.unassume") >>= Yaml_unix.of_file) with
       | Ok yaml -> yaml
       | Error (`Msg m) ->
@@ -73,18 +77,25 @@ struct
     NH.clear invs;
 
     let unassume_entry (entry: YamlWitnessType.Entry.t) =
-      let uuid = entry.metadata.uuid in
+      let metadata = entry.metadata in
+      let input_file_hashes = WitnessUtil.FileHashes.of_yaml_metadata metadata in
+      let uuid = metadata.uuid in
       let target_type = YamlWitnessType.EntryType.entry_type entry.entry_type in
 
       let unassume_nodes_invariant ~loc ~nodes ?i inv =
         let msgLoc: M.Location.t = CilLocation loc in
         match InvariantParser.parse_cabs inv with
         | Ok inv_cabs ->
+          (* do parse_cil at most once per function *)
+          let memo = FundecH.create 1 in (* loc should just be in one function *)
+          let parse_cil fundec =
+            InvariantParser.parse_cil inv_parser ~check:false ~fundec ~loc inv_cabs
+          in
 
           Locator.ES.iter (fun n ->
               let fundec = Node.find_fundec n in
 
-              match InvariantParser.parse_cil inv_parser ~check:false ~fundec ~loc inv_cabs with
+              match FundecH.find_or_add_default_delayed ~default:parse_cil memo fundec with
               | Ok inv_exp ->
                 M.debug ~category:Witness ~loc:msgLoc "located invariant to %a: %a" Node.pretty n Cil.d_exp inv_exp;
                 NH.add invs n {exp = inv_exp; token = (uuid, i)}
@@ -101,7 +112,7 @@ struct
       let unassume_invariant_set (invariant_set: YamlWitnessType.InvariantSet.t) =
 
         let unassume_location_invariant ~i (location_invariant: YamlWitnessType.InvariantSet.LocationInvariant.t) =
-          let loc = YamlWitness.loc_of_location location_invariant.location in
+          let loc = YamlWitness.loc_of_location ~file_hashes:location_file_hashes ~input_file_hashes location_invariant.location in
           let inv = location_invariant.value in
           let msgLoc: M.Location.t = CilLocation loc in
 
@@ -113,7 +124,7 @@ struct
         in
 
         let unassume_loop_invariant ~i (loop_invariant: YamlWitnessType.InvariantSet.LoopInvariant.t) =
-          let loc = YamlWitness.loc_of_location loop_invariant.location in
+          let loc = YamlWitness.loc_of_location ~file_hashes:loop_file_hashes ~input_file_hashes loop_invariant.location in
           let inv = loop_invariant.value in
           let msgLoc: M.Location.t = CilLocation loc in
 
@@ -163,6 +174,8 @@ struct
         | Ok entry -> unassume_entry entry
         | Error (`Msg e) -> M.error_noloc ~category:Witness "couldn't parse entry: %s" e
       ) yaml_entries
+
+  let init = Timing.wrap "unassume init" init
 
   (** Precheck leaf expressions of the invariant expression.
       Parts which contradict the current state are dropped to avoid unassuming something unrelated/unintended.

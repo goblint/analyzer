@@ -46,7 +46,6 @@ struct
   let top () = Some (Z.zero, Z.one)
   let top_of ?bitfield ik = Some (Z.zero, Z.one)
   let bot () : t = None
-  let bot_of ik : t = bot ()
 
   let show = function ik -> match ik with
     | None -> "⟂"
@@ -57,7 +56,7 @@ struct
       let c = if a = "" || b = "" then "" else "+" in
       a^c^b
 
-  include Std (struct type nonrec t = t let name = name let top_of = top_of let bot_of = bot_of let show = show let equal = equal end)
+  include Std (struct type nonrec t = t let name = name let top_of = top_of let bot = bot let show = show let equal = equal end)
 
   let is_top x = x = top ()
 
@@ -221,7 +220,7 @@ struct
          not (n =: Z.one) && is_prime' (Z.of_int 2)
        in *)
     match x, y with
-    | None, _ | _, None -> bot_of ik
+    | None, _ | _, None -> bot ()
     | Some (c, m), Some (c', m') when Cil.isSigned ik || c <: Z.zero || c' <: Z.zero -> top_of ik
     | Some (c, m), Some (c', m') ->
       let (_, max_ik) = range ik in
@@ -264,7 +263,7 @@ struct
       c1 *: c2, Z.gcd (c1 *: m2) (Z.gcd (m1 *: c2) (m1 *: m2))
     in
     match x, y with
-    | None, _ | _, None -> bot_of ik
+    | None, _ | _, None -> bot ()
     | Some (c1, m1), Some (c2, m2) when no_ov ->
       Some (no_ov_case (c1, m1) (c2, m2))
     | Some (c1, m1), Some (c2, m2) when m1 =: Z.zero && m2 =: Z.zero && not (Cil.isSigned ik) ->
@@ -289,7 +288,7 @@ struct
       c1 +: c2, Z.gcd m1 m2
     in
     match (x, y) with
-    | None, _ | _, None -> bot_of ik
+    | None, _ | _, None -> bot ()
     | Some a, Some b when no_ov ->
       normalize ik (Some (no_ov_case a b))
     | Some (c1, m1), Some (c2, m2) when m1 =: Z.zero && m2 =: Z.zero && not (Cil.isSigned ik) ->
@@ -312,7 +311,7 @@ struct
       c1 -: c2, Z.gcd m1 m2
     in
     match (x, y) with
-    | None, _ | _, None -> bot_of ik
+    | None, _ | _, None -> bot ()
     | Some a, Some b when no_ov ->
       normalize ik (Some (no_ov_case a b))
     | Some (c1, m1), Some (c2, m2) when m1 =: Z.zero && m2 =: Z.zero ->
@@ -351,7 +350,7 @@ struct
       'Abstract Interpretation and Abstract Domains' written by Stefan Bygde.
       see: http://www.es.mdh.se/pdf_publications/948.pdf *)
   let bit2 f ik x y = match x, y with
-    | None, _ | _, None -> bot_of ik
+    | None, _ | _, None -> bot ()
     | Some (c, m), Some (c', m') ->
       if m =: Z.zero && m' =: Z.zero then Some (f c c', Z.zero)
       else top ()
@@ -359,7 +358,7 @@ struct
   let logor ik x y = bit2 Z.logor ik x y
 
   let logand ik x y =  match x, y with
-    | None, _ | _, None -> bot_of ik
+    | None, _ | _, None -> bot ()
     | Some (c, m), Some (c', m') ->
       if m =: Z.zero && m' =: Z.zero then
         (* both arguments constant *)
@@ -375,7 +374,7 @@ struct
 
   let rem ik x y =
     match x, y with
-    | None, _ | _, None -> bot_of ik
+    | None, _ | _, None -> bot ()
     | Some (c1, m1), Some(c2, m2) ->
       if m2 =: Z.zero then
         if (c2 |: m1) && (c1 %: c2 =: Z.zero || m1 =: Z.zero || not (Cil.isSigned ik)) then
@@ -391,7 +390,7 @@ struct
 
   let div ?(no_ov=false) ik x y =
     match x,y with
-    | None, _ | _, None -> bot_of ik
+    | None, _ | _, None -> bot ()
     | _, x when leq zero x -> top ()
     | Some(c1, m1), Some(c2, m2) when not no_ov && m2 =: Z.zero && c2 =: Z.neg Z.one -> top ()
     | Some(c1, m1), Some(c2, m2) when m1 =: Z.zero && m2 =: Z.zero -> Some (c1 /: c2, Z.zero)
