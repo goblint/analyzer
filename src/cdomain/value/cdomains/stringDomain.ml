@@ -91,7 +91,7 @@ let join x y =
   | Some a, Some b when a = b -> Some a
   | Some a, Some b (* when a <> b *) ->
     match get_string_domain () with
-    | Disjoint -> raise Lattice.Uncomparable
+    | Disjoint -> raise Lattice.TopValue
     | Flat -> None
     | Unit -> assert false
 
@@ -102,7 +102,7 @@ let meet x y =
   | Some a, Some b when a = b -> Some a
   | Some a, Some b (* when a <> b *) ->
     match get_string_domain () with
-    | Disjoint -> raise Lattice.Uncomparable
+    | Disjoint -> raise Lattice.BotValue
     | Flat -> raise Lattice.BotValue
     | Unit -> assert false
 

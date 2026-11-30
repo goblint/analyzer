@@ -192,7 +192,10 @@ struct
     | `NoOffset, `NoOffset -> `NoOffset
     | `Field (x1,y1), `Field (x2,y2) when CilType.Fieldinfo.equal x1 x2 -> `Field (x1, merge cop y1 y2)
     | `Index (x1,y1), `Index (x2,y2) -> `Index (op x1 x2, merge cop y1 y2)
-    | _ -> raise Lattice.Uncomparable (* special case not used for AddressDomain any more due to splitting *)
+    | _ -> (* special case not used for AddressDomain any more due to splitting *)
+      match cop with
+      | `Join | `Widen -> raise Lattice.TopValue
+      | `Meet | `Narrow -> raise Lattice.BotValue
 
   let join x y = merge `Join x y
   let meet x y = merge `Meet x y
