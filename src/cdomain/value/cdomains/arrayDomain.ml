@@ -1579,7 +1579,7 @@ struct
 
     let compute_concat nulls2' =
       let strlen1 = to_string_length (nulls1, size1) in
-      let strlen2 = to_string_length (nulls2', size2) in
+      let strlen2 = to_string_length ((match n with None -> nulls2 | Some _ -> nulls2'), size2) in
       match SizeDomain.minimal size1, SizeDomain.minimal strlen1, SizeDomain.minimal strlen2 with
       | Some min_size1, Some minlen1, Some minlen2 ->
         begin
