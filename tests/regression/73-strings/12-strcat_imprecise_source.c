@@ -11,7 +11,7 @@ int main(void) {
     if (__VERIFIER_nondet_int())
         src[1] = '\0';
 
-    strcat(dst, src); // TODO NOWARN
+    strcat(dst, src); // NOWARN
 
     size_t len = strlen(dst); // TODO NOWARN
 
