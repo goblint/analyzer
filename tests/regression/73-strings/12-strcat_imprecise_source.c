@@ -11,7 +11,13 @@ int main(void) {
     if (__VERIFIER_nondet_int())
         src[1] = '\0';
 
-    strcat(dst, src);
+    strcat(dst, src); // TODO NOWARN
+
+    size_t len = strlen(dst); // TODO NOWARN
+
+    __goblint_check(len >= 5); // SUCCESS
+    __goblint_check(len <= 7); // UNKNOWN
+    __goblint_check(len == 6); // FAIL
 
     return 0;
 }
