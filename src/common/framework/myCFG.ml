@@ -12,6 +12,7 @@ type node = Node.t =
 
 (** Re-exported [Edge.t] with constructors. See [Edge.t] for documentation. *)
 type edge = Edge.t =
+  | Pure of CilType.Exp.t
   | Assign of CilType.Lval.t * CilType.Exp.t
   | Proc of CilType.Lval.t option * CilType.Exp.t * CilType.Exp.t list
   | Entry of CilType.Fundec.t

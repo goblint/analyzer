@@ -346,6 +346,7 @@ struct
 
   let tf var getl sidel demandl getg sideg prev_node edge d =
     begin match edge with
+      | Pure e         -> failwith "TODO"
       | Assign (lv,rv) -> tf_assign var edge prev_node lv rv
       | VDecl (v)      -> tf_vdecl var edge prev_node v
       | Proc (r,f,ars) -> tf_proc var edge prev_node r f ars

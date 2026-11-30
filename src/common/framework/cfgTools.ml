@@ -305,7 +305,7 @@ let createCFG (file: file) =
 
           | Instr instrs -> (* non-empty Instr *)
             let edge_of_instr = function
-              | Pure (exp,loc,eloc) -> Cilfacade.eloc_fallback ~eloc ~loc, failwith "TODO"
+              | Pure (exp,loc,eloc) -> Cilfacade.eloc_fallback ~eloc ~loc, Edge.Pure exp
               | Set (lval,exp,loc,eloc) -> Cilfacade.eloc_fallback ~eloc ~loc, Assign (lval, exp)
               | Call (lval,func,args,loc,eloc) -> Cilfacade.eloc_fallback ~eloc ~loc, Proc (lval,func,args)
               | VarDecl (v, loc) -> loc, VDecl(v)

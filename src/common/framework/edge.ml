@@ -8,6 +8,8 @@ type asm_out = (string option * string * CilType.Lval.t) list [@@deriving eq, or
 type asm_in  = (string option * string * CilType.Exp.t ) list [@@deriving eq, ord, hash, to_yojson]
 
 type t =
+  | Pure of CilType.Exp.t
+  (** Side-effect-less expression evaluation *)
   | Assign of CilType.Lval.t * CilType.Exp.t
   (** Assignments lval = exp *)
   | Proc of CilType.Lval.t option * CilType.Exp.t * CilType.Exp.t list
@@ -36,6 +38,7 @@ type t =
 
 
 let pretty () = function
+  | Pure e -> Pretty.dprintf "%a" dn_exp e
   | Test (exp, b) -> if b then Pretty.dprintf "Pos(%a)" dn_exp exp else Pretty.dprintf "Neg(%a)" dn_exp exp
   | Assign (lv,rv) -> Pretty.dprintf "%a = %a" dn_lval lv dn_exp rv
   | Proc (Some ret,f,args) -> Pretty.dprintf "%a = %a(%a)" dn_lval ret dn_exp f (d_list ", " dn_exp) args
@@ -48,7 +51,8 @@ let pretty () = function
   | VDecl v -> Cil.defaultCilPrinter#pVDecl () v
 
 let pretty_plain () = function
-  | Assign (lv,rv) -> dprintf "Assign '%a = %a' " d_lval lv d_exp rv
+  | Pure e -> dprintf "Pure '%a'" d_exp e
+  | Assign (lv,rv) -> dprintf "Assign '%a = %a'" d_lval lv d_exp rv
   | Proc (None  ,f,ars) -> dprintf "Proc '%a(%a)'" d_exp f (d_list ", " d_exp) ars
   | Proc (Some r,f,ars) -> dprintf "Proc '%a = %a(%a)'" d_lval r d_exp f (d_list ", " d_exp) ars
   | Entry f -> dprintf "Entry %s" f.svar.vname
@@ -61,6 +65,11 @@ let pretty_plain () = function
 
 let to_yojson e =
   let fields = match e with
+    | Pure exp ->
+      [
+        ("type", `String "pure");
+        ("exp", CilType.Exp.to_yojson exp);
+      ]
     | Assign (lval, exp) ->
       [
         ("type", `String "assign");
