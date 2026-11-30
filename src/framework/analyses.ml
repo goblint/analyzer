@@ -399,8 +399,6 @@ struct
   (* no inits nor finalize -- only analyses like Mutex, Base, ... need
      these to do postprocessing or other imperative hacks. *)
 
-  let pure man _ = man.local (* TODO: don't ignore by default? *)
-
   let vdecl man _ = man.local
 
   let asm x =
@@ -434,6 +432,9 @@ end
 module IdentitySpec =
 struct
   include DefaultSpec
+  let pure man (exp:exp) =
+    man.local
+
   let assign man (lval:lval) (rval:exp) =
     man.local
 

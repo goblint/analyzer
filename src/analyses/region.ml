@@ -78,6 +78,9 @@ struct
       Option.map (Lvals.of_list % List.map (Tuple2.map2 Offset.Exp.top_indices)) (get_region man e)
 
   (* transfer functions *)
+  let pure man (exp:exp) : D.t =
+    man.local
+
   let assign man (lval:lval) (rval:exp) : D.t =
     let reg = man.local in
     let old_regpart = man.global () in

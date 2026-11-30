@@ -248,6 +248,9 @@ struct
     inner e
 
   (* Basic transfer functions. *)
+  let pure man e =
+    man.local (* TODO: evaluate somehow? *)
+
   let assign man (lv:lval) e =
     let st = man.local in
     let simplified_e = replace_deref_exps man.ask e in
