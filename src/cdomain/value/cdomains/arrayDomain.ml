@@ -1482,7 +1482,7 @@ struct
       (* if any must_nulls_set empty, result must_nulls_set also empty;
        * for all i1, i2 in may_nulls_set1, may_nulls_set2: add i1 + i2 if it is <= strlen(dest) + strlen(src) to new may_nulls_set
        * and keep indexes > minimal strlen(dest) + strlen(src) of may_nulls_set *)
-      if Nulls.is_empty Possibly nulls1 || Nulls.is_empty Possibly nulls2 then
+      if Nulls.is_empty Possibly nulls1 || Nulls.is_empty Possibly nulls2' then
         match max_size1 with
         | Some max_size1 ->
           let nulls1_no_must = Nulls.remove_all Possibly nulls1 in
