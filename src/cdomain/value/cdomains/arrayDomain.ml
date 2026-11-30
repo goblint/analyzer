@@ -1242,12 +1242,12 @@ struct
           match SizeDomain.maximal size with
           | Some max_size ->
             let nulls' = Nulls.remove_all Possibly nulls in
-            Nulls.filter ~max_size (Z.leq min_must_null) nulls'
+            Nulls.filter ~max_size (Z.geq min_must_null) nulls'
           | None when not (Nulls.may_can_benefit_from_filter nulls) ->
             Nulls.add_interval Possibly (Z.zero, min_must_null) (Nulls.empty ())
           | None ->
             let nulls' = Nulls.remove_all Possibly nulls in
-            Nulls.filter (Z.leq min_must_null) nulls'
+            Nulls.filter (Z.geq min_must_null) nulls'
       in
       (nulls, new_size))
 
