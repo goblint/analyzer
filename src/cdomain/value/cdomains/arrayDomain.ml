@@ -1469,6 +1469,14 @@ struct
 
   let string_concat (nulls1, size1) (nulls2, size2) n =
     let update_sets min_size1 max_size1 minlen1 maxlen1 minlen2 (maxlen2: Z.t option) nulls2' =
+      let preserved_must_nulls () =
+        let must_nulls_set1, _ = nulls1 in
+        let pred = match maxlen1, maxlen2 with
+          | Some maxlen1, Some maxlen2 -> (fun x -> (maxlen1 +. maxlen2) <. x)
+          | _ -> (fun _ -> false)
+        in
+        MustSet.filter ~min_size:min_size1 pred must_nulls_set1
+      in
       (* track any potential buffer overflow and issue warning if needed *)
       (if GobOption.exists (fun x -> x <=. (minlen1 +. minlen2)) max_size1 then
          warn_past_end
@@ -1479,7 +1487,7 @@ struct
           | _ -> warn_past_end
                    "The length of the concatenation of the strings in src and dest may be greater than the allocated size for dest")
       );
-      (* if any must_nulls_set empty, result must_nulls_set also empty;
+      (* if any must_nulls_set empty, preserve only destination must nulls beyond the maximum concatenated length;
        * for all i1, i2 in may_nulls_set1, may_nulls_set2: add i1 + i2 if it is <= strlen(dest) + strlen(src) to new may_nulls_set
        * and keep indexes > minimal strlen(dest) + strlen(src) of may_nulls_set *)
       if Nulls.is_empty Possibly nulls1 || Nulls.is_empty Possibly nulls2' then
@@ -1500,7 +1508,8 @@ struct
             |> (fun x -> Nulls.add_list Possibly x (Nulls.filter ~max_size:max_size1 (Z.lt (minlen1 +. minlen2)) nulls1_no_must))
             |> Nulls.filter (Z.gt max_size1)
           in
-          (r, size1)
+          let _, may_nulls_set_result = r in
+          ((preserved_must_nulls (), may_nulls_set_result), size1)
         | None when Nulls.may_can_benefit_from_filter nulls1 && Nulls.may_can_benefit_from_filter nulls2 ->
           (match maxlen1, maxlen2 with
            | Some maxlen1, Some maxlen2->
@@ -1539,19 +1548,13 @@ struct
         (* else only add all may nulls together <= strlen(dest) + strlen(src) *)
       else
         let min_i2 = Nulls.min_elem Definitely nulls2' in
-        let (must_nulls_set1, may_nulls_set1) = nulls1 in
+        let (_, may_nulls_set1) = nulls1 in
         let (must_nulls_set2', may_nulls_set2') = nulls2' in
         let may_nulls_set2'_until_min_i2 =
           match SizeDomain.maximal size2 with
           | Some max_size2 -> MaySet.filter ~max_size:max_size2 (Z.geq min_i2) may_nulls_set2'
           | None -> MaySet.filter ~max_size:(Z.succ min_i2) (Z.geq min_i2) may_nulls_set2' in
-        let must_nulls_set_result =
-          let pred = match maxlen1, maxlen2 with
-            | Some maxlen1, Some maxlen2 -> (fun x -> (maxlen1 +. maxlen2) <. x)
-            | _ -> (fun _ -> false)
-          in
-          MustSet.filter ~min_size:min_size1 pred must_nulls_set1
-        in
+        let must_nulls_set_result = preserved_must_nulls () in
         let may_nulls_set_result =
           let pred = match maxlen1, maxlen2 with
             | Some maxlen1, Some maxlen2 -> (fun x -> x <=. (maxlen1 +. maxlen2))
