@@ -36,6 +36,12 @@ struct
   let fi_inf = FI.inf ()
   let fi_neg_inf = FI.minus_inf ()
 
+  let pos_interval = FI.of_interval (1., 3.)
+  let neg_interval = FI.of_interval (-3., -1.)
+  let mixed_interval = FI.of_interval (-1., 1.)
+  let non_neg_interval = FI.of_interval (0., 2.)
+  let non_pos_interval = FI.of_interval (-2., 0.)
+
   let assert_equal v1 v2 =
     assert_equal ~cmp:FI.equal ~printer:FI.show v1 v2
 
@@ -314,6 +320,25 @@ struct
       (* fi_zero, fi_neg_inf, FI.nan (); *)
     ]
 
+  let test_FI_infinity_intervals_mul _ =
+    List.iter (fun (a, b, expected) ->
+        assert_equal expected (FI.mul a b);
+        assert_equal expected (FI.mul b a)
+      ) [
+      pos_interval, fi_inf, fi_inf;
+      pos_interval, fi_neg_inf, fi_neg_inf;
+      neg_interval, fi_inf, fi_neg_inf;
+      neg_interval, fi_neg_inf, fi_inf;
+
+      mixed_interval, fi_inf, FI.top ();
+      mixed_interval, fi_neg_inf, FI.top ();
+
+      non_neg_interval, fi_inf, FI.top ();
+      non_neg_interval, fi_neg_inf, FI.top ();
+      non_pos_interval, fi_inf, FI.top ();
+      non_pos_interval, fi_neg_inf, FI.top ();
+    ]
+
   let test_FI_infinity_div _ =
     List.iter (fun (a, b, expected) -> assert_equal expected (FI.div a b)) [
       fi_neg_inf, fi_two, fi_neg_inf;
@@ -332,6 +357,20 @@ struct
       fi_neg_inf, fi_zero, FI.top ();
       fi_zero, fi_inf, fi_zero;
       fi_zero, fi_neg_inf, fi_zero;
+    ]
+
+  let test_FI_infinity_intervals_div _ =
+    List.iter (fun (x, expected_pos, expected_neg) ->
+        assert_equal expected_pos (FI.div fi_inf x);
+        assert_equal expected_neg (FI.div fi_neg_inf x);
+        assert_equal fi_zero (FI.div x fi_inf);
+        assert_equal fi_zero (FI.div x fi_neg_inf)
+      ) [
+      pos_interval, fi_inf, fi_neg_inf;
+      neg_interval, fi_neg_inf, fi_inf;
+      mixed_interval, FI.top (), FI.top ();
+      non_neg_interval, FI.top (), FI.top ();
+      non_pos_interval, FI.top (), FI.top ();
     ]
 
   let test_FI_infinity_comparisons _ =
@@ -487,7 +526,9 @@ struct
     "test_FI_infinity_add" >:: test_FI_infinity_add;
     "test_FI_infinity_sub" >:: test_FI_infinity_sub;
     "test_FI_infinity_mul" >:: test_FI_infinity_mul;
+    "test_FI_infinity_intervals_mul" >:: test_FI_infinity_intervals_mul;
     "test_FI_infinity_div" >:: test_FI_infinity_div;
+    "test_FI_infinity_intervals_div" >:: test_FI_infinity_intervals_div;
     "test_FI_infinity_comparisons" >:: test_FI_infinity_comparisons;
     "test_FI_infinity_minmax" >:: test_FI_infinity_minmax;
     "test_FI_infinity_neg" >:: test_FI_infinity_neg;
