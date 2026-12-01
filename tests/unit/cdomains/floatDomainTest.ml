@@ -301,24 +301,25 @@ struct
     ]
 
   let test_FI_infinity_mul _ =
-    List.iter (fun (a, b, expected) -> assert_equal expected (FI.mul a b)) [
+    List.iter (fun (a, b, expected) ->
+        assert_equal expected (FI.mul a b);
+        assert_equal expected (FI.mul b a)
+      ) [
       fi_neg_inf, fi_neg_inf, fi_inf;
-      fi_neg_inf, fi_inf, fi_neg_inf;
       fi_neg_inf, fi_two, fi_neg_inf;
       fi_neg_inf, fi_neg_two, fi_inf;
       fi_inf, fi_inf, fi_inf;
       fi_inf, fi_neg_inf, fi_neg_inf;
       fi_inf, fi_two, fi_inf;
       fi_inf, fi_neg_two, fi_neg_inf;
-      fi_two, fi_inf, fi_inf;
-      fi_two, fi_neg_inf, fi_neg_inf;
-      fi_neg_two, fi_neg_inf, fi_inf;
-      fi_neg_two, fi_inf, fi_neg_inf;
-      fi_inf, fi_zero, FI.nan ();
-      fi_neg_inf, fi_zero, FI.nan ();
-      (* fi_zero, fi_inf, FI.nan (); *) (* TODO: is this expected that it is antisymmetric (top not nan)? Or why not zero altogether (like in div)? *)
-      (* fi_zero, fi_neg_inf, FI.nan (); *)
-    ]
+    ];
+    assert_equal (FI.nan ()) (FI.mul fi_inf fi_zero);
+    assert_equal (FI.nan ()) (FI.mul fi_neg_inf fi_zero)
+  (* assert_equal (FI.nan ()) (FI.mul fi_zero fi_inf); *)
+  (* assert_equal (FI.nan ()) (FI.mul fi_zero fi_neg_inf) *)
+  (* TODO: Multiplication by zero should be commutative, but this is asymmetric.
+     zero as the first argument currently returns Top instead of NaN.
+     Move cases to list above when resolved. *)
 
   let test_FI_infinity_intervals_mul _ =
     List.iter (fun (a, b, expected) ->
