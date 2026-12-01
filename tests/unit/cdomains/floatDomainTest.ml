@@ -547,6 +547,49 @@ struct
       FI.top ();
     ]
 
+  let test_FI_fabs _ =
+    List.iter (fun (x, expected) ->
+        assert_equal expected (FI.fabs x)
+      ) [
+      fi_zero, fi_zero;
+      fi_one, fi_one;
+      fi_neg_one, fi_one;
+
+      pos_interval, pos_interval;
+      neg_interval, FI.neg neg_interval;
+      mixed_interval, FI.of_interval (0., 1.);
+
+      FI.of_interval (-4., 2.), FI.of_interval (0., 4.);
+      FI.of_interval (-2., 4.), FI.of_interval (0., 4.);
+      FI.of_interval (-4., 0.), FI.of_interval (0., 4.);
+      FI.of_interval (0., 4.), FI.of_interval (0., 4.);
+
+      fi_inf, fi_inf;
+      fi_neg_inf, fi_inf;
+      FI.nan (), FI.nan ();
+      FI.top (), FI.top ();
+    ]
+
+  let test_FI_inv_fabs _ =
+    List.iter (fun (x, expected) ->
+        assert_equal expected (FI.inv_fabs x)
+      ) [
+      fi_zero, fi_zero;
+      fi_one, FI.of_interval (-1., 1.);
+      fi_neg_one, FI.bot ();
+
+      FI.of_interval (2., 4.), FI.of_interval (-4., 4.);
+      FI.of_interval (-4., -2.), FI.bot ();
+      FI.of_interval (-4., 2.), FI.of_interval (-2., 2.);
+      FI.of_interval (-4., 0.), fi_zero;
+      FI.of_interval (0., 4.), FI.of_interval (-4., 4.);
+
+      fi_inf, FI.top ();
+      fi_neg_inf, FI.bot ();
+      FI.nan (), FI.nan ();
+      FI.top (), FI.top ();
+    ]
+
   (**interval tests using QCheck arbitraries *)
   let test_FI_not_bot =
     QCheck.Test.make ~name:"test_FI_not_bot" (FI.arbitrary ()) (fun arg ->
@@ -646,6 +689,8 @@ struct
     "test_FI_rounding_special" >:: test_FI_rounding_special;
     "test_FI_inverse_rounding" >:: test_FI_inverse_rounding;
     "test_FI_inverse_rounding_special" >:: test_FI_inverse_rounding_special;
+    "test_FI_fabs" >:: test_FI_fabs;
+    "test_FI_inv_fabs" >:: test_FI_inv_fabs;
   ]
 
   let test_qcheck () = QCheck_ounit.to_ounit2_test_list [
