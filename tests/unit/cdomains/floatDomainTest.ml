@@ -333,9 +333,9 @@ struct
     "test_FI_casti2f_specific" >:: test_FI_casti2f_specific;
     "test_FI_castf2i_specific" >:: test_FI_castf2i_specific;
     (* "test_FI_castf2f_specific" >::  *)
-    "test_FI_join_specific" >:: test_FI_meet_specific;
-    "test_FI_meet_specific" >:: test_FI_join_specific;
-    "test_FI_meet_specific" >:: test_FI_leq_specific;
+    "test_FI_meet_specific" >:: test_FI_meet_specific;
+    "test_FI_join_specific" >:: test_FI_join_specific;
+    "test_FI_leq_specific" >:: test_FI_leq_specific;
     "test_FI_widen_specific" >:: test_FI_widen_specific;
     "test_FI_narrow_specific" >:: test_FI_narrow_specific;
     "test_FI_ArithmeticOnFloatBot" >:: test_FI_ArithmeticOnFloatBot;
