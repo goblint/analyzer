@@ -372,6 +372,37 @@ struct
     assert_equal fi_inf (FI.neg fi_neg_inf);
     assert_equal fi_neg_inf (FI.neg fi_inf)
 
+  let test_FI_minmax_specific _ =
+    List.iter (fun (a, b, expected_min, expected_max) ->
+        assert_equal expected_min (FI.fmin a b);
+        assert_equal expected_min (FI.fmin b a);
+        assert_equal expected_max (FI.fmax a b);
+        assert_equal expected_max (FI.fmax b a)
+      ) [
+      (* Disjoint intervals *)
+      FI.of_interval (1., 2.), FI.of_interval (3., 4.),
+      FI.of_interval (1., 2.), FI.of_interval (3., 4.);
+
+      (* Overlapping intervals *)
+      FI.of_interval (-2., 3.), FI.of_interval (1., 5.),
+      FI.of_interval (-2., 3.), FI.of_interval (1., 5.);
+
+      (* Nested intervals *)
+      FI.of_interval (1., 5.), FI.of_interval (2., 3.),
+      FI.of_interval (1., 3.), FI.of_interval (2., 5.);
+
+      (* Identical operands *)
+      FI.of_interval (1., 3.), FI.of_interval (1., 3.),
+      FI.of_interval (1., 3.), FI.of_interval (1., 3.);
+
+      (* Special values *)
+      FI.nan (), fi_one, fi_one, fi_one;
+      FI.nan (), FI.nan (), FI.nan (), FI.nan ();
+      FI.top (), fi_one, FI.top (), FI.top ();
+      FI.top (), FI.top (), FI.top (), FI.top ();
+      FI.top (), FI.nan (), FI.top (), FI.top ();
+    ]
+
   (**interval tests using QCheck arbitraries *)
   let test_FI_not_bot =
     QCheck.Test.make ~name:"test_FI_not_bot" (FI.arbitrary ()) (fun arg ->
@@ -460,6 +491,8 @@ struct
     "test_FI_infinity_comparisons" >:: test_FI_infinity_comparisons;
     "test_FI_infinity_minmax" >:: test_FI_infinity_minmax;
     "test_FI_infinity_neg" >:: test_FI_infinity_neg;
+
+    "test_FI_minmax_specific" >:: test_FI_minmax_specific;
   ]
 
   let test_qcheck () = QCheck_ounit.to_ounit2_test_list [
