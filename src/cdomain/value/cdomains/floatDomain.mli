@@ -142,8 +142,16 @@ module type FloatDomainBase = sig
 end
 
 (* Only exposed for testing *)
-module F64Interval : FloatDomainBase
-module F32Interval : FloatDomainBase
+module F64Interval : sig
+  include FloatDomainBase
+  val inf : unit -> t
+  val minus_inf : unit -> t
+end
+module F32Interval : sig
+  include FloatDomainBase
+  val inf : unit -> t
+  val minus_inf : unit -> t
+end
 
 module type FloatDomain = sig
   include Lattice.S

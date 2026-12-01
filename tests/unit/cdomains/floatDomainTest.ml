@@ -2,7 +2,11 @@ open Goblint_lib
 open OUnit2
 open FloatOps
 
-module FloatInterval(Float_t: CFloatType)(Domain_t: FloatDomain.FloatDomainBase) =
+module FloatInterval(Float_t: CFloatType)(Domain_t: sig
+    include FloatDomain.FloatDomainBase
+    val inf : unit -> t
+    val minus_inf : unit -> t
+  end) =
 struct
   module FI = Domain_t
   module IT = IntDomain.IntDomTuple
@@ -24,6 +28,13 @@ struct
   let fi_zero = FI.of_const 0.
   let fi_one = FI.of_const 1.
   let fi_neg_one = FI.of_const (-.1.)
+  let fi_two = FI.of_const 2.
+  let fi_neg_two = FI.of_const (-2.)
+
+  (* [FI.of_const] abstracts infinite values to Top,
+     and [FI.arbitrary] does not generate explicit infinities. *)
+  let fi_inf = FI.inf ()
+  let fi_neg_inf = FI.minus_inf ()
 
   let assert_equal v1 v2 =
     assert_equal ~cmp:FI.equal ~printer:FI.show v1 v2
@@ -259,6 +270,108 @@ struct
       assert_raises (FloatDomain.ArithmeticOnFloatBot ("unop "^(FI.show (FI.bot ())))) (fun() -> (FI.acos (FI.bot ())));
     end
 
+  let test_FI_infinity_add _ =
+    List.iter (fun (a, b, expected) -> assert_equal expected (FI.add a b)) [
+      fi_inf, fi_neg_inf, FI.nan ();
+      fi_inf, fi_inf, fi_inf;
+      fi_inf, fi_two, fi_inf;
+      fi_two, fi_inf, fi_inf;
+      fi_two, fi_neg_inf, fi_neg_inf;
+      fi_neg_inf, fi_neg_inf, fi_neg_inf;
+      fi_neg_inf, fi_two, fi_neg_inf;
+      fi_neg_inf, fi_inf, FI.nan ();
+    ]
+
+  let test_FI_infinity_sub _ =
+    List.iter (fun (a, b, expected) -> assert_equal expected (FI.sub a b)) [
+      fi_inf, fi_inf, FI.nan ();
+      fi_inf, fi_neg_inf, fi_inf;
+      fi_neg_inf, fi_inf, fi_neg_inf;
+      fi_neg_inf, fi_neg_inf, FI.nan ();
+      fi_inf, fi_two, fi_inf;
+      fi_neg_inf, fi_two, fi_neg_inf;
+      fi_two, fi_inf, fi_neg_inf;
+      fi_two, fi_neg_inf, fi_inf;
+    ]
+
+  let test_FI_infinity_mul _ =
+    List.iter (fun (a, b, expected) -> assert_equal expected (FI.mul a b)) [
+      fi_neg_inf, fi_neg_inf, fi_inf;
+      fi_neg_inf, fi_inf, fi_neg_inf;
+      fi_neg_inf, fi_two, fi_neg_inf;
+      fi_neg_inf, fi_neg_two, fi_inf;
+      fi_inf, fi_inf, fi_inf;
+      fi_inf, fi_neg_inf, fi_neg_inf;
+      fi_inf, fi_two, fi_inf;
+      fi_inf, fi_neg_two, fi_neg_inf;
+      fi_two, fi_inf, fi_inf;
+      fi_two, fi_neg_inf, fi_neg_inf;
+      fi_neg_two, fi_neg_inf, fi_inf;
+      fi_neg_two, fi_inf, fi_neg_inf;
+      fi_inf, fi_zero, FI.nan ();
+      fi_neg_inf, fi_zero, FI.nan ();
+      (* fi_zero, fi_inf, FI.nan (); *) (* TODO: is this expected that it is antisymmetric (top not nan)? Or why not zero altogether (like in div)? *)
+      (* fi_zero, fi_neg_inf, FI.nan (); *)
+    ]
+
+  let test_FI_infinity_div _ =
+    List.iter (fun (a, b, expected) -> assert_equal expected (FI.div a b)) [
+      fi_neg_inf, fi_two, fi_neg_inf;
+      fi_neg_inf, fi_neg_two, fi_inf;
+      fi_inf, fi_two, fi_inf;
+      fi_inf, fi_neg_two, fi_neg_inf;
+      fi_two, fi_inf, fi_zero;
+      fi_two, fi_neg_inf, fi_zero;
+      fi_neg_two, fi_inf, fi_zero;
+      fi_neg_two, fi_neg_inf, fi_zero;
+      fi_inf, fi_inf, FI.nan ();
+      fi_inf, fi_neg_inf, FI.nan ();
+      fi_neg_inf, fi_inf, FI.nan ();
+      fi_neg_inf, fi_neg_inf, FI.nan ();
+      fi_inf, fi_zero, FI.top ();
+      fi_neg_inf, fi_zero, FI.top ();
+      fi_zero, fi_inf, fi_zero;
+      fi_zero, fi_neg_inf, fi_zero;
+    ]
+
+  let test_FI_infinity_comparisons _ =
+    List.iter (fun (a, b, order) ->
+        OUnit2.assert_equal (Some (order = 0)) (FI.eq a b);
+        OUnit2.assert_equal (Some (order <> 0)) (FI.ne a b);
+        OUnit2.assert_equal (Some (order < 0)) (FI.lt a b);
+        OUnit2.assert_equal (Some (order > 0)) (FI.gt a b);
+        OUnit2.assert_equal (Some (order <= 0)) (FI.le a b);
+        OUnit2.assert_equal (Some (order >= 0)) (FI.ge a b)
+      ) [
+      fi_inf, fi_inf, 0;
+      fi_neg_inf, fi_neg_inf, 0;
+      fi_inf, fi_neg_inf, 1;
+      fi_neg_inf, fi_inf, -1;
+      fi_neg_inf, fi_two, -1;
+      fi_two, fi_neg_inf, 1;
+      fi_inf, fi_two, 1;
+      fi_two, fi_inf, -1;
+    ]
+
+  let test_FI_infinity_minmax _ =
+    List.iter (fun (a, b, expected_min, expected_max) ->
+        assert_equal expected_min (FI.fmin a b);
+        assert_equal expected_max (FI.fmax a b)
+      ) [
+      fi_inf, fi_two, fi_two, fi_inf;
+      fi_two, fi_inf, fi_two, fi_inf;
+      fi_neg_inf, fi_two, fi_neg_inf, fi_two;
+      fi_two, fi_neg_inf, fi_neg_inf, fi_two;
+      fi_inf, fi_neg_inf, fi_neg_inf, fi_inf;
+      fi_neg_inf, fi_inf, fi_neg_inf, fi_inf;
+      fi_inf, fi_inf, fi_inf, fi_inf;
+      fi_neg_inf, fi_neg_inf, fi_neg_inf, fi_neg_inf;
+    ]
+
+  let test_FI_infinity_neg _ =
+    assert_equal fi_inf (FI.neg fi_neg_inf);
+    assert_equal fi_neg_inf (FI.neg fi_inf)
+
   (**interval tests using QCheck arbitraries *)
   let test_FI_not_bot =
     QCheck.Test.make ~name:"test_FI_not_bot" (FI.arbitrary ()) (fun arg ->
@@ -339,6 +452,14 @@ struct
     "test_FI_widen_specific" >:: test_FI_widen_specific;
     "test_FI_narrow_specific" >:: test_FI_narrow_specific;
     "test_FI_ArithmeticOnFloatBot" >:: test_FI_ArithmeticOnFloatBot;
+
+    "test_FI_infinity_add" >:: test_FI_infinity_add;
+    "test_FI_infinity_sub" >:: test_FI_infinity_sub;
+    "test_FI_infinity_mul" >:: test_FI_infinity_mul;
+    "test_FI_infinity_div" >:: test_FI_infinity_div;
+    "test_FI_infinity_comparisons" >:: test_FI_infinity_comparisons;
+    "test_FI_infinity_minmax" >:: test_FI_infinity_minmax;
+    "test_FI_infinity_neg" >:: test_FI_infinity_neg;
   ]
 
   let test_qcheck () = QCheck_ounit.to_ounit2_test_list [
