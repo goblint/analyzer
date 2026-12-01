@@ -443,6 +443,43 @@ struct
       FI.top (), FI.nan (), FI.top (), FI.top ();
     ]
 
+  let test_FI_classification _ =
+    List.iter (fun (x, finite, infinite, nan, normal, sign) ->
+        let check name expected actual =
+          OUnit2.assert_equal
+            ~msg:(Printf.sprintf "%s (%s)" name (FI.show x))
+            expected actual
+        in
+        check "isfinite" finite (FI.isfinite x);
+        check "isinf" infinite (FI.isinf x);
+        check "isnan" nan (FI.isnan x);
+        check "isnormal" normal (FI.isnormal x);
+        check "signbit" sign (FI.signbit x)
+      ) [
+      (* Finite singletons *)
+      fi_zero, Some true, Some false, Some false, Some false, None;
+      fi_one, Some true, Some false, Some false, Some true, Some false;
+      fi_neg_one, Some true, Some false, Some false, Some true, Some true;
+      (* Special values *)
+      fi_inf, Some false, Some true, Some false, Some false, Some false;
+      fi_neg_inf, Some false, Some true, Some false, Some false, Some true;
+      FI.nan (), Some false, Some false, Some true, Some false, None;
+      FI.top (), None, None, None, None, None;
+      (* Finite intervals *)
+      pos_interval, Some true, Some false, Some false, Some true, Some false;
+      neg_interval, Some true, Some false, Some false, Some true, Some true;
+      mixed_interval, Some true, Some false, Some false, None, None;
+      non_neg_interval, Some true, Some false, Some false, None, None;
+      non_pos_interval, Some true, Some false, Some false, None, None;
+      (* Normal/subnormal boundaries *)
+      FI.of_const fsmall, Some true, Some false, Some false, Some true, Some false;
+      FI.of_const (-. fsmall), Some true, Some false, Some false, Some true, Some true;
+      FI.of_const (pred fsmall), Some true, Some false, Some false, Some false, Some false;
+      FI.of_const (-. (pred fsmall)), Some true, Some false, Some false, Some false, Some true;
+      FI.of_interval (pred fsmall, fsmall), Some true, Some false, Some false, None, Some false;
+      FI.of_interval (-. fsmall, -. (pred fsmall)), Some true, Some false, Some false, None, Some true;
+    ]
+
   (**interval tests using QCheck arbitraries *)
   let test_FI_not_bot =
     QCheck.Test.make ~name:"test_FI_not_bot" (FI.arbitrary ()) (fun arg ->
@@ -535,6 +572,7 @@ struct
     "test_FI_infinity_neg" >:: test_FI_infinity_neg;
 
     "test_FI_minmax_specific" >:: test_FI_minmax_specific;
+    "test_FI_classification" >:: test_FI_classification;
   ]
 
   let test_qcheck () = QCheck_ounit.to_ounit2_test_list [
