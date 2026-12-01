@@ -489,6 +489,64 @@ struct
       ) [-1.; 0.; 1.;];
     assert_equal (FI.of_interval (fmin, fmax)) FI.finite
 
+  let test_FI_rounding_specific _ =
+    List.iter (fun (x, expected_floor, expected_ceil) ->
+        assert_equal expected_floor (FI.floor x);
+        assert_equal expected_ceil (FI.ceil x)
+      ) [
+      fi_zero, fi_zero, fi_zero;
+      fi_one, fi_one, fi_one;
+      fi_neg_one, fi_neg_one, fi_neg_one;
+
+      FI.of_interval (1.25, 3.75), FI.of_interval (1., 3.), FI.of_interval (2., 4.);
+      FI.of_interval (-3.75, -1.25), FI.of_interval (-4., -2.), FI.of_interval (-3., -1.);
+      FI.of_interval (-1.25, 2.75), FI.of_interval (-2., 2.), FI.of_interval (-1., 3.);
+      FI.of_interval (-2., 4.), FI.of_interval (-2., 4.), FI.of_interval (-2., 4.);
+
+      FI.of_const (-. fsmall), FI.top (), fi_zero;
+      FI.of_const fsmall, fi_zero, FI.top ();
+    ]
+
+  let test_FI_rounding_special _ =
+    List.iter (fun x ->
+        assert_equal x (FI.floor x);
+        assert_equal x (FI.ceil x)
+      ) [
+      fi_inf;
+      fi_neg_inf;
+      FI.nan ();
+      FI.top ();
+    ]
+
+  let test_FI_inverse_rounding _ =
+    List.iter (fun (l, h) ->
+        let x = FI.of_interval (l, h) in
+        assert_equal (FI.of_interval (l -. 1., h)) (FI.inv_ceil x);
+        assert_equal (FI.of_interval (succ (l -. 1.), h)) (FI.inv_ceil ~asPreciseAsConcrete:true x);
+        assert_equal (FI.of_interval (l, h +. 1.)) (FI.inv_floor x);
+        assert_equal (FI.of_interval (l, pred (h +. 1.))) (FI.inv_floor ~asPreciseAsConcrete:true x)
+      ) [2., 4.; -4., -2.; -2., 4.; 0., 0.; 1., 1.];
+
+    (* At this magnitude, consecutive integers are no longer representable in either F32 or F64. *)
+    let large = 2. ** 55. in
+    let x = FI.of_const large in
+    assert_equal (FI.of_interval (pred large, large)) (FI.inv_ceil x);
+    assert_equal x (FI.inv_ceil ~asPreciseAsConcrete:true x);
+    assert_equal (FI.of_interval (large, succ large)) (FI.inv_floor x);
+    assert_equal x (FI.inv_floor ~asPreciseAsConcrete:true x)
+
+  let test_FI_inverse_rounding_special _ =
+    (* TODO: Inverse rounding currently overapproximates all non-bottom special values with Top. *)
+    List.iter (fun x ->
+        assert_equal (FI.top ()) (FI.inv_floor x);
+        assert_equal (FI.top ()) (FI.inv_ceil x)
+      ) [
+      fi_inf;
+      fi_neg_inf;
+      FI.nan ();
+      FI.top ();
+    ]
+
   (**interval tests using QCheck arbitraries *)
   let test_FI_not_bot =
     QCheck.Test.make ~name:"test_FI_not_bot" (FI.arbitrary ()) (fun arg ->
@@ -583,6 +641,11 @@ struct
     "test_FI_minmax_specific" >:: test_FI_minmax_specific;
     "test_FI_classification" >:: test_FI_classification;
     "test_FI_interval_constructors" >:: test_FI_interval_constructors;
+
+    "test_FI_rounding_specific" >:: test_FI_rounding_specific;
+    "test_FI_rounding_special" >:: test_FI_rounding_special;
+    "test_FI_inverse_rounding" >:: test_FI_inverse_rounding;
+    "test_FI_inverse_rounding_special" >:: test_FI_inverse_rounding_special;
   ]
 
   let test_qcheck () = QCheck_ounit.to_ounit2_test_list [
