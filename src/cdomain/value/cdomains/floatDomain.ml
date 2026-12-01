@@ -501,7 +501,7 @@ module FloatIntervalImpl(Float_t : CFloatType) = struct
     else None
 
   let eval_fmax (l1, h1) (l2, h2) = (max l1 l2, max h1 h2)
-  let eval_fmin (l1, h1) (l2, h2) = (min l1 l2, min h2 h2)
+  let eval_fmin (l1, h1) (l2, h2) = (min l1 l2, min h1 h2)
 
   let neg op =
     warn_on_specials_unop op;
