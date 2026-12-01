@@ -480,6 +480,15 @@ struct
       FI.of_interval (-. fsmall, -. (pred fsmall)), Some true, Some false, Some false, None, Some true;
     ]
 
+  let test_FI_interval_constructors _ =
+    List.iter (fun x ->
+        assert_equal (FI.of_interval (x, fmax)) (FI.starting x);
+        assert_equal (FI.of_interval (succ x, fmax)) (FI.starting_after x);
+        assert_equal (FI.of_interval (fmin, x)) (FI.ending x);
+        assert_equal (FI.of_interval (fmin, pred x)) (FI.ending_before x)
+      ) [-1.; 0.; 1.;];
+    assert_equal (FI.of_interval (fmin, fmax)) FI.finite
+
   (**interval tests using QCheck arbitraries *)
   let test_FI_not_bot =
     QCheck.Test.make ~name:"test_FI_not_bot" (FI.arbitrary ()) (fun arg ->
@@ -573,6 +582,7 @@ struct
 
     "test_FI_minmax_specific" >:: test_FI_minmax_specific;
     "test_FI_classification" >:: test_FI_classification;
+    "test_FI_interval_constructors" >:: test_FI_interval_constructors;
   ]
 
   let test_qcheck () = QCheck_ounit.to_ounit2_test_list [
