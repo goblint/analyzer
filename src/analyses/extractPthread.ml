@@ -881,7 +881,7 @@ module Spec : Analyses.MCPSpec = struct
   let name () = "extract-pthread"
 
   let pure man (exp : exp) : D.t =
-    man.local (* TODO: something else? *)
+    man.local
 
   let assign man (lval : lval) (rval : exp) : D.t =
     let should_ignore_assigns = GobConfig.get_bool "ana.extract-pthread.ignore_assign" in
