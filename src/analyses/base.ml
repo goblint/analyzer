@@ -536,6 +536,16 @@ struct
   let publish_all man reason =
     ignore (sync' reason man)
 
+  let check_deref_var ~man (st: store) v =
+    if not !AnalysisState.executing_speculative_computations then (
+      (* Warn if any of the addresses contains a non-local and non-global variable *)
+      if not (CPA.mem v st.cpa) && not (is_global (Analyses.ask_of_man man) v) then (
+        AnalysisStateUtil.set_mem_safety_flag InvalidDeref;
+        M.warn "%a is a non-local variable. Invalid pointer dereference may occur" CilType.Varinfo.pretty v;
+        Checks.warn Checks.Category.InvalidMemoryAccess "%a is a non-local variable. Invalid pointer dereference may occur" CilType.Varinfo.pretty v
+      )
+    )
+
   let check_deref_addr addr =
     if not !AnalysisState.executing_speculative_computations then (
       match addr with
@@ -549,6 +559,7 @@ struct
 
   (* TODO: This isn't a simpler version of get_mval, it doesn't do some Blob handling that get_mval does with `NoOffset, so use that instead if in doubt. *)
   let get_var ~man (st: store) (x: varinfo): value =
+    check_deref_var ~man st x;
     let ask = Analyses.ask_of_man man in
     if (!earlyglobs || ThreadFlag.has_ever_been_multi ask) && is_global ask x then
       Priv.read_global ask (priv_getg man.global) st x
@@ -1172,17 +1183,6 @@ struct
     | Mem n, ofs -> begin
         match eval_rv ~man st n with
         | Address adr ->
-          (
-            (* Warn if any of the addresses contains a non-local and non-global variable *)
-            if AD.exists (function
-                | AD.Addr.Addr (v, _) -> not (CPA.mem v st.cpa) && not (is_global (Analyses.ask_of_man man) v)
-                | _ -> false
-              ) adr then (
-              AnalysisStateUtil.set_mem_safety_flag InvalidDeref;
-              M.warn "lval %a points to a non-local variable. Invalid pointer dereference may occur" d_lval lval;
-              Checks.warn Checks.Category.InvalidMemoryAccess "lval %a points to a non-local variable. Invalid pointer dereference may occur" d_lval lval
-            )
-          );
           ad_concat_map (add_offset_varinfo (convert_offset ~man st ofs)) adr
         | _ ->
           M.debug ~category:Analyzer "Failed evaluating %a to lvalue" d_lval lval;
@@ -1707,6 +1707,7 @@ struct
   (* Updating a single varinfo*offset pair. NB! This function's type does
    * not include the flag. *)
   let set_mval ~(man: _ man) ?(invariant=false) ?(blob_destructive=false) ?lval_raw ?rval_raw ?t_override (st: store) ((x, offs): Addr.Mval.t) (lval_type: Cil.typ) (value: value): store =
+    (* check_deref_var ~man st x; *) (* TODO: should check, but currently causes spurious warnings for argument/return set-s *)
     let ask = Analyses.ask_of_man man in
     let cil_offset = Offs.to_cil_offset offs in (* Only for partitioned arrays! Drops indices. *)
     let t = match t_override with
