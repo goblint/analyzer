@@ -92,7 +92,8 @@ struct
   let event man (event: Events.t) oman =
     match event with
     | UpdateExpSplit exp ->
-      let value = man.ask (EvalInt exp) in
+      let@ () = GobRef.wrap AnalysisState.executing_speculative_computations true in
+      let value = man.ask (EvalInt exp) in (* TODO: drop out-of-scope expressions on enter to avoid bad accesses in query *)
       D.add exp value man.local
     | Longjmped _ ->
       emit_splits_man man
