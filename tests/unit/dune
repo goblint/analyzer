@@ -9,6 +9,10 @@
         (apron -> sparseMatrixImplementationTest.apron.ml)
         (-> sparseMatrixImplementationTest.no-apron.ml)
     )
+    (select sparseOctagonTest.ml from
+        (apron -> sparseOctagonTest.apron.ml)
+        (-> sparseOctagonTest.no-apron.ml)
+    )
   )
   (preprocess (pps ppx_deriving.std ppx_deriving_hash ppx_deriving_yojson))
   (flags :standard -linkall))

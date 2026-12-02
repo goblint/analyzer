@@ -1,6 +1,6 @@
 (** {{!RelationAnalysis} Relational integer value analysis} using a custom OCaml implementation of the octagons domain ([sparseOctagons]).
 
-    @see <http://doi.acm.org/NOTPUBLISHEDYET> M. Petter, and H. Seidl Sparse Octagons. *)
+    See {!SparseOctagonDomain} for the representation and algorithms. *)
 
 open Analyses
 include RelationAnalysis

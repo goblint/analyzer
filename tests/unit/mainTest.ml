@@ -8,6 +8,7 @@ let all_tests =
     SolverTest.test ();
     LvalTest.test ();
     SparseMatrixImplementationTest.test () ;
+    SparseOctagonTest.tests;
     CompilationDatabaseTest.tests;
     LibraryDslTest.tests;
     CilfacadeTest.tests;

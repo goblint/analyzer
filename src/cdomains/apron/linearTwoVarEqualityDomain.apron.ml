@@ -131,7 +131,7 @@ module EqualitiesConjunction = struct
         (show (snd res));
     res
 
-  (** required by  AbstractRelationalDomainRepresentation, true if dimension is zero *)
+  (** True if the dimension is zero. *)
   let is_empty (d,_) = d = 0
 
   let is_top_array = GobArray.for_alli (fun i (a, e) -> GobOption.exists ((=) i) a && Z.equal e Z.zero)

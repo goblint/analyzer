@@ -371,8 +371,6 @@ sig
   (** empty creates a domain representation of dimension 0 *)
   val empty : unit -> t
 
-  (** is_empty is true, if the domain representation has a dimension size of zero *)
-  val is_empty : t -> bool
   (** interpret dimension addition in change2.add semantics, see https://antoinemine.github.io/Apron/doc/api/ocaml/Dim.html*)
   val dim_add : Apron.Dim.change -> t -> t
   (** interpret dimension removal in change2.remove semantics, see https://antoinemine.github.io/Apron/doc/api/ocaml/Dim.html*)

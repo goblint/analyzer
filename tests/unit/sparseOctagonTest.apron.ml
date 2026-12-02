@@ -1,0 +1,188 @@
+open OUnit2
+open Goblint_lib.SparseOctagonDomain
+open Oct
+
+let assume_int o k c = assume o k (Z.of_int c)
+let point o v n =
+  let o = assume_int o (Unary (pos v)) n in
+  assume_int o (Unary (neg (pos v))) (-n)
+
+(* A concrete oracle independent of both DBMs and the sparse algorithms.
+   The initial cube bounds every variable, so enumerating it gives exact
+   maxima, not just witnesses of unsoundness. *)
+let states =
+  let values = [-2;-1;0;1;2] in
+  List.concat_map (fun x -> List.concat_map (fun y ->
+      List.map (fun z -> [|x;y;z|]) values) values) values
+let templates =
+  List.concat_map (fun x -> Unary x :: List.filter_map (fun y ->
+      if var x < var y then Some (Binary (x,y)) else None) (List.init 6 Fun.id))
+    (List.init 6 Fun.id)
+let eval s =
+  let lit x = if x land 1 = 0 then s.(var x) else -s.(var x) in
+  function Unary x -> lit x | Binary (x,y) -> lit x + lit y
+let check o ss = match o,ss with
+  | None,[] -> ()
+  | Some o, _::_ ->
+    List.iter (fun k ->
+        let m = List.fold_left (fun n s -> max n (eval s k)) min_int ss in
+        assert_equal ~printer:(Option.fold ~none:"∞" ~some:Z.to_string)
+          (Some (Z.of_int m)) (get o k)) templates
+  | _ -> assert_failure "incorrect consistency result"
+let concrete _ =
+  let rng = Random.State.make [|314159|] in
+  let cube = List.fold_left (fun o x -> assume_int o (Unary x) 2) (empty ()) (List.init 6 Fun.id) in
+  let sample () =
+    let rec loop n o ss =
+      check o ss;
+      if n = 0 || ss = [] then o,ss else
+        let k = List.nth templates (Random.State.int rng (List.length templates)) in
+        let b = Random.State.int rng 7 - 3 in
+        let o = try Option.map (fun o -> assume_int o k b) o with Inconsistent -> None in
+        loop (n-1) o (List.filter (fun s -> eval s k <= b) ss)
+    in loop 5 (Some cube) states
+  in
+  for _ = 1 to 500 do
+    let a,sa = sample () and b,sb = sample () in
+    match a,b with
+    | Some a,Some b ->
+      check (Some (join a b)) (sa @ sb);
+      check (try Some (meet a b) with Inconsistent -> None)
+        (List.filter (fun s -> List.mem s sb) sa);
+      assert_equal (List.for_all (fun s -> List.mem s sb) sa) (leq a b);
+      let w = widen a b in assert_bool "widen contains both operands" (leq a w && leq b w);
+      let n = narrow w a in assert_bool "narrow stays between operands" (leq a n && leq n w);
+      (* Self-negation and overwrites must use the old RHS. *)
+      let dst = Random.State.int rng 3 and src = Random.State.int rng 6 in
+      check (Some (assign_copy a dst src Z.one)) (List.map (fun s ->
+          let r = Array.copy s in r.(dst) <- eval s (Unary src) + 1; r) sa);
+      (* General affine assignment is an overapproximation. Test containment,
+         including when one of the RHS variables is overwritten. *)
+      let rhs = Form.add (Form.scale (Z.of_int 2) (Form.variable 0)) (Form.minus (Form.variable 1)) in
+      let r = D.assign_form a dst (Some rhs) in
+      List.iter (fun s ->
+          let next = Array.copy s in next.(dst) <- 2*s.(0) - s.(1);
+          fold (fun k c () -> assert_bool "affine image" (Z.leq (Z.of_int (eval next k)) c)) r ()) sa
+    | _ -> ()
+  done
+
+let sparse_join _ =
+  (* Thousands of unchanged intervals contribute zero binary entries. The
+     two changed point coordinates give exactly x-y <= 0 and y-x <= 0. *)
+  let rec intervals n o = if n < 2 then o else intervals (n-1) (point o n n) in
+  let base = intervals 2000 (empty ()) in
+  let p n = point (point base 0 n) 1 n in
+  let j = join (p 0) (p 1) in
+  assert_equal 2 (PairMap.cardinal j.binary);
+  assert_equal (Some Z.zero) (bound j (pos 0) (neg (pos 1)))
+
+let large_bounds _ =
+  (* The old machine-int addition could turn two positive bounds negative. *)
+  let c = Z.shift_left Z.one 100 in
+  let o = assume (empty ()) (Unary 0) c in
+  let o = assume o (Binary (1,2)) c in
+  assert_equal (Some (Z.add c c)) (unary o 2)
+
+let tight_integer _ =
+  (* x+y = -1 and x-y = 0 intersect over the rationals at (-1/2,-1/2)
+     but have no integer solution. The intermediate upper bound is -1,
+     not 0 as with division rounding towards zero. *)
+  let o = assume_int (empty ()) (Binary (0,2)) (-1) in
+  let o = assume_int o (Binary (1,3)) 1 in
+  let o = assume_int o (Binary (0,3)) 0 in
+  assert_equal (Some Z.minus_one) (unary o 0);
+  assert_raises Inconsistent (fun () -> assume_int o (Binary (1,2)) 0)
+
+(* Compare unbounded systems with the Apron octagon manager. Difference
+   constraints have integral extrema. For signed sums use even constants:
+   rational octagonal vertices are half-integral, so doubling the RHS gives
+   integral extrema and exact equality is appropriate for this oracle too. *)
+let differential _ =
+  let open Goblint_lib.GobApron in
+  let mgr = Goblint_lib.ApronDomain.OctagonManager.mgr in
+  let names = Array.init 5 (fun i -> Var.of_string (string_of_int i)) in
+  let env = Environment.make names [||] in
+  let array cs =
+    let a = Lincons1.array_make env (List.length cs) in
+    List.iteri (Lincons1.array_set a) cs; a
+  in
+  let reference cs = Abstract1.of_lincons_array mgr env (array cs) in
+  let from_sparse = function
+    | None -> Abstract1.bottom mgr env
+    | Some o -> reference (D.invariant {VM.d=Some o; env})
+  in
+  let rng = Random.State.make [|271828|] in
+  let sample signed =
+    let rec loop n o cs =
+      if n = 0 then o, reference cs else
+        let x = Random.State.int rng 5 and delta = 1 + Random.State.int rng 4 in
+        let y = (x + delta) mod 5 and raw = Random.State.int rng 15 - 5 in
+        let sign () = if Random.State.bool rng then 1 else -1 in
+        let sx,sy,b = if signed then sign (),sign (),2*raw else 1,-1,raw in
+        let cons = Lincons1.make (Linexpr1.make env) Lincons1.SUPEQ in
+        Lincons1.set_list cons [Coeff.s_of_int (-sx), names.(x); Coeff.s_of_int (-sy), names.(y)]
+          (Some (Coeff.s_of_int b));
+        let literal s v = if s > 0 then pos v else neg (pos v) in
+        let o = try Option.map (fun o -> assume_int o (Binary (literal sx x,literal sy y)) b) o
+          with Inconsistent -> None in
+        loop (n-1) o (cons::cs)
+    in loop 8 (Some (empty ())) []
+  in
+  for i = 1 to 400 do
+    let signed = i mod 2 = 0 in
+    let a,ra = sample signed and b,rb = sample signed in
+    let same label o r = assert_bool label (Abstract1.is_eq mgr (from_sparse o) r) in
+    same "constraint import" a ra;
+    let rel d = {VM.env; d} in
+    same "join" (D.join (rel a) (rel b)).d (Abstract1.join mgr ra rb);
+    let m = try Option.bind a (fun a -> Option.map (meet a) b) with Inconsistent -> None in
+    same "meet" m (Abstract1.meet mgr ra rb);
+    same "projection" (Option.map (fun o -> forget o 1) a)
+      (Abstract1.forget_array mgr ra [|names.(1)|] false);
+    assert_equal (Abstract1.is_leq mgr ra rb)
+      (match a,b with None,_ -> true | _,None -> false | Some a,Some b -> leq a b)
+  done
+
+(* Apron can insert several dimensions at the same old index. The analysis
+   then takes parallel snapshots on calls, sometimes with aliased sources. *)
+let environments _ =
+  let open Goblint_lib.GobApron in
+  let x = Var.of_string "b" and y = Var.of_string "e" in
+  let t = D.add_vars (D.top ()) [x;y] in
+  let t = D.map t (fun o -> point (point o 0 2) 1 5) in
+  let extra = List.map Var.of_string ["c";"d";"a"] in
+  let extended = D.add_vars t extra in
+  let swapped = D.assign_var_parallel' extended [x;y] [y;x] in
+  let r = D.remove_vars swapped extra in
+  let expect t x n = assert_equal (Some (Z.of_int n))
+      (unary (Option.get t.VM.d) (pos (Environment.dim_of_var t.env x))) in
+  expect r x 5; expect r y 2; expect extended x 2; expect t y 5;
+  assert_bool "names retain dimension order after marshaling"
+    (D.equal extended (D.unmarshal (Marshal.from_string (Marshal.to_string (D.marshal extended) []) 0)));
+  assert_bool "forget both, not just last" (D.is_top (D.forget_vars extended [x;y]));
+  assert_bool "mutable caller sees both assignments" (let t = D.copy r in
+      D.assign_var_parallel_with t [x,y;y,x]; D.equal t (D.remove_vars extended extra))
+
+let witness_arithmetic _ =
+  (* For signed long long, x-y may overflow even though comparing x and
+     y directly is safe. x+y on the other hand cannot always be emitted. *)
+  let open GoblintCil.Cil in
+  let var name = D.V.global (makeGlobalVar name (TInt (ILongLong,[]))) in
+  let x = var "sparse_test_x" and y = var "sparse_test_y" in
+  let t = D.add_vars (D.top ()) [x;y] in
+  let witness y_lit =
+    let t = D.map t (fun o -> assume_int o (Binary (pos 0,y_lit)) 0) in
+    List.filter_map D.cil_exp_of_lincons1 (D.invariant t)
+  in
+  assert_equal 1 (List.length (witness (neg (pos 1))));
+  assert_equal [] (witness (pos 1))
+
+let tests = "sparse octagons" >::: [
+    "exact finite cube oracle" >:: concrete;
+    "join creates only necessary relations" >:: sparse_join;
+    "arbitrary precision closure" >:: large_bounds;
+    "fractional-only intersection" >:: tight_integer;
+    "Apron unbounded octagon oracle" >:: differential;
+    "dimension changes and parallel swap" >:: environments;
+    "overflow-safe witness arithmetic" >:: witness_arithmetic;
+  ]
