@@ -312,14 +312,9 @@ struct
       fi_inf, fi_neg_inf, fi_neg_inf;
       fi_inf, fi_two, fi_inf;
       fi_inf, fi_neg_two, fi_neg_inf;
-    ];
-    assert_equal (FI.nan ()) (FI.mul fi_inf fi_zero);
-    assert_equal (FI.nan ()) (FI.mul fi_neg_inf fi_zero)
-  (* assert_equal (FI.nan ()) (FI.mul fi_zero fi_inf); *)
-  (* assert_equal (FI.nan ()) (FI.mul fi_zero fi_neg_inf) *)
-  (* TODO: Multiplication by zero should be commutative, but this is asymmetric.
-     zero as the first argument currently returns Top instead of NaN.
-     Move cases to list above when resolved. *)
+      fi_inf, fi_zero, FI.nan ();
+      fi_neg_inf, fi_zero, FI.nan ();
+    ]
 
   let test_FI_infinity_intervals_mul _ =
     List.iter (fun (a, b, expected) ->
