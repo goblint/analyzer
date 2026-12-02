@@ -249,7 +249,7 @@ struct
 
   (* Basic transfer functions. *)
   let pure man e =
-    man.local (* TODO: evaluate somehow? *)
+    man.local
 
   let assign man (lv:lval) e =
     let st = man.local in
