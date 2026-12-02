@@ -541,7 +541,6 @@ struct
       match addr with
       | Addr.NullPtr ->
         AnalysisStateUtil.set_mem_safety_flag InvalidDeref;
-        (* assert false; *)
         M.warn ~category:M.Category.Behavior.Undefined.nullpointer_dereference ~tags:[CWE 476] "May dereference NULL pointer";
         Checks.warn Checks.Category.InvalidMemoryAccess "May dereference NULL pointer";
       | _ ->
@@ -1536,6 +1535,7 @@ struct
     | Q.EvalMutexAttr e -> begin
         match eval_rv_address ~man man.local e with
         | Address a ->
+          let a = AD.remove NullPtr a in (* pthread_mutex_init doesn't dereference NULL attributes, so remove NullPtr to avoid spurious warning *)
           let default = `Lifted MutexAttrDomain.MutexKind.NonRec in
           Assumptions.add "Mutexes are non-recursive by default";
           begin match get ~man ~top:(MutexAttr default) man.local a None with (* ~top corresponds to default NULL with assume_top *)
