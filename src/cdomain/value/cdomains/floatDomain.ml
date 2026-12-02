@@ -556,6 +556,7 @@ module FloatIntervalImpl(Float_t : CFloatType) = struct
     | MinusInfinity, MinusInfinity -> PlusInfinity
     | PlusInfinity, MinusInfinity
     | MinusInfinity, PlusInfinity -> MinusInfinity
+    | Interval (l,u), (PlusInfinity | MinusInfinity)
     | (PlusInfinity | MinusInfinity), Interval (l,u) when l = Float_t.zero && u = Float_t.zero -> NaN
     | PlusInfinity, Interval (l, _)
     | Interval (l, _), PlusInfinity when l > Float_t.zero -> PlusInfinity
