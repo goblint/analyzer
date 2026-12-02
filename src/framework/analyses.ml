@@ -208,6 +208,12 @@ sig
   (** Should {e not} raise {!Deadcode}. *)
   val query : (D.t, G.t, C.t, V.t) man -> 'a Queries.t -> 'a Queries.result
 
+  (** A transfer function which handles the evaluation of an side-effect-less expression, i.e.,
+      it handles program points of the form "exp;"
+
+      @raise Deadcode if resulting state is unreachable. *)
+  val pure: (D.t, G.t, C.t, V.t) man -> exp -> D.t
+
   (** A transfer function which handles the assignment of a rval to a lval, i.e.,
       it handles program points of the form "lval = rval;"
 
@@ -426,6 +432,9 @@ end
 module IdentitySpec =
 struct
   include DefaultSpec
+  let pure man (exp:exp) =
+    man.local
+
   let assign man (lval:lval) (rval:exp) =
     man.local
 

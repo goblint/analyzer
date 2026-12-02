@@ -468,6 +468,9 @@ struct
     let rm acc v = remove (Analyses.ask_of_man man) (Cil.var v) acc in
     List.fold_left rm man.local (fundec.sformals@fundec.slocals)
 
+  let pure man (exp:exp) : D.t =
+    man.local
+
   let assign man (lval:lval) (rval:exp) : D.t  =
     assign_eq (Analyses.ask_of_man man) lval rval man.local
 

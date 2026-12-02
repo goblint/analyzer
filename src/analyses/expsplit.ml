@@ -30,6 +30,9 @@ struct
   let emit_splits_man man =
     emit_splits man man.local
 
+  let pure man (exp:exp) =
+    emit_splits_man man
+
   let assign man (lval:lval) (rval:exp) =
     emit_splits_man man
 

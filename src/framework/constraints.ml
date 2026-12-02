@@ -140,6 +140,11 @@ struct
 
   let common_joins man ds splits spawns = common_join man (bigsqcup ds) splits spawns
 
+  let tf_pure var edge prev_node e getl sidel demandl getg sideg d =
+    let man, r, spawns = common_man var edge prev_node d getl sidel demandl getg sideg in
+    let d = S.pure man e in (* Force transfer function to be evaluated before dereferencing in common_join argument. *)
+    common_join man d !r !spawns
+
   let tf_assign var edge prev_node lv e getl sidel demandl getg sideg d =
     let man, r, spawns = common_man var edge prev_node d getl sidel demandl getg sideg in
     let d = S.assign man lv e in (* Force transfer function to be evaluated before dereferencing in common_join argument. *)
@@ -346,6 +351,7 @@ struct
 
   let tf var getl sidel demandl getg sideg prev_node edge d =
     begin match edge with
+      | Pure e         -> tf_pure var edge prev_node e
       | Assign (lv,rv) -> tf_assign var edge prev_node lv rv
       | VDecl (v)      -> tf_vdecl var edge prev_node v
       | Proc (r,f,ars) -> tf_proc var edge prev_node r f ars

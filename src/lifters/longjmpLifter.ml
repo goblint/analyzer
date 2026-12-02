@@ -94,6 +94,7 @@ struct
 
 
   let branch man = S.branch (conv man)
+  let pure man = S.pure (conv man)
   let assign man = S.assign (conv man)
   let vdecl man = S.vdecl (conv man)
   let enter man = S.enter (conv man)

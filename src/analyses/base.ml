@@ -1955,6 +1955,10 @@ struct
   (**************************************************************************
    * Simple defs for the transfer functions
    **************************************************************************)
+  let pure man (exp:exp):store  =
+    ignore (eval_rv ~man man.local exp); (* evaluate for warnings *)
+    man.local
+
   let assign man (lval:lval) (rval:exp):store  =
     let lval_t = Cilfacade.typeOfLval lval in
     let char_array_hack () =

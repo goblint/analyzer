@@ -219,6 +219,10 @@ struct
   (*
     Transfer functions
   *)
+  let pure man (exp:exp) : trans_out =
+    ignore (is_expr_initd (Analyses.ask_of_man man) exp man.local);
+    man.local
+
   let assign man (lval:lval) (rval:exp) : trans_out =
     ignore (is_expr_initd (Analyses.ask_of_man man) rval man.local);
     init_lval (Analyses.ask_of_man man) lval man.local
