@@ -536,13 +536,17 @@ struct
   let publish_all man reason =
     ignore (sync' reason man)
 
-  let check_deref_addr = function
-    | Addr.NullPtr ->
-      AnalysisStateUtil.set_mem_safety_flag InvalidDeref;
-      M.warn ~category:M.Category.Behavior.Undefined.nullpointer_dereference ~tags:[CWE 476] "May dereference NULL pointer";
-      Checks.warn Checks.Category.InvalidMemoryAccess "May dereference NULL pointer";
-    | _ ->
-      Checks.safe Checks.Category.InvalidMemoryAccess
+  let check_deref_addr addr =
+    if not !AnalysisState.executing_speculative_computations then (
+      match addr with
+      | Addr.NullPtr ->
+        AnalysisStateUtil.set_mem_safety_flag InvalidDeref;
+        (* assert false; *)
+        M.warn ~category:M.Category.Behavior.Undefined.nullpointer_dereference ~tags:[CWE 476] "May dereference NULL pointer";
+        Checks.warn Checks.Category.InvalidMemoryAccess "May dereference NULL pointer";
+      | _ ->
+        Checks.safe Checks.Category.InvalidMemoryAccess
+    )
 
   (* TODO: This isn't a simpler version of get_mval, it doesn't do some Blob handling that get_mval does with `NoOffset, so use that instead if in doubt. *)
   let get_var ~man (st: store) (x: varinfo): value =
