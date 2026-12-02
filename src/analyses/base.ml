@@ -536,6 +536,14 @@ struct
   let publish_all man reason =
     ignore (sync' reason man)
 
+  let check_deref_addr = function
+    | Addr.NullPtr ->
+      AnalysisStateUtil.set_mem_safety_flag InvalidDeref;
+      M.warn ~category:M.Category.Behavior.Undefined.nullpointer_dereference ~tags:[CWE 476] "May dereference NULL pointer";
+      Checks.warn Checks.Category.InvalidMemoryAccess "May dereference NULL pointer";
+    | _ ->
+      Checks.safe Checks.Category.InvalidMemoryAccess
+
   (* TODO: This isn't a simpler version of get_mval, it doesn't do some Blob handling that get_mval does with `NoOffset, so use that instead if in doubt. *)
   let get_var ~man (st: store) (x: varinfo): value =
     let ask = Analyses.ask_of_man man in
@@ -556,6 +564,7 @@ struct
       | x -> x
 
   and get_addr ~man ?(top=VD.top ()) ?full (st: store) (addr: Addr.t) (exp:exp option) =
+    check_deref_addr addr;
     match addr with
     | Addr.Addr mval -> get_mval ~man ?full st mval exp
     | Addr.NullPtr ->
@@ -1161,18 +1170,6 @@ struct
         match eval_rv ~man st n with
         | Address adr ->
           (
-            if AD.is_null adr then (
-              AnalysisStateUtil.set_mem_safety_flag InvalidDeref;
-              M.error ~category:M.Category.Behavior.Undefined.nullpointer_dereference ~tags:[CWE 476] "Must dereference NULL pointer";
-              Checks.error Checks.Category.InvalidMemoryAccess "Must dereference NULL pointer"
-            )
-            else if AD.may_be_null adr then (
-              AnalysisStateUtil.set_mem_safety_flag InvalidDeref;
-              M.warn ~category:M.Category.Behavior.Undefined.nullpointer_dereference ~tags:[CWE 476] "May dereference NULL pointer";
-              Checks.warn Checks.Category.InvalidMemoryAccess "May dereference NULL pointer"
-            ) else (
-              Checks.safe Checks.Category.InvalidMemoryAccess
-            );
             (* Warn if any of the addresses contains a non-local and non-global variable *)
             if AD.exists (function
                 | AD.Addr.Addr (v, _) -> not (CPA.mem v st.cpa) && not (is_global (Analyses.ask_of_man man) v)
@@ -1852,6 +1849,7 @@ struct
     set_mval ~man ?invariant ?blob_destructive ?lval_raw ?rval_raw ?t_override st (x, `NoOffset) lval_type value
 
   let set_addr ~(man: _ man) ?invariant ?blob_destructive ?lval_raw ?rval_raw ?t_override (st: store) (x: Addr.t) (lval_type: Cil.typ) (value: value): store =
+    check_deref_addr x;
     Option.map_default (fun x -> set_mval ~man ?invariant ?blob_destructive ?lval_raw ?rval_raw ?t_override st x lval_type value) st (Addr.to_mval x)
 
   (** [set st addr val] returns a state where [addr] is set to [val]
