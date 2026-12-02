@@ -113,18 +113,18 @@ struct
     | Addr x -> Addr (Mval.top_indices x)
     | x -> x
 
-  let merge mop sop x y =
+  let merge exn mop sop x y =
     match x, y with
     | UnknownPtr, UnknownPtr -> UnknownPtr
     | NullPtr   , NullPtr -> NullPtr
     | StrPtr a, StrPtr b -> StrPtr (sop a b)
     | Addr x, Addr y -> Addr (mop x y)
-    | _ -> raise Lattice.Uncomparable
+    | _ -> raise exn
 
-  let join = merge Mval.join SD.join
-  let widen = merge Mval.widen SD.join
-  let meet = merge Mval.meet SD.meet
-  let narrow = merge Mval.narrow SD.meet
+  let join = merge Lattice.TopValue Mval.join SD.join
+  let widen = merge Lattice.TopValue Mval.widen SD.join
+  let meet = merge Lattice.BotValue Mval.meet SD.meet
+  let narrow = merge Lattice.BotValue Mval.narrow SD.meet
 
   include Lattice.NoBotTop
 

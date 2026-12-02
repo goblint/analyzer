@@ -11,8 +11,7 @@ module Pretty = GoblintCil.Pretty
      val in_rel : t -> relation -> t -> bool
    end *)
 
-(* partial order: elements might not be comparable and no bot/top -> join etc. might fail with exception Uncomparable *)
-exception Uncomparable
+(** partial order: elements might not be comparable and no bot/top -> join etc. might fail with exception {!BotValue}/{!TopValue} *)
 module type PO =
 sig
   include Printable.S
@@ -259,7 +258,7 @@ struct
     | (x, `Bot) -> x
     | (`Lifted x, `Lifted y) ->
       try `Lifted (Base.join x y)
-      with TopValue | Uncomparable -> `Top
+      with TopValue -> `Top
 
   let meet x y =
     match (x,y) with
@@ -269,14 +268,14 @@ struct
     | (x, `Top) -> x
     | (`Lifted x, `Lifted y) ->
       try `Lifted (Base.meet x y)
-      with BotValue | Uncomparable -> `Bot
+      with BotValue -> `Bot
 
   let widen x y =
     match (x,y) with
     | (`Lifted x, `Lifted y) ->
       begin
         try `Lifted (Base.widen x y)
-        with TopValue | Uncomparable -> `Top
+        with TopValue -> `Top
       end
     | _ -> join x y
 
@@ -285,7 +284,7 @@ struct
     | (`Lifted x, `Lifted y) ->
       begin
         try `Lifted (Base.narrow x y)
-        with BotValue | Uncomparable -> `Bot
+        with BotValue -> `Bot
       end
     | (_, `Bot) -> `Bot
     | (`Top, y) -> y

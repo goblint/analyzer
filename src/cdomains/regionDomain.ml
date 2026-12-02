@@ -26,7 +26,7 @@ struct
   let join (x:t) (y:t) :t =
     match x,y with
     | `Right (), `Right () -> `Right ()
-    | `Right (), _ | _, `Right () -> raise Lattice.Uncomparable (* incomparable according to collapse *)
+    | `Right (), _ | _, `Right () -> raise Lattice.TopValue (* incomparable according to collapse *)
     | `Left x, `Left y -> `Left (VF.join x y)
 
   let lift f y = match y with
