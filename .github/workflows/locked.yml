@@ -62,6 +62,8 @@ jobs:
         run: ./make.sh headers
 
       - name: Test
+        env:
+          GOBLINT_KEEP_PREPROCESSED: '1'
         run: opam exec -- dune runtest
 
       - uses: actions/upload-artifact@v7
