@@ -163,7 +163,6 @@ void example8(void)
         }
 		++i;
 	}
-	return 0;
 }
 
 // example with loop like the ones CIL does internally (while(1) + break)
@@ -176,7 +175,6 @@ void example9(void)
 		++i;
 		if (i == 5) break;
 	}
-	return 0;
 }
 
 // example with loop containing a "continue" instruction
@@ -192,5 +190,4 @@ void example10(void)
 		a[i] = i;
 		++i;
 	}
-	return 0;
 }
