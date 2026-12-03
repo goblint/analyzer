@@ -579,7 +579,8 @@
                   "termination",
                   "tmpSpecialAnalysis",
                   "pthreadBarriers",
-                  "pthreadOnce"
+                  "pthreadOnce",
+                  "svcompWitness"
                 ]
               },
               "default": [

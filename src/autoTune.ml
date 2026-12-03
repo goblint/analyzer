@@ -220,14 +220,16 @@ let notNeccessaryThreadAnalyses = notNeccessaryRaceAnalyses @ ["deadlock"; "mayl
 
 let hasSpec spec = List.mem spec (Svcomp.Specification.of_option ())
 
-let reduceAnalyses () =
+let hasThreadCreate () =
   let isThreadCreate (desc: LibraryDesc.t) args =
     match desc.special args with
     | LibraryDesc.ThreadCreate _ -> true
     | _ -> LibraryDesc.Accesses.find desc.accs ~kind:Spawn args <> []
   in
-  let hasThreadCreate = hasFunction isThreadCreate in
-  if not hasThreadCreate then
+  hasFunction isThreadCreate
+
+let reduceAnalyses () =
+  if not (hasThreadCreate ()) then
     disableAnalyses "no thread creation" notNeccessaryThreadAnalyses;
   if not (hasSpec SvcompSpec.NoDataRace) then
     disableAnalyses "no specification NoDataRace" notNeccessaryRaceAnalyses
@@ -547,6 +549,27 @@ let chooseFromOptions costTarget options =
 
 let isActivated a = get_bool "ana.autotune.enabled" && List.mem a @@ get_string_list "ana.autotune.activated"
 
+let activateSvcompWitness: Svcomp.Specification.t -> YamlWitnessVersion.t = function
+  | UnreachCall _ when hasThreadCreate () -> YamlWitnessVersion.v2_1
+  | UnreachCall _ -> YamlWitnessVersion.v2_0
+  | ValidDeref
+  | ValidFree
+  | ValidMemtrack -> YamlWitnessVersion.v2_0 (* TODO: 2.4 *)
+  | ValidMemcleanup -> YamlWitnessVersion.v2_0
+  | NoOverflow when hasThreadCreate () -> YamlWitnessVersion.v2_1
+  | NoOverflow -> YamlWitnessVersion.v2_0
+  | NoDataRace -> YamlWitnessVersion.v2_0
+  | Termination -> YamlWitnessVersion.v2_1
+
+let activateSvcompWitness () =
+  let min_format_version =
+    List.fold_left (fun acc spec ->
+        YamlWitnessVersion.join acc (activateSvcompWitness spec)
+      ) YamlWitnessVersion.v2_0 (Svcomp.Specification.of_option ())
+  in
+  Logs.info "svcompWitness autotuner: setting witness.yaml.min-format-version to %s" (YamlWitnessVersion.show min_format_version);
+  GobConfig.set_string "witness.yaml.min-format-version" (YamlWitnessVersion.show min_format_version)
+
 let isTerminationTask () = List.mem Svcomp.Specification.Termination (Svcomp.Specification.of_option ())
 
 let chooseConfig file =
@@ -591,6 +614,9 @@ let chooseConfig file =
 
   if isActivated "pthreadOnce" then
     activatePthreadOnce ();
+
+  if isActivated "svcompWitness" then
+    activateSvcompWitness ();
 
   let options = [] in
   let options = if isActivated "congruence" then (congruenceOption factors file)::options else options in
