@@ -565,7 +565,7 @@ let activateSvcompWitness () =
   let min_format_version =
     List.fold_left (fun acc spec ->
         YamlWitnessVersion.join acc (activateSvcompWitness spec)
-      ) YamlWitnessVersion.v2_0 (Svcomp.Specification.of_option ())
+      ) (YamlWitnessVersion.bot ()) (Svcomp.Specification.of_option ())
   in
   Logs.info "svcompWitness autotuner: setting witness.yaml.min-format-version to %s" (YamlWitnessVersion.show min_format_version);
   GobConfig.set_string "witness.yaml.min-format-version" (YamlWitnessVersion.show min_format_version)

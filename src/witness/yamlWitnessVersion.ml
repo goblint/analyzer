@@ -6,7 +6,7 @@ struct
     | V2_2
     | V2_3
     | V2_4
-  [@@deriving ord, enum]
+  [@@deriving eq, ord, enum]
 
   let show = function
     | V2_0 -> "2.0"
@@ -14,6 +14,11 @@ struct
     | V2_2 -> "2.2"
     | V2_3 -> "2.3"
     | V2_4 -> "2.4"
+
+  let bot () = Option.get (of_enum min)
+  let is_bot x = equal x (bot ())
+  let top () = Option.get (of_enum max)
+  let is_top x = equal x (top ())
 
   let leq x y = compare x y <= 0
 
@@ -37,7 +42,7 @@ type t = {
   version: Version.t;
   goblint: Goblint.t;
 }
-[@@deriving leq, meet, join]
+[@@deriving bot, is_bot, top, is_top, leq, meet, join]
 
 let v2_0 = {version = V2_0; goblint = false}
 let v2_1 = {version = V2_1; goblint = false}
