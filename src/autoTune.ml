@@ -554,7 +554,7 @@ let activateSvcompWitness: Svcomp.Specification.t -> YamlWitnessVersion.t = func
   | UnreachCall _ -> YamlWitnessVersion.v2_0
   | ValidDeref
   | ValidFree
-  | ValidMemtrack -> YamlWitnessVersion.v2_0 (* TODO: 2.4 *)
+  | ValidMemtrack -> YamlWitnessVersion.v2_4
   | ValidMemcleanup -> YamlWitnessVersion.v2_0
   | NoOverflow when hasThreadCreate () -> YamlWitnessVersion.v2_1
   | NoOverflow -> YamlWitnessVersion.v2_0
