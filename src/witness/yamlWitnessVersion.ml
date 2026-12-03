@@ -67,3 +67,6 @@ let of_string = function
 
 let of_option () =
   of_string (GobConfig.get_string "witness.yaml.format-version")
+
+let min_of_option () =
+  of_string (GobConfig.get_string "witness.yaml.min-format-version")

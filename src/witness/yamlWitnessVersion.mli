@@ -15,6 +15,7 @@ val pretty : unit -> t -> GoblintCil.Pretty.doc
 
 val of_string : string -> t
 val of_option : unit -> t
+val min_of_option : unit -> t
 
 val leq : t -> t -> bool
 val meet : t -> t -> t (* TODO: unused *)

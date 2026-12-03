@@ -19,6 +19,8 @@ struct
 
   let metadata ~format_version ?task (): Metadata.t =
     let uuid = Uuidm.v4_gen uuid_random_state () in
+    let conf_min_format_version = YamlWitnessVersion.min_of_option () in
+    let format_version = YamlWitnessVersion.join conf_min_format_version format_version in
     let conf_format_version = YamlWitnessVersion.of_option () in
     if not (YamlWitnessVersion.leq format_version conf_format_version) then
       M.warn_noloc ~category:Witness "witness entry version (%a) exceeds configured witness.yaml.format-version (%a)" YamlWitnessVersion.pretty format_version YamlWitnessVersion.pretty conf_format_version;
