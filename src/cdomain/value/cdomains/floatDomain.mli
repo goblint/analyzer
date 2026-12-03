@@ -123,6 +123,8 @@ module type FloatDomainBase = sig
       This is the inverse of [of_int], used to refine an integer from the possible values of its cast to a floating-point type. *)
 
   val nan: unit -> t
+  val inf : unit -> t
+  val minus_inf : unit -> t
 
   val of_const : float -> t
   val of_interval : float * float -> t
@@ -142,16 +144,8 @@ module type FloatDomainBase = sig
 end
 
 (* Only exposed for testing *)
-module F64Interval : sig
-  include FloatDomainBase
-  val inf : unit -> t
-  val minus_inf : unit -> t
-end
-module F32Interval : sig
-  include FloatDomainBase
-  val inf : unit -> t
-  val minus_inf : unit -> t
-end
+module F64Interval : FloatDomainBase
+module F32Interval : FloatDomainBase
 
 module type FloatDomain = sig
   include Lattice.S

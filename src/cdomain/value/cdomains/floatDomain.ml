@@ -108,6 +108,8 @@ module type FloatDomainBase = sig
       This is the inverse of [of_int], used to refine an integer from the possible values of its cast to a floating-point type. *)
 
   val nan: unit -> t
+  val inf : unit -> t
+  val minus_inf : unit -> t
 
   val of_const : float -> t
   val of_interval : float * float -> t

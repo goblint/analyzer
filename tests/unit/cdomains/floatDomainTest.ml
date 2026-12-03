@@ -2,11 +2,7 @@ open Goblint_lib
 open OUnit2
 open FloatOps
 
-module FloatInterval(Float_t: CFloatType)(Domain_t: sig
-    include FloatDomain.FloatDomainBase
-    val inf : unit -> t
-    val minus_inf : unit -> t
-  end) =
+module FloatInterval(Float_t: CFloatType)(Domain_t: FloatDomain.FloatDomainBase) =
 struct
   module FI = Domain_t
   module IT = IntDomain.IntDomTuple
