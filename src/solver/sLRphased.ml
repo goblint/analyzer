@@ -69,12 +69,12 @@ module Make =
           HM.replace infl y (VS.add x (HM.find infl y));
           HM.find rho y
         in
-        let effects = ref Set.empty in
+        let effects = ref VS.empty in
         let side y d =
           assert (not (S.Dom.is_bot d));
           if tracing then trace "sol" "SIDE: Var: %a\nVal: %a" S.Var.pretty_trace y S.Dom.pretty d;
-          let first = not (Set.mem y !effects) in
-          effects := Set.add y !effects;
+          let first = not (VS.mem y !effects) in
+          effects := VS.add y !effects;
           if first then (
             (* let old = try HPM.find rho' (x,y) with _ -> S.Dom.bot () in *)
             (* let d = S.Dom.join old d in *)
@@ -111,7 +111,7 @@ module Make =
               if tracing then trace "sol" "NARROW: Var: %a\nOld: %a\nNew: %a\nWiden: %a" S.Var.pretty_trace x S.Dom.pretty old S.Dom.pretty tmp S.Dom.pretty nar;
               nar
             else
-              let wid = S.Dom.widen old (S.Dom.join old tmp) in
+              let wid = S.Dom.widen old tmp in
               if tracing then trace "sol" "WIDEN: Var: %a\nOld: %a\nNew: %a\nWiden: %a" S.Var.pretty_trace x S.Dom.pretty old S.Dom.pretty tmp S.Dom.pretty wid;
               wid
           else
@@ -126,7 +126,7 @@ module Make =
           HM.replace rho x val_new;
           let w = try HM.find infl x with Not_found -> VS.empty in
           (* let w = if wpx then VS.add x w else w in *)
-          q := Enum.fold (fun x y -> H.add y x) !q (VS.enum w);
+          q := VS.fold H.add w !q;
           HM.replace infl x VS.empty
         end
       and solve0 ?(side=false) x =
@@ -156,12 +156,12 @@ module Make =
           HM.replace rho1 x d;
           let w = VS.add x @@ try HM.find infl x with Not_found -> VS.empty in
           HM.replace infl x VS.empty;
-          q := Enum.fold (fun x y -> H.add y x) !q (VS.enum w);
+          q := VS.fold H.add w !q;
           iterate true prio
         )
       and sides x =
         let w = try HM.find set x with Not_found -> VS.empty in
-        let v = Enum.fold (fun d z -> try S.Dom.join d (HPM.find rho' (z,x)) with Not_found -> d) (S.Dom.bot ()) (VS.enum w)
+        let v = VS.fold (fun z d -> try S.Dom.join d (HPM.find rho' (z,x)) with Not_found -> d) w (S.Dom.bot ())
         in if tracing then trace "sol" "SIDES: Var: %a\nVal: %a" S.Var.pretty_trace x S.Dom.pretty v; v
       and eq x get set =
         eval_rhs_event x;

@@ -10,12 +10,12 @@
     },
     {
       "name": "Schwarz, Michael",
-      "affiliation": "Technische Universität München",
+      "affiliation": "National University of Singapore",
       "orcid": "0000-0002-9828-0308"
     },
     {
       "name": "Erhard, Julian",
-      "affiliation": "Technische Universität München",
+      "affiliation": "CISPA Helmholtz Center for Information Security",
       "orcid": "0000-0002-1729-3925"
     },
     {
@@ -29,12 +29,23 @@
       "orcid": "0009-0008-3725-4131"
     },
     {
+      "name": "Petter, Michael",
+      "affiliation": "Technische Universität München",
+      "orcid": "0009-0009-7868-651X"
+    },
+    {
+      "name": "Kocal, Ali Rasim",
+      "affiliation": "Technische Universität München",
+      "orcid": "0009-0004-9019-0852"
+    },
+    {
       "name": "Vogler, Ralf",
       "affiliation": "Technische Universität München"
     },
     {
       "name": "Apinis, Kalmer",
-      "affiliation": "University of Tartu"
+      "affiliation": "University of Tartu",
+      "orcid": "0009-0006-2395-6584"
     },
     {
       "name": "Vojdani, Vesal",

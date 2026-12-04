@@ -7,6 +7,7 @@ let all_tests =
     MapDomainTest.test ();
     SolverTest.test ();
     LvalTest.test ();
+    ApronDomainTest.test ();
     SparseMatrixImplementationTest.test () ;
     SparseOctagonTest.tests;
     CompilationDatabaseTest.tests;

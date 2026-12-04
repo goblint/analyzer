@@ -40,6 +40,7 @@ struct
   end
 
   module UniqueCount = UniqueCount
+  module WrapperArgs = WrapperArgs
 
   (* Map for counting function call node visits up to n (of the current thread). *)
   module UniqueCallCounter =
@@ -110,7 +111,7 @@ struct
 end
 
 
-module MallocWrapper : MCPSpec = struct
+module MallocWrapper = struct
 
   include SpecBase
       (MallocUniqueCount)
@@ -118,7 +119,7 @@ module MallocWrapper : MCPSpec = struct
         let wrappers () = get_string_list "ana.malloc.wrappers"
 
         let is_wrapped = function
-          | LibraryDesc.(Malloc _ | Calloc _ | Realloc _) -> true
+          | LibraryDesc.(Malloc _ | Calloc _ | Realloc _) -> true (* No Alloca because alloca variables are out of scope and invalid when returned from a wrapper anyway. *)
           | _ -> false
       end)
 
@@ -155,7 +156,7 @@ module MallocWrapper : MCPSpec = struct
   let query (man: (D.t, G.t, C.t, V.t) man) (type a) (q: a Q.t): a Q.result =
     let wrapper_node, counter = man.local in
     match q with
-    | Q.AllocVar {on_stack = on_stack} ->
+    | Q.AllocVar location ->
       let node = match wrapper_node with
         | `Lifted wrapper_node -> wrapper_node
         | _ -> node_for_man man
@@ -163,7 +164,7 @@ module MallocWrapper : MCPSpec = struct
       let count = UniqueCallCounter.find (`Lifted node) counter in
       let var = NodeVarinfoMap.to_varinfo (man.ask Q.CurrentThreadId, node, count) in
       var.vdecl <- UpdateCil.getLoc node; (* TODO: does this do anything bad for incremental? *)
-      if on_stack then var.vattr <- addAttribute (Attr ("stack_alloca", [])) var.vattr; (* If the call was for stack allocation, add an attr to mark the heap var *)
+      if location = Stack then var.vattr <- addAttribute (Attr ("stack_alloca", [])) var.vattr; (* If the call was for stack allocation, add an attr to mark the heap var *)
       `Lifted var
     | Q.IsHeapVar v ->
       NodeVarinfoMap.mem_varinfo v && not @@ hasAttribute "stack_alloca" v.vattr
@@ -176,7 +177,7 @@ module MallocWrapper : MCPSpec = struct
                              | `Lifted tid -> not (Thread.is_unique tid)
                              | _ ->
                                (* The thread analysis may be completely disabled; in this case we fall back on checking whether the program has been single threaded since start *)
-                               not (man.ask (Q.MustBeSingleThreaded {since_start = true}))
+                               ThreadFlag.has_ever_been_multi (Analyses.ask_of_man man)
                             )
         | None -> false
       end
@@ -194,7 +195,7 @@ module MallocWrapper : MCPSpec = struct
 end
 
 
-module ThreadCreateWrapper : MCPSpec = struct
+module ThreadCreateWrapper = struct
 
   include SpecBase
       (ThreadCreateUniqueCount)

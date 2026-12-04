@@ -95,6 +95,12 @@ sig
       On set abstractions this lists only canonical elements,
       not all subsumed elements. *)
 
+  val to_seq: t -> elt Seq.t
+  (** See {!Set.S.to_seq}.
+
+      On set abstractions this lists only canonical elements,
+      not all subsumed elements. *)
+
   val of_list: elt list -> t
 
   val min_elt: t -> elt
@@ -195,16 +201,16 @@ struct
       Pretty.dprintf "%s: %a not leq %a\n  @[because %a@]" (name ()) pretty x pretty y Base.pretty evil
     end
 
-  let arbitrary () = QCheck.map ~rev:elements of_list @@ QCheck.small_list (Base.arbitrary ())
+  let arbitrary () = QCheck.map ~rev:elements of_list @@ QCheck.list_small (Base.arbitrary ())
 end
 
 (** A functor for creating a path sensitive set domain, that joins the base
   * analysis whenever the user elements coincide. Just as above there is no top
   * element, and calling [top ()] will raise an exception *)
 (* TODO: unused *)
-module SensitiveConf (C: Printable.ProdConfiguration) (Base: Lattice.S) (User: Printable.S) =
+module SensitiveConf (Conf: Printable.ProdConf) (Base: Lattice.S) (User: Printable.S) =
 struct
-  module Elt = Printable.ProdConf (C) (Base) (User)
+  module Elt = Printable.ProdConf (Conf) (Base) (User)
   include Make(Elt)
   let name () = "Sensitive " ^ name ()
 
@@ -332,6 +338,7 @@ struct
   let exists f = schema_default true (S.exists f)
   let filter f = schema (fun t -> `Lifted (S.filter f t)) "filter on `Top"
   let elements = schema S.elements "elements on `Top"
+  let to_seq = schema S.to_seq "to_seq on `Top"
   let of_list xs = `Lifted (S.of_list xs)
   let cardinal = schema S.cardinal "cardinal on `Top"
   let min_elt = schema S.min_elt "min_elt on `Top"
@@ -374,7 +381,7 @@ struct
     | `Top, _ -> `Top
     | _, `Top -> `Top
     | `Lifted x, `Lifted y -> `Lifted (S.join x y)
-  let widen x y = (* assumes y to be bigger than x *)
+  let widen x y =
     match x, y with
     | `Top, _
     | _, `Top -> `Top
@@ -448,7 +455,7 @@ struct
   module E =
   struct
     include E
-    let arbitrary () = QCheck.oneofl E.elems
+    let arbitrary () = QCheck.oneof_list E.elems
   end
 
   include Make (E)
@@ -462,35 +469,70 @@ end
 module Joined (E: Lattice.S): S with type elt = E.t =
 struct
   type elt = E.t
-  include E
 
-  let singleton e = e
-  let of_list es = List.fold_left E.join (E.bot ()) es
-  let exists p e = p e
-  let for_all p e = p e
-  let mem e e' = E.leq e e'
-  let choose e = e
-  let elements e = [e]
+  (* [LiftBot] to distinguish empty set ([`Bot]) from singleton set [`Lifted (E.bot ())].
+     Otherwise set functions can behave unexpectedly. *)
+  module L = Lattice.LiftBot (E)
+  include L
+
+  let singleton e = `Lifted e
+  let of_list = function
+    | [] -> `Bot
+    | es -> `Lifted (List.fold_left E.join (E.bot ()) es)
+  let exists p e =
+    match e with
+    | `Lifted e -> p e
+    | `Bot -> false
+  let for_all p e =
+    match e with
+    | `Lifted e -> p e
+    | `Bot -> true
+  let mem e e' =
+    match e' with
+    | `Lifted e' -> E.leq e e'
+    | `Bot -> false
+  let choose = function
+    | `Lifted e -> e
+    | `Bot -> raise Not_found
+  let elements = function
+    | `Lifted e -> [e]
+    | `Bot -> []
+  let to_seq = function
+    | `Lifted e -> Seq.return e
+    | `Bot -> Seq.empty
   let remove e e' =
-    if E.leq e' e then
-      E.bot () (* NB! strong removal *)
+    if L.leq e' (`Lifted e) then
+      L.bot () (* NB! strong removal *)
     else
       e'
-  let map f e = f e
-  let fold f e a = f e a
-  let empty () = E.bot ()
-  let add e e' = E.join e e'
-  let is_empty e = E.is_bot e
-  let union e e' = E.join e e'
-  let diff e e' = remove e' e (* NB! strong removal *)
-  let iter f e = f e
+  let map f e =
+    match e with
+    | `Lifted e -> `Lifted (f e)
+    | `Bot -> `Bot
+  let fold f e a =
+    match e with
+    | `Lifted e -> f e a
+    | `Bot -> a
+  let empty () = `Bot
+  let add e e' = L.join (`Lifted e) e'
+  let is_empty e = L.is_bot e
+  let union e e' = L.join e e'
+  let diff e e' =
+    if L.leq e e' then
+      L.bot () (* NB! strong removal *)
+    else
+      e
+  let iter f e =
+    match e with
+    | `Lifted e -> f e
+    | `Bot -> ()
   let cardinal e =
     if is_empty e then
       0
     else
       1
-  let inter e e' = E.meet e e'
-  let subset e e' = E.leq e e'
+  let inter e e' = L.meet e e'
+  let subset e e' = L.leq e e'
   let filter p e = unsupported "Joined.filter"
   let partition p e = unsupported "Joined.partition"
   let min_elt e = unsupported "Joined.min_elt"

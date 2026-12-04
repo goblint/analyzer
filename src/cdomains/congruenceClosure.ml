@@ -2,7 +2,6 @@
     It is used by the C-2PO Analysis and based on the UnionFind implementation.
 *)
 include UnionFind
-open Batteries
 open GoblintCil
 open DuplicateVars
 module M = Messages
@@ -25,7 +24,7 @@ module BlDis = struct
   let empty = TMap.empty
   let is_empty = TMap.is_empty
 
-  let to_conj bldiseq = List.fold
+  let to_conj bldiseq = List.fold_left
       (fun list (t1, tset) ->
          TSet.fold (fun t2 bldiseqs -> BlNequal(t1, t2)::bldiseqs) tset [] @ list
       ) [] (bindings bldiseq)
@@ -52,11 +51,11 @@ module BlDis = struct
     let add_block_diseq_t1 bldiseq t2 =
       add_block_diseq bldiseq (t1, t2)
     in
-    List.fold add_block_diseq_t1 bldiseq tlist
+    List.fold_left add_block_diseq_t1 bldiseq tlist
 
   (** For each block disequality bl(t1) != bl(t2) we add all disequalities
       that follow from equalities. I.e., if t1 = z1 + t1' and t2 = z2 + t2',
-      then we add the disequaity  bl(t1') != bl(t2').
+      then we add the disequality  bl(t1') != bl(t2').
   *)
   let element_closure bldis cmap =
     let comp_closure = function
@@ -65,7 +64,7 @@ module BlDis = struct
         let eq_class2 = LMap.comp_t_cmap_repr cmap r2 in
         let terms1 = List.map snd eq_class1 in
         let terms2 = List.map snd eq_class2 in
-        List.cartesian_product terms1 terms2
+        BatList.cartesian_product terms1 terms2
       | _ -> []
     in
     List.concat_map comp_closure bldis
@@ -90,7 +89,7 @@ module BlDis = struct
     TMap.map map_set diseq
 
   let term_set bldis =
-    TSet.of_enum (TMap.keys bldis)
+    bldis |> TMap.to_seq |> Seq.map fst |> TSet.of_seq
 
   let map_lhs =
     let add_change bldis (t1,t2) =
@@ -98,7 +97,7 @@ module BlDis = struct
       | None -> bldis
       | Some tset -> TMap.add t2 tset (TMap.remove t1 bldis)
     in
-    List.fold add_change
+    List.fold_left add_change
 
   let filter_map_lhs f (diseq:t) =
     let filter_map_lhs diseq t =
@@ -110,7 +109,8 @@ module BlDis = struct
         else
           diseq
     in
-    Enum.fold filter_map_lhs diseq (TMap.keys diseq)
+    let keys = diseq |> TMap.to_seq |> Seq.map fst in
+    Seq.fold_left filter_map_lhs diseq keys
 end
 
 module Disequalities = struct
@@ -126,16 +126,13 @@ module Disequalities = struct
   let empty = TMap.empty
   let is_empty = TMap.is_empty
   let remove = TMap.remove
+
   (** Returns a list of tuples, which each represent a disequality *)
-  let bindings =
-    List.flatten %
-    List.concat_map
-      (fun (t, smap) ->
-         List.map (fun (z, tset) ->
-             List.map (fun term ->
-                 (t,z,term)) (TSet.elements tset))
-           (ZMap.bindings smap)
-      ) % TMap.bindings
+  let bindings x =
+    let bindings_from_smap (t, smap) =
+      smap |> ZMap.to_seq |> Seq.concat_map (fun (z, tset) -> TSet.to_seq tset |> Seq.map (fun term -> (t,z,term)))
+    in
+    x |> TMap.to_seq |> Seq.concat_map bindings_from_smap |> List.of_seq
 
   (** adds a mapping v -> r -> size -> { v' } to the map,
       or if there are already elements
@@ -155,9 +152,9 @@ module Disequalities = struct
 
   let map_set_mem (v,r) v' (map:t) =
     let mem_inner_map inner_map =
-      Option.map_default (TSet.mem v') false (ZMap.find_opt r inner_map)
+      BatOption.map_default (TSet.mem v') false (ZMap.find_opt r inner_map)
     in
-    Option.map_default mem_inner_map false (TMap.find_opt v map)
+    BatOption.map_default mem_inner_map false (TMap.find_opt v map)
 
   (** Map of partition, transform union find to a map
       of type V -> Z -> V set
@@ -212,27 +209,24 @@ module Disequalities = struct
     let arg = List.fold_left do_bindings TMap.empty clist in
     (uf, cmap, arg)
 
+  (* TODO: GobList.cartesian_fold_left? *)
   let fold_left2 f acc l1 l2 =
     List.fold_left (
       fun acc x -> List.fold_left (
           fun acc y -> f acc x y) acc l2) acc l1
 
-  let map2 f l1 l2 =
-    let map_f x = List.map (f x) l2 in
-    List.concat_map map_f l1
-
   let map_find_opt (v,r) map =
     let inner_map = TMap.find_opt v map in
-    Option.map_default (ZMap.find_opt r) None inner_map
+    BatOption.map_default (ZMap.find_opt r) None inner_map
 
   let map_find_all t map =
     let inner_map = TMap.find_opt t map in
     let bindings = Option.map ZMap.bindings inner_map in
     let concat =
       (* TODO: Can one change returned order to xs@acc? *)
-      List.fold (fun acc (z, xs) -> acc@xs) []
+      List.fold_left (fun acc (z, xs) -> acc@xs) []
     in
-    Option.map_default concat [] (bindings)
+    BatOption.map_default concat [] (bindings)
 
   (* Helper function for check_neq and check_neq_bl, to add a disequality, if it adds information and is not impossible *)
   let add_diseq acc (v1, r1') (v2, r2') =
@@ -252,8 +246,8 @@ module Disequalities = struct
       if Z.equal r1 r2 then
         acc
       else (* r1 <> r2 *)
-        let l1 = Option.default [] (map_find_opt (v,r1) arg) in
-        let l2 = Option.default [] (map_find_opt (v,r2) arg) in
+        let l1 = BatOption.default [] (map_find_opt (v,r1) arg) in
+        let l2 = BatOption.default [] (map_find_opt (v,r2) arg) in
         fold_left2 add_diseq acc l1 l2
     in
     let zlist = ZMap.bindings zmap in
@@ -264,12 +258,12 @@ module Disequalities = struct
   *)
   let check_neq_bl (uf,arg) acc (t1, tset) =
     let l1 = map_find_all t1 arg in
-    let f acc t2 =
+    let f t2 acc =
       (* We know that r1 <> r2, otherwise it would be Unsat. *)
       let l2 = map_find_all t2 arg in
       fold_left2 add_diseq acc l1 l2
     in
-    List.fold f acc (TSet.to_list tset)
+    TSet.fold f tset acc
 
   (** Initialize the list of disequalities taking only implicit dis-equalities into account.
 
@@ -336,8 +330,8 @@ module Disequalities = struct
             match ZMap.find_opt Z.(r1+r) imap2 with
             | None -> rest
             | Some _ ->
-              let l1 = Option.default [] (map_find_opt (v1,r1) arg) in
-              let l2 = Option.default [] (map_find_opt (v2,Z.(r1+r)) arg) in
+              let l1 = BatOption.default [] (map_find_opt (v1,r1) arg) in
+              let l2 = BatOption.default [] (map_find_opt (v2,Z.(r1+r)) arg) in
               fold_left2 add_diseq rest l1 l2
           in
           let ilist1 = ZMap.bindings imap1 in
@@ -355,27 +349,26 @@ module Disequalities = struct
         *)
 
   (** Produces a string for the number used as offset; helper function for show* functions below.*)
-  let show_number r =
+  let pretty_number () r =
     if Z.equal r Z.zero then
-      ""
+      Pretty.nil
     else if Z.leq r Z.zero then
-      Z.to_string r
+      GobZ.pretty () r
     else
-      " + " ^ Z.to_string r
+      Pretty.dprintf " + %a" GobZ.pretty r
 
-  let show_neq neq =
+  let pretty_neq () neq =
     let clist = bindings neq in
-    let do_neq =
-      (fun s (v,r,v') ->
-         s ^ "\t" ^ T.show v ^ show_number r ^ " != " ^ T.show v' ^  "\n")
+    let do_neq () (v,r,v') =
+      Pretty.dprintf "\t%a%a != %a\n" T.pretty v pretty_number r T.pretty v'
     in
-    List.fold_left do_neq "" clist
+    Pretty.docList ~sep:Pretty.nil (do_neq ()) () clist
 
-  let get_disequalities =
+  let get_disequalities x =
     let to_disequality (t1, z, t2) =
       Nequal (t1, t2, Z.(-z))
     in
-    List.map to_disequality % bindings
+    List.map to_disequality @@ bindings x
 
   (** For each disequality t1 != z + t2 we add all disequalities
       that follow from equalities. I.e., if t1 = z1 + t1' and t2 = z2 + t2',
@@ -385,10 +378,10 @@ module Disequalities = struct
     let comp_closure (r1,r2,z) =
       let eq_class1 = LMap.comp_t_cmap_repr cmap r1 in
       let eq_class2 = LMap.comp_t_cmap_repr cmap r2 in
-      let to_diseq ((z1, nt1), (z2, nt2)) =
+      let to_diseq (z1, nt1) (z2, nt2) =
         (nt1, nt2, Z.(-z2+z+z1))
       in
-      List.map to_diseq (List.cartesian_product eq_class1 eq_class2)
+      GobList.cartesian_map to_diseq eq_class1 eq_class2
     in
     List.concat_map comp_closure diseqs
 end
@@ -402,16 +395,16 @@ module SSet = struct
   let add = TSet.add
   let fold = TSet.fold
   let empty = TSet.empty
-  let to_list = TSet.to_list
+  let to_list = TSet.elements
   let inter = TSet.inter
   let find_opt = TSet.find_opt
   let union = TSet.union
 
-  let show_set set =
-    let show_element v s =
-      s ^ "\t" ^ T.show v ^ ";\n"
+  let pretty_set () set =
+    let pretty_element () v =
+      Pretty.dprintf "\t%a;\n" T.pretty v
     in
-    TSet.fold show_element set "" ^ "\n"
+    Pretty.docList ~sep:Pretty.nil (pretty_element ()) () (TSet.elements set)
 
   (** Adds all subterms of t to the SSet and the LookupMap*)
   let rec subterms_of_term (set,map) t =
@@ -498,12 +491,11 @@ module MRMap = struct
   let mem = TMap.mem
   let empty = TMap.empty
 
-  let show_min_rep min_representatives =
-    let show_one_rep s (state, (rep, z)) =
-      s ^ "\tState: " ^ T.show state ^
-      "\n\tMin: (" ^ T.show rep ^ ", " ^ Z.to_string z ^ ")--\n\n"
+  let pretty_min_rep () min_representatives =
+    let pretty_one_rep () (state, (rep, z)) =
+      Pretty.dprintf "\tState: %a\n\tMin: (%a, %a)--\n\n" T.pretty state T.pretty rep GobZ.pretty z
     in
-    List.fold_left show_one_rep "" (bindings min_representatives)
+    Pretty.docList ~sep:Pretty.nil (pretty_one_rep ()) () (bindings min_representatives)
 
   let rec update_min_repr (uf, set, map) min_representatives = function
     | [] -> min_representatives
@@ -553,7 +545,7 @@ module MRMap = struct
         compare_repr
     in
     let roots = List.filter (TUF.is_root uf) queue in
-    let sorted_roots = List.sort_unique compare roots in
+    let sorted_roots = BatList.sort_unique compare roots in
     update_min_repr (uf, set, map) min_representatives sorted_roots
 
   (**
@@ -563,7 +555,7 @@ module MRMap = struct
      - The map with the minimal representatives.
   *)
   let compute_minimal_representatives (uf, set, map) =
-    if M.tracing then M.trace "c2po-normal-form" "compute_minimal_representatives\n";
+    if M.tracing then M.trace "c2po-normal-form" "compute_minimal_representatives";
     let atoms = SSet.get_atoms set in
     (* process all atoms in increasing order *)
     let compare el1 el2 =
@@ -610,14 +602,12 @@ let get_transitions (uf, map) =
   in
   List.concat_map do_bindings (LMap.bindings map)
 
-let show_conj list =
+let pretty_conj () list =
   match list with
-  | [] -> "top"
+  | [] -> Pretty.text "top"
   | list ->
-    let show_prop s d =
-      s ^ "\t" ^ T.show_prop d ^ ";\n"
-    in
-    List.fold_left show_prop "" list
+    let pretty_prop () d = Pretty.dprintf "\t%a;\n" T.pretty_prop d in
+    Pretty.docList ~sep:Pretty.nil (pretty_prop ()) () list
 
 type data = {
   uf: TUF.t;
@@ -637,7 +627,7 @@ let get_normal_conjunction cc get_normal_repr =
     Equal (t1, t2, z)
   in
   let conjunctions_of prop_of xs =
-    Seq.of_list xs
+    List.to_seq xs
     |> Seq.map prop_of
     |> Seq.filter is_non_trivial_equality
     |> Seq.map to_equality
@@ -678,7 +668,7 @@ let get_normal_conjunction cc get_normal_repr =
     | Equal (t1,t2,z) -> failwith "No equality expected."
     | BlNequal (t1,t2) -> failwith "No block disequality expected."
   in
-  if M.tracing then M.trace "c2po-diseq" "DISEQUALITIES: %s;\nUnion find: %s\nMap: %s\n" (show_conj disequalities) (TUF.show_uf cc.uf) (LMap.show_map cc.map);
+  if M.tracing then M.trace "c2po-diseq" "DISEQUALITIES: %a;\nUnion find: %a\nMap: %a" pretty_conj disequalities TUF.pretty_uf cc.uf LMap.pretty_map cc.map;
   let disequalities = List.map normalize_disequality disequalities in
   (* block disequalities *)
   let normalize_bldis t = match t with
@@ -756,11 +746,11 @@ let get_normal_form cc =
   LazyNormalFormEval.force cc.normal_form
 
 (** Converts the normal form to string, but only if it was already computed. *)
-let show_normal_form normal_form =
+let pretty_normal_form () normal_form =
   if LazyNormalFormEval.is_val normal_form then
-    show_conj (LazyNormalFormEval.force normal_form)
+    pretty_conj () (LazyNormalFormEval.force normal_form)
   else
-    "not computed"
+    Pretty.text "not computed"
 
 
 let get_conjunction_from_data data =
@@ -781,21 +771,15 @@ let data_to_t (cc : data) : t =
   {data = cc;
    normal_form = LazyNormalFormEval.make cc}
 
-let show_all (x: t) =
-  "Normal form:\n" ^
-  show_conj((get_conjunction x)) ^
-  "Union Find partition:\n" ^
-  TUF.show_uf x.data.uf
-  ^ "\nSubterm set:\n"
-  ^ SSet.show_set x.data.set
-  ^ "\nLookup map/transitions:\n"
-  ^ LMap.show_map x.data.map
-  ^ "\nNeq:\n"
-  ^ Disequalities.show_neq x.data.diseq
-  ^ "\nBlock diseqs:\n"
-  ^ show_conj (BlDis.to_conj x.data.bldis)
-  ^ "\nMin repr:\n"
-  ^ show_normal_form x.normal_form
+let pretty_all () (x: t) =
+  Pretty.dprintf "Normal form:\n%a\nUnion Find partition:\n%a\nSubterm set:\n%a\nLookup map/transitions:\n%a\nNeq:\n%a\nBlock diseqs:\n%a\nMin repr:\n%a"
+    pretty_conj (get_conjunction x)
+    TUF.pretty_uf x.data.uf
+    SSet.pretty_set x.data.set
+    LMap.pretty_map x.data.map
+    Disequalities.pretty_neq x.data.diseq
+    pretty_conj (BlDis.to_conj x.data.bldis)
+    pretty_normal_form x.normal_form
 
 (** Splits the conjunction into three groups: the first one contains all equality propositions,
     the second one contains all inequality propositions
@@ -835,7 +819,7 @@ let congruence_neq cc neg' =
   (* take explicit dis-equalities into account *)
   let uf, neq_list = Disequalities.init_list_neq uf neg in
   let neq = Disequalities.propagate_neq (uf, cmap, arg, neq) cc.bldis neq_list in
-  if M.tracing then M.trace "c2po-neq" "congruence_neq: %s\nUnion find: %s\n" (Disequalities.show_neq neq) (TUF.show_uf uf);
+  if M.tracing then M.trace "c2po-neq" "congruence_neq: %a\nUnion find: %a" Disequalities.pretty_neq neq TUF.pretty_uf uf;
   {cc with uf; diseq = neq}
 
 (**
@@ -859,7 +843,7 @@ let rec closure (uf, map, new_repr) = function
     let v2, r2, uf = TUF.find uf t2 in
     let sizet1, sizet2 = T.get_size t1, T.get_size t2 in
     if not (Z.equal sizet1 sizet2) then (
-      if M.tracing then M.trace "c2po" "ignoring equality because the sizes are not the same: %s = %s + %s" (T.show t1) (Z.to_string r) (T.show t2);
+      if M.tracing then M.trace "c2po" "ignoring equality because the sizes are not the same: %a = %a + %a" T.pretty t1 GobZ.pretty r T.pretty t2;
       closure (uf, map, new_repr) rest
     )
     else if T.equal v1 v2 then
@@ -919,7 +903,7 @@ let rec closure (uf, map, new_repr) = function
 let update_bldis new_repr bldis =
   let bldis = BlDis.map_lhs bldis (TMap.bindings new_repr) in
   (* update block disequalities with the new representatives *)
-  let find_new_root t1 = Option.default t1 (TMap.find_opt t1 new_repr) in
+  let find_new_root t1 = BatOption.default t1 (TMap.find_opt t1 new_repr) in
   BlDis.map find_new_root bldis
 
 (**
@@ -1049,7 +1033,7 @@ let meet_pos_conjs cc pos_conjs =
     let cc = insert_set cc subterms in
     closure cc pos_conjs
   in
-  if M.tracing then M.trace "c2po-meet" "meet_pos_conjs result: %s\n" (show_conj (get_conjunction_from_data res));
+  if M.tracing then M.trace "c2po-meet" "meet_pos_conjs result: %t" (fun () -> pretty_conj () (get_conjunction_from_data res));
   res
 
 (** Adds propositions to the data structure.
@@ -1089,7 +1073,7 @@ let remove_terms_from_eq predicate cc =
     let _, cc = insert cc t in
     cc
   in
-  let insert_terms cc = List.fold insert_term cc in
+  let insert_terms cc = List.fold_left insert_term cc in
   (* start from all initial states that are still valid and find new representatives if necessary *)
   (* new_reps maps each representative term to the new representative of the equivalence class *)
   (* but new_reps contains an element but not necessarily the representative *)
@@ -1115,7 +1099,7 @@ let remove_terms_from_eq predicate cc =
     (uf, new_reps, new_cc, reachable_old_reps)
   in
   let uf, new_reps, new_cc, reachable_old_reps =
-    (* Only perform add_atom on those that do not fullfill the predicate *)
+    (* Only perform add_atom on those that do not fulfill the predicate *)
     let filter_out acc x =
       if predicate x then
         acc
@@ -1151,7 +1135,7 @@ let remove_terms_from_eq predicate cc =
     let old_rep_zmap = TMap.find old_rep cmap in
     let old_rep_bindings = ZMap.bindings @@ old_rep_zmap in
 
-    match List.find_map_opt find_successor_in_set old_rep_bindings with
+    match BatList.find_map_opt find_successor_in_set old_rep_bindings with
     | Some successor_term ->
       if predicate successor_term && T.check_valid_pointer (T.to_cil successor_term) then
         (uf, new_reps, new_cc, reachable_old_reps)
@@ -1181,12 +1165,12 @@ let remove_terms_from_eq predicate cc =
     | (old_rep, new_rep, z)::rest ->
       let successors = LMap.successors old_rep cc.map in
       let uf, new_reps, new_cc, reachable_old_reps =
-        List.fold (add_transition (old_rep, new_rep,z)) (uf, new_reps, new_cc, []) successors
+        List.fold_left (add_transition (old_rep, new_rep,z)) (uf, new_reps, new_cc, []) successors
       in
       add_transitions uf new_reps new_cc (rest @ reachable_old_reps)
   in
   let cmp = Tuple3.compare ~cmp1:(T.compare) ~cmp2:(T.compare) ~cmp3:(Z.compare) in
-  let reachable_old_reps = List.unique_cmp ~cmp reachable_old_reps in
+  let reachable_old_reps = BatList.unique_cmp ~cmp reachable_old_reps in
   add_transitions uf new_reps new_cc reachable_old_reps
 
 
@@ -1216,7 +1200,7 @@ let remove_terms_from_diseq diseq new_reps cc =
       end
     | _-> uf, new_diseq
   in
-  let uf,new_diseq = List.fold add_disequality (cc.uf,[]) disequalities
+  let uf,new_diseq = List.fold_left add_disequality (cc.uf,[]) disequalities
   in congruence_neq {cc with uf} new_diseq
 
 let remove_terms_from_bldis bldis new_reps cc =
@@ -1253,9 +1237,9 @@ let join_eq cc1 cc2 =
     (r1, r2, Z.(off2 - off1)), (a, off1)
   in
   let add_term (pmap, cc, new_pairs) (new_element, (new_term, a_off)) =
-    match Map.find_opt new_element pmap with
+    match BatMap.find_opt new_element pmap with
     | None ->
-      let pmap = Map.add new_element (new_term, a_off) pmap in
+      let pmap = BatMap.add new_element (new_term, a_off) pmap in
       let new_pairs = new_element::new_pairs in
       pmap, cc, new_pairs
     | Some (c, c1_off) ->
@@ -1281,7 +1265,7 @@ let join_eq cc1 cc2 =
   let rec add_edges_to_map pmap cc = function
     | [] -> cc, pmap
     | (x, y, diff)::rest ->
-      let t, t1_off = Map.find (x, y, diff) pmap in
+      let t, t1_off = BatMap.find (x, y, diff) pmap in
       let add_edge = add_one_edge y t t1_off diff in
       let x_succs = LMap.successors x cc1.map in
       let pmap, cc, new_pairs = List.fold_left add_edge (pmap, cc, []) x_succs in
@@ -1290,7 +1274,7 @@ let join_eq cc1 cc2 =
   in
   let atoms = SSet.get_atoms (SSet.inter cc1.set cc2.set) in
   let mappings = List.map do_atom atoms in
-  let empty = (Map.empty, init_cc (), []) in
+  let empty = (BatMap.empty, init_cc (), []) in
   let pmap, cc, working_set = List.fold_left add_term empty mappings in
   add_edges_to_map pmap cc working_set
 
@@ -1305,15 +1289,15 @@ let product_no_automata_over_terms cc1 cc2 terms =
   in
   let mappings = List.map f (SSet.to_list terms) in
   let add_term (cc, pmap) (new_element, (new_term, a_off)) =
-    match Map.find_opt new_element pmap with
+    match BatMap.find_opt new_element pmap with
     | None ->
-      let pmap = Map.add new_element (new_term, a_off) pmap in
+      let pmap = BatMap.add new_element (new_term, a_off) pmap in
       cc, pmap
     | Some (c, c1_off) ->
       let cc = add_eq cc (new_term, c, Z.(-c1_off + a_off)) in
       cc, pmap
   in
-  let initial = (init_cc (), Map.empty) in
+  let initial = (init_cc (), BatMap.empty) in
   List.fold_left add_term initial mappings
 
 (** Here we do the join without using the automata.
@@ -1345,7 +1329,7 @@ let join_neq diseq1 diseq2 cc1 cc2 cc cmap1 cmap2 =
   let subterms, _ = SSet.subterms_of_conj diseq  in
   let cc = insert_set cc subterms in
   let res = congruence_neq cc diseq in
-  (if M.tracing then M.trace "c2po-neq" "join_neq: %s\n\n" (Disequalities.show_neq res.diseq));
+  (if M.tracing then M.trace "c2po-neq" "join_neq: %a" Disequalities.pretty_neq res.diseq);
   res
 
 (** Joins the block disequalities bldiseq1 and bldiseq2, given a congruence closure data structure.
@@ -1371,8 +1355,8 @@ let join_bldis bldiseq1 bldiseq2 cc1 cc2 cc cmap1 cmap2 =
 
   let cc = insert_set cc subterms in
   let diseqs_ref_terms = List.filter both_root bldiseq in
-  let bldis = List.fold BlDis.add_block_diseq BlDis.empty diseqs_ref_terms in
-  (if M.tracing then M.trace "c2po-neq" "join_bldis: %s\n\n" (show_conj (BlDis.to_conj bldis)));
+  let bldis = List.fold_left BlDis.add_block_diseq BlDis.empty diseqs_ref_terms in
+  (if M.tracing then M.trace "c2po-neq" "join_bldis: %t" (fun () -> pretty_conj () (BlDis.to_conj bldis)));
   {cc with bldis}
 
 (** Check for equality of two congruence closures,
@@ -1473,9 +1457,6 @@ module MayBeEqual = struct
   let dummy_var typ =
     T.aux_term_of_varinfo (AssignAux typ)
 
-  let dummy_lval_print typ =
-    Lval (Var (to_varinfo (AssignAux typ)), NoOffset)
-
   let return_var typ =
     T.aux_term_of_varinfo (ReturnAux typ)
 
@@ -1519,10 +1500,10 @@ module MayBeEqual = struct
         res
     in
 
-    if M.tracing then M.trace "c2po-query" "may-point-to %a -> equal terms: %s"
-        d_exp exp (List.fold (fun s (t,z) -> s ^ "(" ^ T.show t ^","^ Z.to_string Z.(z + offset) ^")") "" equal_terms);
+    if M.tracing then M.trace "c2po-query" "may-point-to %a -> equal terms: %a"
+        d_exp exp (Pretty.docList ~sep:Pretty.nil (fun (t,z) -> Pretty.dprintf "(%a,%a)" T.pretty t GobZ.pretty Z.(z + offset))) equal_terms;
 
-    List.fold intersect_query_result (AD.top ()) equal_terms
+    List.fold_left intersect_query_result (AD.top ()) equal_terms
 
   (** Find out if an addresse is possibly equal to one of the addresses in `addresses` by using the MayPointTo query. *)
   let may_point_to_address (ask:Queries.ask) addresses t2 off cc =
@@ -1545,8 +1526,8 @@ module MayBeEqual = struct
           with IntDomain.ArithmeticOnIntegerBot _ ->
             AD.bot ()
         in
-        M.tracel "c2po-maypointto2" "QUERY MayPointTo. \nres: %a;\nt2: %s; exp2: %a; res: %a; \nmeet: %a; result: %s\n"
-          AD.pretty mpt1 (T.show t2) d_plainexp exp2 AD.pretty mpt2 AD.pretty meet (string_of_bool res);
+        M.tracel "c2po-maypointto2" "QUERY MayPointTo. \nres: %a;\nt2: %a; exp2: %a; res: %a; \nmeet: %a; result: %B"
+          AD.pretty mpt1 T.pretty t2 d_plainexp exp2 AD.pretty mpt2 AD.pretty meet res;
       end;
       res
 
@@ -1558,8 +1539,8 @@ module MayBeEqual = struct
       let exp1 = T.to_cil t1 in
       let mpt1 = may_point_to_all_equal_terms ask exp1 cc t1 Z.zero in
       let res = may_point_to_address ask mpt1 t2 off cc in
-      if M.tracing && res then M.tracel "c2po-maypointto2" "QUERY MayPointTo. \nres: %a;\nt1: %s; exp1: %a;\n"
-          AD.pretty mpt1 (T.show t1) d_plainexp exp1;
+      if M.tracing && res then M.tracel "c2po-maypointto2" "QUERY MayPointTo. \nres: %a;\nt1: %a; exp1: %a;"
+          AD.pretty mpt1 T.pretty t1 d_plainexp exp1;
       res
 
   (** Returns true if `t1` and `t2` may possibly be equal or may possibly overlap. *)
@@ -1600,7 +1581,7 @@ module MayBeEqual = struct
      The parameter s is the size in bits of the variable t1 we are assigning to. *)
   let may_be_equal ask cc size t1 t2 =
     let res = may_be_equal ask cc size t1 t2 in
-    if M.tracing then M.tracel "c2po-maypointto" "May be equal: %s %s: %b\n" (T.show t1) (T.show t2) res;
+    if M.tracing then M.tracel "c2po-maypointto" "May be equal: %a %a: %b" T.pretty t1 T.pretty t2 res;
     res
 
   (**Returns true if `t2` or any subterm of `t2` may possibly point to one of the addresses in `addresses`.*)

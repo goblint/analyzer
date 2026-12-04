@@ -37,12 +37,12 @@ struct
     assert_poly_equal (Some false) (I.to_bool izero);
     assert_poly_equal (Some true ) (I.to_bool itrue);
     assert_poly_equal (Some false) (I.to_bool ifalse);
-    assert_equal itrue  (I.lt ione  itwo);
-    assert_equal ifalse (I.gt ione  itwo);
-    assert_equal itrue  (I.le ione  ione);
-    assert_equal ifalse (I.ge izero itwo);
-    assert_equal itrue  (I.eq izero izero);
-    assert_equal ifalse (I.ne ione  ione)
+    assert_poly_equal (Some true)  (I.lt ione  itwo);
+    assert_poly_equal (Some false) (I.gt ione  itwo);
+    assert_poly_equal (Some true)  (I.le ione  ione);
+    assert_poly_equal (Some false) (I.ge izero itwo);
+    assert_poly_equal (Some true)  (I.eq izero izero);
+    assert_poly_equal (Some false) (I.ne ione  ione)
 
 
   let test_neg _ =
@@ -115,12 +115,13 @@ end
 module Ikind = struct let ikind () = Cil.ILong end
 module A = IntTest (IntDomain.Integers (IntOps.BigIntOps))
 module B = IntTest (IntDomain.Flat (IntDomain.Integers (IntOps.BigIntOps)))
-module C = IntTest (IntDomainProperties.WithIkind (IntDomain.DefExc) (Ikind))
+module C = IntTest (IntDomainProperties.WithIkind (IntDomainProperties.MakeS2 (IntDomain.DefExc)) (Ikind))
 
 module D = struct
   module T = struct
-    include IntDomainProperties.WithIkind (IntDomain.DefExc) (Ikind)
+    include IntDomainProperties.WithIkind (IntDomainProperties.MakeS2 (IntDomain.DefExc)) (Ikind)
     let of_excl_list xs = of_excl_list Cil.ILong xs
+    let is_excl_list x = to_excl_list x <> None
   end
 
   let tzero      = T.of_int zero
@@ -253,10 +254,14 @@ struct
     assert_equal i_minus_one_zero narrowed;
     assert_equal widened narrowed2
 
+  let test_interval_logand _ =
+    assert_equal (I.of_interval ik (Z.zero, Z.of_int 4)) (I.logand ik (I.of_interval ik (Z.of_int (-4), Z.of_int (-2))) (I.of_int ik (Z.of_int 4)))
+
   let test () = [
     "test_interval_rem" >:: test_interval_rem;
     "test_interval_widen" >:: test_interval_widen;
     "test_interval_narrow" >:: test_interval_narrow;
+    "test_interval_logand" >:: test_interval_logand;
   ]
 end
 
@@ -276,7 +281,7 @@ struct
     OUnit.assert_equal 17 (I.to_int b1 |> Option.get |> to_int)
 
   let test_to_int_of_int _ =
-    OUnit.assert_equal None (I.to_int (I.bot_of ik));
+    OUnit.assert_equal None (I.to_int (I.bot ()));
     OUnit.assert_equal (of_int 13) (I.to_int (I.of_int ik (of_int 13)) |> Option.get);
     OUnit.assert_equal None (I.to_int (I.top_of ik));
     OUnit.assert_equal None (I.to_int (I.join ik (I.of_int ik (of_int 13)) (I.of_int ik (of_int 14))))
@@ -337,7 +342,7 @@ struct
   let test_leq_2 _ =
     let b1 = I.of_int ik (of_int 7) in
 
-    OUnit.assert_bool "bot leq 7" (I.leq (I.bot_of ik) b1);
+    OUnit.assert_bool "bot leq 7" (I.leq (I.bot ()) b1);
     OUnit.assert_bool "7 leq top" (I.leq b1 (I.top_of ik))
 
   let test_wrap_1 _ =
@@ -426,10 +431,10 @@ struct
   let test_cast_to _ =
     let b1 = I.of_int ik (of_int 1234) in
 
-    assert_equal (I.of_int IUChar (of_int (210))) (I.cast_to IUChar b1);
-    assert_equal (I.of_int IUChar (of_int (-46))) (I.cast_to IUChar b1);
+    assert_equal (I.of_int IUChar (of_int (210))) (I.cast_to ~kind:Internal IUChar b1);
+    assert_equal (I.of_int IUChar (of_int (-46))) (I.cast_to ~kind:Internal IUChar b1);
 
-    assert_equal (I.of_int IUInt128 (of_int 1234)) (I.cast_to IUInt128 b1)
+    assert_equal (I.of_int IUInt128 (of_int 1234)) (I.cast_to ~kind:Internal IUInt128 b1)
 
   (* Bitwise  *)
 
@@ -479,11 +484,11 @@ struct
     assert_bool "-5 ?= not (4 | 12)" (I.equal_to (of_int (-5)) (I.lognot ik b12) = `Top)
 
   let of_list ik is = List.fold_left (fun acc x -> I.join ik acc (I.of_int ik x)) (I.bot ()) is
-  let cart_op op a b = List.map (BatTuple.Tuple2.uncurry op) (BatList.cartesian_product a b)
 
   let precision ik = snd @@ IntDomain.Size.bits ik
   let over_precision ik = Int.succ @@ precision ik
   let under_precision ik = Int.pred @@ precision ik
+  let representation_width ik = if GoblintCil.isSigned ik then over_precision ik else precision ik
 
   let assert_shift ?(rev_cond=false) ?(expected_ov_info=None) shift ik a b expected =
     let module I = I_ in
@@ -523,7 +528,7 @@ struct
     let open QCheck2.Gen in
     map (List.sort_uniq Int.compare) (list_size size_gen gen)
 
-  let test_shift ik name c_op a_op =
+  let test_shift ~is_left ik name c_op a_op =
     let shift_test_printer (a,b) = Printf.sprintf "a: [%s] b: [%s]"
         (String.concat ", " (List.map string_of_int a))
         (String.concat ", " (List.map string_of_int b))
@@ -537,25 +542,37 @@ struct
     let b_gen ik =
       gen_sized_set (1 -- (Z.log2up @@ Z.of_int @@ precision ik)) (0 -- under_precision ik) (* only shifts that are smaller than precision *)
     in
-    let test_case_gen = Gen.pair (a_gen ik) (b_gen ik)
+    (* C11 (N1570) 6.5.7p3 requires integer promotions and counts in [0, width).
+       These domain tests supply ik directly, without performing promotions.
+       Only compare concrete arithmetic on C11-defined executions: p4 requires
+       nonnegative signed left operands and representable left-shift results;
+       p5 makes right shifts of negative signed operands implementation-defined. *)
+    let test_case_gen =
+      Gen.bind (b_gen ik) (fun b ->
+          if GoblintCil.isSigned ik then
+            let max_count = if is_left then List.fold_left Int.max 0 b else 0 in
+            let max_value = Z.to_int (Z.shift_right (snd (IntDomain.Size.range ik)) max_count) in
+            Gen.map (fun a -> a, b) (gen_sized_set (1 -- precision ik) (0 -- max_value))
+          else
+            Gen.map (fun a -> a, b) (a_gen ik))
     in
     Test.make ~name:name ~print:shift_test_printer
       test_case_gen
       (fun (a,b) ->
-         let expected_subset = cart_op c_op a b |> of_list ik in
+         let expected_subset = GobList.cartesian_map c_op a b |> of_list ik in
          let result = a_op ik (of_list ik a) (of_list ik b) in
          I.leq expected_subset result
       )
 
-  let test_shift_left = List.fold_left (fun acc ik -> test_shift ik
+  let test_shift_left = List.fold_left (fun acc ik -> test_shift ~is_left:true ik
                                            (Printf.sprintf "test_shift_left_ik_%s" (CilType.Ikind.show ik)) Int.shift_left I.shift_left :: acc
                                        ) [] ik_lst |> QCheck_ounit.to_ounit2_test_list
 
-  let test_shift_right = List.fold_left (fun acc ik -> test_shift ik
+  let test_shift_right = List.fold_left (fun acc ik -> test_shift ~is_left:false ik
                                             (Printf.sprintf "test_shift_right_ik_%s" (CilType.Ikind.show ik)) Int.shift_right I.shift_right :: acc
                                         ) [] ik_lst |> QCheck_ounit.to_ounit2_test_list
 
-  let bot = `B (I.bot_of ik)
+  let bot = `B (I.bot ())
   let top = `B (I.top_of ik)
 
   let isSigned = GoblintCil.Cil.isSigned
@@ -586,7 +603,19 @@ struct
         List.iter (fun ik ->
             assert_shift_left ik bot bot bot;
 
-            assert_shift_left ik (`I [0]) top (`I [0]);
+            (* C11 (N1570) 6.5.7p3: negative counts and counts >= the promoted
+               left operand's width are undefined, even for a zero left operand.
+               Returning top for any possible UB is our conservative policy
+               (C11 3.4.3 imposes no requirements on undefined behavior). *)
+            assert_shift_left ik (`I [0]) top (`B (I.top_of ik));
+
+            let negative_counts = `B (of_list GoblintCil.IInt (List.map of_int [-2; -1])) in
+            assert_shift_left ik (`I [1]) (`B (I.of_int GoblintCil.IInt (of_int (-1)))) (`B (I.top_of ik));
+            assert_shift_left ik (`I [1]) negative_counts (`B (I.top_of ik));
+            let mixed_counts = `B (of_list GoblintCil.IInt (List.map of_int [-1; 1])) in
+            assert_shift_left ik (`I [0]) mixed_counts (`B (I.top_of ik));
+            let boundary_counts = `B (of_list GoblintCil.IInt (List.map of_int [0; representation_width ik])) in
+            assert_shift_left ik (`I [0]) boundary_counts (`B (I.top_of ik));
 
             if isSigned ik
             then (
@@ -598,14 +627,19 @@ struct
               assert_shift_left ~ov_info:ov_overflow ik (`I [1]) (`I [precision ik]) top;
               assert_shift_left ~ov_info:ov_overflow ik (`I [1]) (`I [over_precision ik]) top;
 
-              assert_shift_left ~ov_info:no_ov ik (`I [-1]) (`I [under_precision ik]) (`I [highest_bit_set ~is_neg:true ik]);
-              assert_shift_left ~ov_info:no_ov ik (`I [-1]) (`I [precision ik]) (`I [Z.to_int @@ IntDomain.Size.cast ik @@ Z.shift_left Z.one (precision ik)]);
+              (* C11 (N1570) 6.5.7p4: negative signed left operands are undefined,
+                 even without overflow and even for a zero count. *)
+              assert_shift_left ~ov_info:no_ov ik (`I [-1]) (`I [under_precision ik]) top;
+              assert_shift_left ~ov_info:no_ov ik (`I [-1]) (`I [precision ik]) top;
+              assert_shift_left ~ov_info:no_ov ik (`I [-1; 1]) (`I [0]) top;
               assert_shift_left ~ov_info:ov_underflow ik (`I [-1]) (`I [over_precision ik]) top;
             ) else (
-              (* See C11 N2310 at 6.5.7 *)
+              (* C11 (N1570) 6.5.7p4: unsigned left shifts use modular arithmetic. *)
               assert_shift_left ~ov_info:no_ov ik (`I [1]) (`I [under_precision ik]) (`I [highest_bit_set ik]);
-              assert_shift_left ~ov_info:ov_overflow ik (`I [1]) (`I [precision ik]) (`I [0]);
-              assert_shift_left ~ov_info:ov_overflow ik (`I [1]) (`I [over_precision ik]) (`I [0]);
+              (* C11 6.5.7p3 still requires a count below the full width;
+                 p4's modular arithmetic does not make these counts valid. *)
+              assert_shift_left ~ov_info:ov_overflow ik (`I [1]) (`I [precision ik]) (`B (I.top_of ik));
+              assert_shift_left ~ov_info:ov_overflow ik (`I [1]) (`I [over_precision ik]) (`B (I.top_of ik));
             )
 
           ) ik_lst
@@ -620,27 +654,39 @@ struct
         List.iter (fun ik ->
             assert_shift_right ik bot bot bot;
 
-            assert_shift_right ik (`I [0]) top (`I [0]);
+            (* C11 (N1570) 6.5.7p3 applies to right shifts too: possible negative
+               or oversized counts conservatively give top, even when shifting zero. *)
+            assert_shift_right ik (`I [0]) top (`B (I.top_of ik));
+
+            let negative_counts = `B (of_list GoblintCil.IInt (List.map of_int [-2; -1])) in
+            assert_shift_right ik (`I [1]) (`B (I.of_int GoblintCil.IInt (of_int (-1)))) (`B (I.top_of ik));
+            assert_shift_right ik (`I [1]) negative_counts (`B (I.top_of ik));
+            let mixed_counts = `B (of_list GoblintCil.IInt (List.map of_int [-1; 1])) in
+            assert_shift_right ik (`I [0]) mixed_counts (`B (I.top_of ik));
+            let boundary_counts = `B (of_list GoblintCil.IInt (List.map of_int [0; representation_width ik])) in
+            assert_shift_right ik (`I [0]) boundary_counts (`B (I.top_of ik));
 
             if isSigned ik
             then (
-              assert_shift_right ~rev_cond:true ik (`I [max_of ik]) top top; (* the sign bit shouldn't be set with right shifts if its unset *)
+              assert_shift_right ik (`I [max_of ik]) top top; (* The count may be invalid. *)
 
               assert_shift_right ik (`I [2]) (`I [-1]) top; (* Negative shifts are undefined behavior *)
               assert_shift_right ik (`I [min_of ik]) top top; (* implementation-defined sign-bit handling *)
 
               assert_shift_right ~ov_info:no_ov ik (`I [max_of ik]) (`I [under_precision ik]) (`I [1]);
               assert_shift_right ~ov_info:no_ov ik (`I [max_of ik]) (`I [precision ik]) (`I [0]);
-              assert_shift_right ~ov_info:no_ov ik (`I [max_of ik]) (`I [over_precision ik]) (`I [0]);
+              (* C11 6.5.7p3: for signed ik, over_precision is the full width. *)
+              assert_shift_right ~ov_info:no_ov ik (`I [max_of ik]) (`I [over_precision ik]) top;
 
               assert_shift_right ~ov_info:no_ov ik ~rev_cond:true (`I [min_of ik]) (`I [under_precision ik]) top;
               assert_shift_right ~ov_info:no_ov ik ~rev_cond:true (`I [min_of ik]) (`I [precision ik]) top;
               assert_shift_right ~ov_info:no_ov ik (`I [min_of ik]) (`I [over_precision ik]) top;
             ) else (
-              (* See C11 N2310 at 6.5.7 *)
+              (* C11 (N1570) 6.5.7p5: unsigned right shift divides by 2^count. *)
               assert_shift_right ~ov_info:no_ov ik (`I [max_of ik]) (`I [under_precision ik]) (`I [1]);
-              assert_shift_right ~ov_info:no_ov ik (`I [max_of ik]) (`I [precision ik]) (`I [0]);
-              assert_shift_right ~ov_info:no_ov ik (`I [max_of ik]) (`I [over_precision ik]) (`I [0]);
+              (* C11 6.5.7p3: counts at or beyond the full width are undefined. *)
+              assert_shift_right ~ov_info:no_ov ik (`I [max_of ik]) (`I [precision ik]) (`B (I.top_of ik));
+              assert_shift_right ~ov_info:no_ov ik (`I [max_of ik]) (`I [over_precision ik]) (`B (I.top_of ik));
             )
 
           ) ik_lst
@@ -734,99 +780,99 @@ struct
     let b1 = I.of_int ik (of_int 5) in
     let b2 = I.of_int ik (of_int 17) in
 
-    assert_bool "5 == 5" (I.eq ik b1 b1 = I.of_bool ik true);
-    assert_bool "5 == 17" (I.eq ik b1 b2 = I.of_bool ik false);
+    assert_bool "5 == 5" (I.eq ik b1 b1 = Some true);
+    assert_bool "5 == 17" (I.eq ik b1 b2 = Some false);
 
     let b12 = I.join ik b1 b2 in
-    assert_bool "5 == (5 | 17)" (I.eq ik b1 b12 = (I.join ik (I.of_bool ik true) (I.of_bool ik false)))
+    assert_bool "5 == (5 | 17)" (I.eq ik b1 b12 = None)
 
   let test_ne _ =
     let b1 = I.of_int ik (of_int 5) in
     let b2 = I.of_int ik (of_int 17) in
 
-    assert_bool "5 != 5" (I.ne ik b1 b1 = I.of_bool ik false);
-    assert_bool "5 != 17" (I.ne ik b1 b2 = I.of_bool ik true);
+    assert_bool "5 != 5" (I.ne ik b1 b1 = Some false);
+    assert_bool "5 != 17" (I.ne ik b1 b2 = Some true);
 
     let b12 = I.join ik b1 b2 in
-    assert_bool "5 != (5 | 17)" (I.ne ik b1 b12 = (I.join ik (I.of_bool ik false) (I.of_bool ik true)))
+    assert_bool "5 != (5 | 17)" (I.ne ik b1 b12 = None)
 
   let test_le _ =
     let b1 = I.of_int ik (of_int 5) in
     let b2 = I.of_int ik (of_int 14) in
 
-    assert_bool "5 <= 5" (I.le ik b1 b1 = I.of_bool ik true);
-    assert_bool "5 <= 14" (I.le ik b1 b2 = I.of_bool ik true);
-    assert_bool "14 <= 5" (I.le ik b2 b1 = I.of_bool ik false);
+    assert_bool "5 <= 5" (I.le ik b1 b1 = Some true);
+    assert_bool "5 <= 14" (I.le ik b1 b2 = Some true);
+    assert_bool "14 <= 5" (I.le ik b2 b1 = Some false);
 
     let b12 = I.join ik b1 b2 in
 
     let b3 = I.of_int ik (of_int 17) in
-    assert_bool "17 <= (5 | 14)" (I.le ik b3 b12 = I.of_bool ik false);
+    assert_bool "17 <= (5 | 14)" (I.le ik b3 b12 = Some false);
 
     let b4 = I.of_int ik (of_int 13) in
-    assert_bool "13 <= (5 | 14)" (I.le ik b4 b12 = (I.join ik (I.of_bool ik false) (I.of_bool ik true)));
+    assert_bool "13 <= (5 | 14)" (I.le ik b4 b12 = None);
 
     let b5 = I.of_int ik (of_int 5) in
-    assert_bool "5 <= (5 | 14)" (I.le ik b5 b12 = I.join ik (I.of_bool ik true) (I.of_bool ik false));
+    assert_bool "5 <= (5 | 14)" (I.le ik b5 b12 = None);
 
     let b6 = I.of_int ik (of_int 4) in
-    assert_bool "4 <= (5 | 14)" (I.le ik b6 b12 = I.of_bool ik true)
+    assert_bool "4 <= (5 | 14)" (I.le ik b6 b12 = Some true)
 
 
   let test_ge _ =
     let b1 = I.of_int ik (of_int 5) in
     let b2 = I.of_int ik (of_int 14) in
 
-    assert_bool "5 >= 5" (I.ge ik b1 b1 = I.of_bool ik true);
-    assert_bool "5 >= 14" (I.ge ik b1 b2 = I.of_bool ik false);
-    assert_bool "14 >= 5" (I.ge ik b2 b1 = I.of_bool ik true);
+    assert_bool "5 >= 5" (I.ge ik b1 b1 = Some true);
+    assert_bool "5 >= 14" (I.ge ik b1 b2 = Some false);
+    assert_bool "14 >= 5" (I.ge ik b2 b1 = Some true);
 
     let b12 = I.join ik b1 b2 in
 
     let b3 = I.of_int ik (of_int 2) in
-    assert_bool "2 >= (5 | 14)" (I.ge ik b3 b12 = I.of_bool ik false);
+    assert_bool "2 >= (5 | 14)" (I.ge ik b3 b12 = Some false);
 
     let b4 = I.of_int ik (of_int 13) in
-    assert_bool "13 >= (5 | 14)" (I.ge ik b4 b12 = (I.join ik (I.of_bool ik true) (I.of_bool ik false)));
+    assert_bool "13 >= (5 | 14)" (I.ge ik b4 b12 = None);
 
     let b6 = I.of_int ik (of_int 15) in
-    assert_bool "15 >= (5 | 14)" (I.ge ik b6 b12 = I.of_bool ik true)
+    assert_bool "15 >= (5 | 14)" (I.ge ik b6 b12 = Some true)
 
   let test_lt _ =
     let b1 = I.of_int ik (of_int 7) in
     let b2 = I.of_int ik (of_int 13) in
 
-    assert_bool "7 < 7" (I.lt ik b1 b1 = I.of_bool ik false);
-    assert_bool "7 < 13" (I.lt ik b1 b2 = I.of_bool ik true);
+    assert_bool "7 < 7" (I.lt ik b1 b1 = Some false);
+    assert_bool "7 < 13" (I.lt ik b1 b2 = Some true);
 
     let b12 = I.join ik b1 b2 in
     let b3 = I.of_int ik (of_int 4) in
-    assert_bool "4 < (7 | 13)" (I.lt ik b3 b12 = I.of_bool ik true);
+    assert_bool "4 < (7 | 13)" (I.lt ik b3 b12 = Some true);
 
     let b4 = I.of_int ik (of_int 8) in
-    assert_bool "8 < (7 | 13)" (I.lt ik b4 b12 = I.join ik (I.of_bool ik false) (I.of_bool ik true))
+    assert_bool "8 < (7 | 13)" (I.lt ik b4 b12 = None)
 
   let test_gt _ =
     let b1 = I.of_int ik (of_int 5) in
     let b2 = I.of_int ik (of_int 14) in
 
-    assert_bool "5 > 5" (I.gt ik b1 b1 = I.of_bool ik false);
-    assert_bool "5 > 14" (I.gt ik b1 b2 = I.of_bool ik false);
-    assert_bool "14 > 5" (I.gt ik b2 b1 = I.of_bool ik true);
+    assert_bool "5 > 5" (I.gt ik b1 b1 = Some false);
+    assert_bool "5 > 14" (I.gt ik b1 b2 = Some false);
+    assert_bool "14 > 5" (I.gt ik b2 b1 = Some true);
 
     let b12 = I.join ik b1 b2 in
 
     let b3 = I.of_int ik (of_int 2) in
-    assert_bool "2 > (5 | 14)" (I.gt ik b3 b12 = I.of_bool ik false);
+    assert_bool "2 > (5 | 14)" (I.gt ik b3 b12 = Some false);
 
     let b4 = I.of_int ik (of_int 13) in
-    assert_bool "13 > (5 | 14)" (I.gt ik b4 b12 = (I.join ik (I.of_bool ik false) (I.of_bool ik true)));
+    assert_bool "13 > (5 | 14)" (I.gt ik b4 b12 = None);
 
     let b5 = I.of_int ik (of_int 5) in
-    assert_bool "5 > (5 | 14)" (I.gt ik b5 b12 = I.join ik (I.of_bool ik false) (I.of_bool ik true));
+    assert_bool "5 > (5 | 14)" (I.gt ik b5 b12 = None);
 
     let b6 = I.of_int ik (of_int 4) in
-    assert_bool "4 > (5 | 14)" (I.gt ik b6 b12 = (I.of_bool ik false) )
+    assert_bool "4 > (5 | 14)" (I.gt ik b6 b12 = (Some false) )
 
   let test_starting _ =
     let bf1 = I.starting ik (of_int 17) in
@@ -858,16 +904,16 @@ struct
   let test_refine_with_congruence _ =
     let bf = I.top_of ik in
 
-    let bf_refined1= I.refine_with_congruence ik bf (Some (Z.of_int 3, Z.of_int 4)) in
+    let bf_refined1= I.refine_with_congruence ik bf (Z.of_int 3, Z.of_int 4) in
     assert_bool "3" (I.equal_to (of_int 3) bf_refined1 = `Top);
-    let bf_refined3= I.refine_with_congruence ik bf (Some (Z.of_int 5, Z.of_int 0)) in
+    let bf_refined3= I.refine_with_congruence ik bf (Z.of_int 5, Z.of_int 0) in
     assert_bool "5" (I.equal_to (of_int 5) bf_refined3 = `Eq)
 
   let test_refine_with_inclusion_list _ =
     let bf = I.top_of ik in
 
     let list = List.map of_int [-2;3;23; 26] in
-    let bf_refined = I.refine_with_incl_list ik bf (Some list) in
+    let bf_refined = I.refine_with_incl_list ik bf list in
 
     List.iter (fun i -> assert_bool (Z.to_string i) (I.equal_to i bf_refined = `Top)) list
 
@@ -954,7 +1000,7 @@ module IntDomTuple =
 struct
   let exists0 =
     let open Batteries in
-    let to_list x = Tuple4.enum x |> List.of_enum |> List.filter_map identity in
+    let to_list (a,b,c,d) = List.filter_map identity [a;b;c;d] in
     let f g = g identity % to_list in
     List.(f exists)
 
@@ -976,7 +1022,7 @@ struct
 
   let for_all0 =
     let open Batteries in
-    let to_list x = Tuple4.enum x |> List.of_enum |> List.filter_map identity in
+    let to_list (a,b,c,d) = List.filter_map identity [a;b;c;d] in
     let f g = g identity % to_list in
     List.(f for_all)
 

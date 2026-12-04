@@ -22,18 +22,19 @@ module Rhs = struct
      (None                 , offset, divisor ) *)
   type t = ((GobZ.t * int) option *  GobZ.t * GobZ.t) [@@deriving eq, ord, hash]
   let var_zero i = (Some (Z.one,i), Z.zero, Z.one)
-  let show_coeff c =
-    if Z.equal c Z.one then ""
-    else if Z.equal c Z.minus_one then "-"
-    else (Z.to_string c) ^"·"
-  let show_rhs_formatted formatter = let ztostring n = (if Z.(geq n zero) then "+" else "") ^ Z.to_string n in
+  let pretty_coeff () c =
+    if Z.equal c Z.one then Pretty.nil
+    else if Z.equal c Z.minus_one then Pretty.text "-"
+    else Pretty.dprintf "%a·" GobZ.pretty c
+  let pretty_rhs_formatted formatter () =
+    let zpretty () n = Pretty.dprintf "%s%a" (if Z.(geq n zero) then "+" else "") GobZ.pretty n in
     function
-    | (Some (coeff,v), o,_) when Z.equal o Z.zero -> Printf.sprintf "%s%s" (show_coeff coeff) (formatter v)
-    | (Some (coeff,v), o,_) -> Printf.sprintf "%s%s %s" (show_coeff coeff) (formatter v) (ztostring o)
-    | (None,   o,_) -> Printf.sprintf "%s" (Z.to_string o)
-  let show (v,o,d) =
-    let rhs=show_rhs_formatted (Printf.sprintf "var_%d") (v,o,d) in
-    if not (Z.equal d Z.one) then "(" ^ rhs ^ ")/" ^ (Z.to_string d) else rhs
+    | (Some (coeff,v), o,_) when Z.equal o Z.zero -> Pretty.dprintf "%a%a" pretty_coeff coeff formatter v
+    | (Some (coeff,v), o,_) -> Pretty.dprintf "%a%a %a" pretty_coeff coeff formatter v zpretty o
+    | (None,   o,_) -> GobZ.pretty () o
+  let pretty () (v,o,d) =
+    let rhs () = pretty_rhs_formatted (fun () -> Pretty.dprintf "var_%d") () (v,o,d) in
+    if not (Z.equal d Z.one) then Pretty.dprintf "(%t)/%a" rhs GobZ.pretty d else rhs ()
 
   (** factor out gcd from all terms, i.e. ax=by+c with a positive is the canonical form for adx+bdy+cd *)
   let canonicalize (v,o,d) =
@@ -55,13 +56,12 @@ module EqualitiesConjunction = struct
 
   type t = int * ( Rhs.t IntMap.t ) [@@deriving eq, ord]
 
-  let show_formatted formatter econ =
-    if IntMap.is_empty econ then "{}"
+  let pretty_formatted formatter () econ =
+    if IntMap.is_empty econ then Pretty.text "{}"
     else
-      let str = IntMap.fold (fun i (refmonom,off,divi) acc -> Printf.sprintf "%s%s=%s ∧ %s" (Rhs.show_coeff divi) (formatter i) (Rhs.show_rhs_formatted formatter (refmonom,off,divi)) acc) econ "" in
-      "{" ^ String.sub str 0 (String.length str - 4) ^ "}"
+      Pretty.dprintf "{%a}" (Pretty.d_list " ∧ " (fun () (i, (refmonom,off,divi)) -> Pretty.dprintf "%a%a=%a" Rhs.pretty_coeff divi formatter i (Rhs.pretty_rhs_formatted formatter) (refmonom,off,divi))) (IntMap.bindings econ)
 
-  let show econ = show_formatted (Printf.sprintf "var_%d") econ
+  let pretty = pretty_formatted (fun () -> Pretty.dprintf "var_%d")
 
   let hash (dim,x) = dim + 13* IntMap.fold (fun k value acc -> 13 * 13 * acc + 31 * k + Rhs.hash value) x 0 (* TODO: derive *)
 
@@ -124,11 +124,11 @@ module EqualitiesConjunction = struct
       (op dim (Array.length indexes), a)
 
   let modify_variables_in_domain m cols op = let res = modify_variables_in_domain m cols op in if M.tracing then
-      M.tracel "modify_dims" "dimarray bumping with (fun x -> x + %d) at positions [%s] in { %s } -> { %s }"
+      M.tracel "modify_dims" "dimarray bumping with (fun x -> x + %d) at positions [%a] in { %a } -> { %a }"
         (op 0 1)
-        (Array.fold_right (fun i str -> (string_of_int i) ^ ", " ^ str) cols "")
-        (show (snd m))
-        (show (snd res));
+        GoblintCil.Pretty.(docArray ~sep:(text ", ") (fun _ -> Pretty.num)) cols
+        pretty (snd m)
+        pretty (snd res);
     res
 
   (** True if the dimension is zero. *)
@@ -166,7 +166,7 @@ module EqualitiesConjunction = struct
           | [] -> d) (* empty cluster means no work for us *)
        | _ -> d) (* variable is either a constant or expressed by another refvar *) in
     let res = (fst res, IntMap.remove var (snd res)) in (* set d(var) to unknown, finally *)
-    if M.tracing then M.tracel "forget" "forget var_%d in { %s } -> { %s }" var (show (snd d)) (show (snd res));
+    if M.tracing then M.tracel "forget" "forget var_%d in { %a } -> { %a }" var pretty (snd d) pretty (snd res);
     res
 
   let dim_add (ch: Apron.Dim.change) m =
@@ -184,10 +184,10 @@ module EqualitiesConjunction = struct
   let dim_remove ch m = Timing.wrap "dim remove" (fun m -> dim_remove ch m) m
 
   let dim_remove ch m = let res = dim_remove ch m in if M.tracing then
-      M.tracel "dim_remove" "dim remove at positions [%s] in { %s } -> { %s }"
-        (Array.fold_right (fun i str -> (string_of_int i) ^ ", " ^ str)  ch.dim "")
-        (show (snd m))
-        (show (snd res));
+      M.tracel "dim_remove" "dim remove at positions [%a] in { %a } -> { %a }"
+        GoblintCil.Pretty.(docArray ~sep:(text ", ") (fun _ -> Pretty.num)) ch.dim
+        pretty (snd m)
+        pretty (snd res);
     res
 
   exception Contradiction
@@ -238,7 +238,7 @@ module EqualitiesConjunction = struct
               let (_,newh1)= inverse i (coeff1,h1,o1,divi1) in
               let newh1 = Rhs.subst normalizedj j (Rhs.subst (Some(coeff,j),offs,divi) i newh1) in
               subst_var ts h1 newh1)) in
-    if M.tracing then M.tracel "meet_with_one_conj" "meet_with_one_conj conj: %s eq: var_%d=%s  ->  %s " (show (snd ts)) i (Rhs.show (var,offs,divi)) (show (snd res))
+    if M.tracing then M.tracel "meet_with_one_conj" "meet_with_one_conj conj: %a eq: var_%d=%a  ->  %a" pretty (snd ts) i Rhs.pretty (var,offs,divi) pretty (snd res)
   ; res
 
   (** affine transform variable i allover conj with transformer (Some (coeff,i)+offs)/divi *)
@@ -328,8 +328,8 @@ struct
 
   let simplified_monomials_from_texp (t: t) texp =
     let res = simplified_monomials_from_texp t texp in
-    if M.tracing then M.tracel "from_texp" "%s %a -> %s" (EConj.show @@ snd @@ BatOption.get t.d) Texpr1.Expr.pretty texp
-        (BatOption.map_default (fun (l,(o,d)) -> List.fold_right (fun (a,x,b) acc -> Printf.sprintf "%s*var_%d/%s + %s" (Z.to_string a) x (Z.to_string b) acc) l ((Z.to_string o)^"/"^(Z.to_string d))) "" res);
+    if M.tracing then M.tracel "from_texp" "%a %a -> %a" EConj.pretty (snd @@ BatOption.get t.d) Texpr1.Expr.pretty texp
+        GoblintCil.Pretty.(docOpt (fun (l,(o,d)) -> dprintf "%a + %a/%a" (d_list " + " (fun () (a,x,b) -> dprintf "%a*var_%d/%a" GobZ.pretty a x GobZ.pretty b)) l GobZ.pretty o GobZ.pretty d)) res;
     res
 
   let simplify_to_ref_and_offset (t: t) texp =
@@ -354,13 +354,16 @@ struct
   include VarManagement
 
   let bound_texpr t texpr =
-    if t.d = None then None, None
+    if t.d = None then None
     else
       match simplify_to_ref_and_offset t (Texpr1.to_expr texpr) with
-      | Some (None, offset, divisor) when Z.equal (Z.rem offset divisor) Z.zero -> let res = Z.div offset divisor in
-        (if M.tracing then M.tracel "bounds" "min: %a max: %a" GobZ.pretty res GobZ.pretty res;
-         Some res, Some res)
-      | _ -> None, None
+      | Some (None, offset, divisor) when Z.equal (Z.rem offset divisor) Z.zero ->
+        let res = Z.div offset divisor in (
+          if M.tracing then M.tracel "bounds" "min: %a max: %a" GobZ.pretty res GobZ.pretty res;
+          Some (Some res, Some res)
+        )
+      | Some (None, _, _) -> None
+      | _ -> Some (None, None)
 
   let bound_texpr d texpr1 = Timing.wrap "bounds calculation" (bound_texpr d) texpr1
 end
@@ -382,8 +385,6 @@ struct
 
   let name () = "lin2vareq"
 
-  let to_yojson _ = failwith "ToDo Implement in future"
-
   (** t.d is some empty array and env is empty *)
   let is_bot t = equal t (bot ())
 
@@ -396,6 +397,9 @@ struct
   (** is_top returns true for top_of array and empty array; precondition: t.env and t.d are of same size *)
   let is_top t = GobOption.exists EConj.is_top_con t.d
 
+  let is_top_env t = (not @@ Environment.equal empty_env t.env) && GobOption.exists EConj.is_top_con t.d
+
+
   let to_subscript i =
     let transl = [|"₀";"₁";"₂";"₃";"₄";"₅";"₆";"₇";"₈";"₉"|] in
     let rec subscr i =
@@ -403,24 +407,29 @@ struct
       else (subscr (i/10)) ^ transl.(i mod 10) in
     subscr i
 
-  let show_var env i =
-    let res = Var.to_string (Environment.var_of_dim env i) in
+  let pretty_var env () i =
+    let res = Var.show (Environment.var_of_dim env i) in
     match String.split_on_char '#' res with
-    | varname::rest::[] -> varname ^ (try to_subscript @@ int_of_string rest with _ -> "#" ^ rest)
-    | _ -> res
+    | varname::rest::[] -> Pretty.dprintf "%s%s" varname (try to_subscript @@ int_of_string rest with _ -> "#" ^ res)
+    | _ -> Pretty.text res
 
   (** prints the current variable equalities with resolved variable names *)
-  let show varM =
+  let pretty () varM =
     match varM.d with
-    | None -> "⊥\n"
-    | Some arr when EConj.is_top_con arr -> "⊤\n"
+    | None -> Pretty.text "⊥"
+    | Some arr when EConj.is_top_con arr -> Pretty.text "⊤"
     | Some arr ->
       if is_bot varM then
-        "Bot \n"
+        Pretty.text "Bot"
       else
-        EConj.show_formatted (show_var varM.env) (snd arr) ^ (to_subscript @@ fst arr)
+        Pretty.dprintf "%a%s" (EConj.pretty_formatted (pretty_var varM.env)) (snd arr) (to_subscript @@ fst arr)
 
-  let pretty () (x:t) = text (show x)
+  include Printable.SimplePretty (
+    struct
+      type nonrec t = t
+      let pretty = pretty
+    end
+    )
   let printXml f x = BatPrintf.fprintf f "<value>\n<map>\n<key>\nequalities\n</key>\n<value>\n%s</value>\n<key>\nenv\n</key>\n<value>\n%a</value>\n</map>\n</value>\n" (XmlUtil.escape (show x)) Environment.printXml x.env
   let eval_interval ask = Bounds.bound_texpr
 
@@ -431,12 +440,12 @@ struct
       try
         { d = Some (EConj.meet_with_one_conj d i (var, o, divi)); env = t.env}
       with EConj.Contradiction ->
-        if M.tracing then M.trace "meet" " -> Contradiction\n";
+        if M.tracing then M.trace "meet" " -> Contradiction";
         { d = None; env = t.env}
 
   let meet_with_one_conj t i e =
     let res = meet_with_one_conj t i e in
-    if M.tracing then M.tracel "meet" "%s with single eq %s=%s -> %s" (show t) (Z.(to_string @@ Tuple3.third e)^ show_var t.env i) (Rhs.show_rhs_formatted (show_var t.env) e) (show res);
+    if M.tracing then M.tracel "meet" "%a with single eq %a%a=%a -> %a" pretty t GobZ.pretty (Tuple3.third e) (pretty_var t.env) i (Rhs.pretty_rhs_formatted (pretty_var t.env)) e pretty res;
     res
 
   let meet t1 t2 =
@@ -450,7 +459,7 @@ struct
 
   let meet t1 t2 =
     let res = meet t1 t2 in
-    if M.tracing then M.tracel "meet" "meet a: %s\n U  \n b: %s \n -> %s" (show t1) (show t2) (show res) ;
+    if M.tracing then M.tracel "meet" "meet a: %a\n U  \n b: %a \n -> %a" pretty t1 pretty t2 pretty res;
     res
 
   let meet t1 t2 = Timing.wrap "meet" (meet t1) t2
@@ -466,8 +475,8 @@ struct
       | Some (coeffj,j) -> tuple_cmp (EConj.get_rhs ts i) @@ Rhs.subst (EConj.get_rhs ts j) j (var, offs, divi)
     in
     if env_comp = -2 || env_comp > 0 then false else
-    if is_bot_env t1 || is_top t2 then true
-    else if is_bot_env t2 || is_top t1 then false else
+    if is_bot_env t1 || is_top_env t2 then true
+    else if is_bot_env t2 || is_top_env t1 then false else
       let m1, m2 = Option.get t1.d, Option.get t2.d in
       let m1' = if env_comp = 0 then m1 else VarManagement.dim_add (Environment.dimchange t1.env t2.env) m1 in
       EConj.IntMap.for_all (implies m1') (snd m2) (* even on sparse m2, it suffices to check the non-trivial equalities, still present in sparse m2 *)
@@ -476,7 +485,7 @@ struct
 
   let leq t1 t2 =
     let res = leq t1 t2 in
-    if M.tracing then M.tracel "leq" "leq a: %s b: %s -> %b" (show t1) (show t2) res ;
+    if M.tracing then M.tracel "leq" "leq a: %a b: %a -> %b" pretty t1 pretty t2 res;
     res
 
   let join a b =
@@ -502,7 +511,8 @@ struct
             | (None,       o1,d1), (None       ,o2,d2)-> lhs, (if Z.(zero = ((o1*d2)-(o2*d1))) then Q.one else Q.zero), Q.zero,                     r1, r2 (* only two equivalence classes: constants with matching values or constants with different values *)
           )
       in
-      let table = List.of_enum @@ EConj.IntMap.values @@ EConj.IntMap.merge joinfunction (snd ad) (snd bd) in
+      let joined = EConj.IntMap.merge joinfunction (snd ad) (snd bd) in
+      let table = joined |> EConj.IntMap.to_seq |> Seq.map snd |> List.of_seq in
       (* compare two variables for grouping depending on affine function parameters a, b and reference variable indices  *)
       let cmp_z (_, ai, bi, t1i, t2i) (_, aj, bj, t1j, t2j) =
         let cmp_ref = Option.compare ~cmp:(fun x y -> Int.compare (snd x) (snd y)) in
@@ -534,25 +544,30 @@ struct
 
     in
     (*Normalize the two domains a and b such that both talk about the same variables*)
-    match a.d, b.d with
-    | None, _ -> b
-    | _, None -> a
-    | Some x, Some y when is_top a || is_top b ->
-      let new_env = Environment.lce a.env b.env in
-      top_of new_env
-    | Some x, Some y when (Environment.cmp a.env b.env <> 0) ->
-      let sup_env = Environment.lce a.env b.env in
-      let mod_x = dim_add (Environment.dimchange a.env sup_env) x in
-      let mod_y = dim_add (Environment.dimchange b.env sup_env) y in
-      {d = join_d mod_x mod_y; env = sup_env}
-    | Some x, Some y when EConj.equal x y -> {d = Some x; env = a.env}
-    | Some x, Some y  -> {d = join_d x y; env = a.env}
+    if is_bot a then
+      b
+    else if is_bot b then
+      a
+    else
+      match a.d, b.d with
+      | None, _ -> b
+      | _, None -> a
+      | Some x, Some y when is_top_env a || is_top_env b ->
+        let new_env = Environment.lce a.env b.env in
+        top_of new_env
+      | Some x, Some y when (Environment.cmp a.env b.env <> 0) ->
+        let sup_env = Environment.lce a.env b.env in
+        let mod_x = dim_add (Environment.dimchange a.env sup_env) x in
+        let mod_y = dim_add (Environment.dimchange b.env sup_env) y in
+        {d = join_d mod_x mod_y; env = sup_env}
+      | Some x, Some y when EConj.equal x y -> {d = Some x; env = a.env}
+      | Some x, Some y  -> {d = join_d x y; env = a.env}
 
   let join a b = Timing.wrap "join" (join a) b
 
   let join a b =
     let res = join a b in
-    if M.tracing then M.tracel "join" "join a: %s b: %s -> %s" (show a) (show b) (show res) ;
+    if M.tracing then M.tracel "join" "join a: %a b: %a -> %a" pretty a pretty b pretty res;
     res
 
   let widen a b =
@@ -560,26 +575,26 @@ struct
 
   let widen a b =
     let res = widen a b in
-    if M.tracing then M.tracel "widen" "widen a: %s b: %s -> %s" (show a) (show b) (show res) ;
+    if M.tracing then M.tracel "widen" "widen a: %a b: %a -> %a" pretty a pretty b pretty res;
     res
 
   let narrow a b = meet a b
 
   let narrow a b =
     let res = narrow a b in
-    if M.tracing then M.tracel "narrow" "narrow a: %s b: %s -> %s" (show a) (show b) (show res) ;
+    if M.tracing then M.tracel "narrow" "narrow a: %a b: %a -> %a" pretty a pretty b pretty res;
     res
 
   let pretty_diff () (x, y) =
     dprintf "%s: %a not leq %a" (name ()) pretty x pretty y
 
   let forget_var t var =
-    if is_bot_env t || is_top t then t
+    if is_bot_env t || is_top_env t then t
     else
       {d = Some (EConj.forget_variable (Option.get t.d) (Environment.dim_of_var t.env var)); env = t.env}
 
   let forget_vars t vars =
-    if is_bot_env t || is_top t || List.is_empty vars then
+    if is_bot_env t || is_top_env t || List.is_empty vars then
       t
     else
       let newm = List.fold (fun map i -> EConj.forget_variable map (Environment.dim_of_var t.env i)) (Option.get t.d) vars in
@@ -587,7 +602,7 @@ struct
 
   let forget_vars t vars =
     let res = forget_vars t vars in
-    if M.tracing then M.tracel "ops" "forget_vars %s -> %s" (show t) (show res);
+    if M.tracing then M.tracel "ops" "forget_vars %a -> %a" pretty t pretty res;
     res
 
   let forget_vars t vars = Timing.wrap "forget_vars" (forget_vars t) vars
@@ -637,7 +652,7 @@ struct
 
   let assign_var t v v' =
     let res = assign_var t v v' in
-    if M.tracing then M.tracel "ops" "assign_var t:\n %s \n v: %a \n v': %a\n -> %s" (show t) Var.pretty v Var.pretty v' (show res);
+    if M.tracing then M.tracel "ops" "assign_var t:\n %a \n v: %a \n v': %a\n -> %a" pretty t Var.pretty v Var.pretty v' pretty res;
     res
 
   (** Parallel assignment of variables.
@@ -651,14 +666,14 @@ struct
     let t_primed = add_vars t primed_vars in
     let multi_t = List.fold_left2 (fun t' v_prime (_,v') -> assign_var t' v_prime v') t_primed primed_vars vv's in
     match multi_t.d with
-    | Some arr when not @@ is_top multi_t ->
+    | Some arr when not @@ is_top_env multi_t ->
       let switched_arr = List.fold_left2 (fun multi_t assigned_var primed_var-> assign_var multi_t assigned_var primed_var) multi_t assigned_vars primed_vars in
       remove_vars switched_arr primed_vars
     | _ -> t
 
   let assign_var_parallel t vv's =
     let res = assign_var_parallel t vv's in
-    if M.tracing then M.tracel "ops" "assign_var parallel: %s -> %s" (show t) (show res);
+    if M.tracing then M.tracel "ops" "assign_var parallel: %a -> %a" pretty t pretty res;
     res
 
   let assign_var_parallel t vv's = Timing.wrap "var_parallel" (assign_var_parallel t) vv's
@@ -690,17 +705,13 @@ struct
 
   let substitute_exp ask t var exp no_ov =
     let res = substitute_exp ask t var exp no_ov in
-    if M.tracing then M.tracel "ops" "Substitute_expr t: \n %s \n var: %a \n exp: %a \n -> \n %s" (show t) Var.pretty var d_exp exp (show res);
+    if M.tracing then M.tracel "ops" "Substitute_expr t: \n %a \n var: %a \n exp: %a \n -> \n %a" pretty t Var.pretty var d_exp exp pretty res;
     res
 
   let substitute_exp ask t var exp no_ov = Timing.wrap "substitution" (substitute_exp ask t var exp) no_ov
 
 
   (** Assert a constraint expression.
-      The overflow is completely handled by the flag "no_ov",
-      which is set in relationAnalysis.ml via the function no_overflow.
-      In case of a potential overflow, "no_ov" is set to false
-      and Convert.tcons1_of_cil_exp will raise the exception Unsupported_CilExp Overflow
 
       meet_tcons -> meet with guard in if statement
       texpr -> tree expr (right hand side of equality)
@@ -708,7 +719,7 @@ struct
       tcons -> tree constraint (expression < 0)
       -> does not have types (overflow is type dependent)
   *)
-  let meet_tcons ask t tcons original_expr no_ov =
+  let meet_tcons ask t tcons original_expr =
     match t.d with
     | None -> t
     | Some d ->
@@ -744,9 +755,9 @@ struct
             end
           | _ -> t (* For equalities of more then 2 vars we just return t *))
 
-  let meet_tcons ask t tcons original_expr no_ov  =
-    if M.tracing then M.tracel "meet_tcons" "meet_tcons with expr: %a no_ov:%b" d_exp original_expr (Lazy.force no_ov);
-    meet_tcons ask t tcons original_expr no_ov
+  let meet_tcons ask t tcons original_expr =
+    if M.tracing then M.tracel "meet_tcons" "meet_tcons with expr: %a" d_exp original_expr;
+    meet_tcons ask t tcons original_expr
 
   let meet_tcons t tcons expr = Timing.wrap "meet_tcons" (meet_tcons t tcons) expr
 
@@ -755,7 +766,7 @@ struct
 
   let unify a b =
     let res = unify a b in
-    if M.tracing then M.tracel "ops" "unify: %s\n    U\n %s -> %s" (show a) (show b) (show res);
+    if M.tracing then M.tracel "ops" "unify: %a\n    U\n %a -> %a" pretty a pretty b pretty res;
     res
 
   (** Assert a constraint expression. Defined in apronDomain.apron.ml
@@ -771,7 +782,7 @@ struct
   *)
   let assert_constraint ask d e negate (no_ov: bool Lazy.t) =
     match Convert.tcons1_of_cil_exp ask d d.env e negate no_ov with
-    | tcons1 -> meet_tcons ask d tcons1 e no_ov
+    | tcons1 -> meet_tcons ask d tcons1 e
     | exception Convert.Unsupported_CilExp _ -> d
 
   let assert_constraint ask d e negate no_ov = Timing.wrap "assert_constraint" (assert_constraint ask d e negate) no_ov

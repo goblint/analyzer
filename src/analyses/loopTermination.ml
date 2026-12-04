@@ -1,4 +1,6 @@
-(** Termination analysis for loops and [goto] statements ([termination]). *)
+(** Termination analysis for loops and [goto] statements ([termination]).
+
+    @see <https://theses.hal.science/tel-00288805> Halbwachs, N. Détermination automatique de relations linéaires vérifiées par les variables d’un programme. PhD thesis. Section 8.3. *)
 
 open Analyses
 open GoblintCil
@@ -14,13 +16,20 @@ let ask_bound man varinfo =
   match man.ask (EvalInt exp) with
   | `Top -> `Top
   | `Lifted v when is_top_of (ikind v) v -> `Top
-  | `Lifted v -> `Lifted v
+  | `Lifted v ->
+    (* It is not enough to check if bound is `Top (above): https://github.com/goblint/analyzer/issues/2336.
+       There may be congruence/bitfield/def_exc/enums components which are not top but interval/interval_set bounds are.
+       So check if bound is strictly smaller than loop counter maximum. *)
+    (* TODO: This is still not sound in general: https://github.com/goblint/analyzer/issues/1608.
+       It assumes that congruence/bitfield/def_exc/enums have sufficiently imprecise lt/maximal functions,
+       which don't exclude the maximum value, e.g., based on parity.
+       It also assumes IntDomTuple doesn't refine enough between int domains. *)
+    let _, counter_max = IntDomain0.Size.range TerminationPreprocessing.counter_ikind in
+    if ValueDomain.ID.lt v (ValueDomain.ID.of_int TerminationPreprocessing.counter_ikind counter_max) = Some true then
+      `Lifted v
+    else
+      `Top
   | `Bot -> failwith "Loop counter variable is Bot."
-
-(** We want to record termination information of loops and use the loop
- * statements for that. We use this lifting because we need to have a
- * lattice. *)
-module Statements = Lattice.Flat (CilType.Stmt)
 
 (** The termination analysis considering loops and gotos *)
 module Spec : Analyses.MCPSpec =
@@ -37,7 +46,9 @@ struct
     include UnitV
     let is_write_only _ = true
   end
-  module G = MapDomain.MapBot (Statements) (BoolDomain.MustBool)
+
+  (** We want to record termination information of loops and use the loop statements for that. *)
+  module G = MapDomain.PatriciaMapBot (CilType.Stmt) (BoolDomain.MustBool)
 
   let startstate _ = ()
   let exitstate = startstate
@@ -52,7 +63,7 @@ struct
           | Some loop_statement ->
             let bound = ask_bound man loop_counter in
             let is_bounded = bound <> `Top in
-            man.sideg () (G.add (`Lifted loop_statement) is_bounded (man.global ()));
+            man.sideg () (G.add loop_statement is_bounded (man.global ()));
             let loc = M.Location.CilLocation (Cilfacade.get_stmtLoc loop_statement) in
             begin match bound with
               | `Top ->
@@ -60,7 +71,7 @@ struct
               | `Lifted bound ->
                 (* TODO: aggregate these per loop (if unrolled) and warn using WarnGlobal? *)
                 if GobConfig.get_bool "dbg.termination-bounds" then
-                  M.success ~category:Termination ~loc "Loop terminates: bounded by %a iteration(s)" IntDomain.IntDomTuple.pretty bound;
+                  M.success ~category:Termination ~loc "Loop terminates: bounded by %a iteration(s)" GobZ.pretty (Option.get (ValueDomain.ID.maximal bound)); (* If bounded, then maximal should exist. *)
             end
           | None ->
             failwith "Encountered a call to __goblint_bounded with an unknown loop counter variable."
@@ -75,9 +86,7 @@ struct
     | Queries.MustTermLoop loop_statement ->
       let multithreaded = man.ask Queries.IsEverMultiThreaded in
       (not multithreaded)
-      && (match G.find_opt (`Lifted loop_statement) (man.global ()) with
-            Some b -> b
-          | None -> false)
+      && (BatOption.default false (G.find_opt loop_statement (man.global ())))
     | Queries.MustTermAllLoops ->
       let multithreaded = man.ask Queries.IsEverMultiThreaded in
       if multithreaded then (
