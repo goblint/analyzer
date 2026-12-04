@@ -6,7 +6,6 @@ require 'find'
 require 'fileutils'
 require 'timeout'
 require 'pathname'
-require 'shellwords'
 def relpath(file)
   return Pathname(file).relative_path_from Pathname(Dir.getwd) # Pathname for arg required for ruby 2.5, 2.6 accepts string as well
 end
