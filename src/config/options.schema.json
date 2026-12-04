@@ -579,7 +579,8 @@
                   "termination",
                   "tmpSpecialAnalysis",
                   "pthreadBarriers",
-                  "pthreadOnce"
+                  "pthreadOnce",
+                  "svcompWitness"
                 ]
               },
               "default": [
@@ -2840,7 +2841,7 @@
             },
             "format-version": {
               "title": "witness.yaml.format-version",
-              "description": "YAML witness format version",
+              "description": "Maximal YAML witness format version",
               "type": "string",
               "enum": [
                 "2.0",
@@ -2849,9 +2850,28 @@
                 "2.2",
                 "2.2-goblint",
                 "2.3",
-                "2.3-goblint"
+                "2.3-goblint",
+                "2.4",
+                "2.4-goblint"
               ],
               "default": "2.1"
+            },
+            "min-format-version": {
+              "title": "witness.yaml.min-format-version",
+              "description": "Minimal YAML witness format version",
+              "type": "string",
+              "enum": [
+                "2.0",
+                "2.1",
+                "2.1-goblint",
+                "2.2",
+                "2.2-goblint",
+                "2.3",
+                "2.3-goblint",
+                "2.4",
+                "2.4-goblint"
+              ],
+              "default": "2.0"
             },
             "entry-types": {
               "title": "witness.yaml.entry-types",
