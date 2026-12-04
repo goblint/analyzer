@@ -108,8 +108,6 @@ module type FloatDomainBase = sig
       This is the inverse of [of_int], used to refine an integer from the possible values of its cast to a floating-point type. *)
 
   val nan: unit -> t
-  val inf : unit -> t
-  val minus_inf : unit -> t
 
   val of_const : float -> t
   val of_interval : float * float -> t
@@ -266,7 +264,14 @@ module FloatIntervalImpl(Float_t : CFloatType) = struct
 
   let of_interval (l, h) = of_interval' (Float_t.of_float Down (min l h), Float_t.of_float Up (max l h))
   let of_string s = of_interval' (Float_t.atof Down s, Float_t.atof Up s)
-  let of_const f = of_interval (f, f)
+  let of_const f =
+    match Float.classify_float f with
+    | FP_nan -> NaN
+    | FP_infinite when f > 0. -> PlusInfinity
+    | FP_infinite -> MinusInfinity
+    | FP_normal
+    | FP_subnormal
+    | FP_zero -> of_interval (f, f)
 
   let ending e = of_interval' (Float_t.lower_bound, Float_t.of_float Up e)
   let ending_before e = of_interval' (Float_t.lower_bound, Float_t.pred @@ Float_t.of_float Up e)

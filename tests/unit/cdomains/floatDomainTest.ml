@@ -27,10 +27,8 @@ struct
   let fi_two = FI.of_const 2.
   let fi_neg_two = FI.of_const (-2.)
 
-  (* [FI.of_const] abstracts infinite values to Top,
-     and [FI.arbitrary] does not generate explicit infinities. *)
-  let fi_inf = FI.inf ()
-  let fi_neg_inf = FI.minus_inf ()
+  let fi_inf = FI.of_const Float.infinity
+  let fi_neg_inf = FI.of_const Float.neg_infinity
 
   let pos_interval = FI.of_interval (1., 3.)
   let neg_interval = FI.of_interval (-3., -1.)
@@ -50,7 +48,7 @@ struct
 
   (**interval tests *)
   let test_FI_nan _ =
-    assert_equal (FI.top ()) (FI.of_const Float.nan)
+    assert_equal (FI.nan ()) (FI.of_const Float.nan)
 
   let test_FI_nan_unequal_to_itself _ =
     let nan = FI.nan () in
