@@ -15,7 +15,7 @@ int main(void) {
 
     __goblint_check(dst[8] == '\0'); // SUCCESS
 
-    strcat(dst, src); // NOWARN
+    strcat(dst, src); // TODO NOWARN due to fortified calls on macOS
 
     __goblint_check(dst[8] == '\0'); // SUCCESS
 

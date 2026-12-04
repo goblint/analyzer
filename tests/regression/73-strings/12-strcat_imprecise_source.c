@@ -11,7 +11,9 @@ int main(void) {
     if (__VERIFIER_nondet_int())
         src[1] = '\0';
 
-    strcat(dst, src); // NOWARN
+    // Fortified calls on macOS introduce __builtin_object_size,
+    // which produces invalidation. NOWARN passes on Linux.
+    strcat(dst, src); // TODO NOWARN
 
     size_t len = strlen(dst); // TODO NOWARN
 
