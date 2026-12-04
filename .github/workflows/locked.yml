@@ -62,13 +62,18 @@ jobs:
         run: ./make.sh headers
 
       - name: Test
+        env:
+          gobopt: --enable pre.keep
         run: opam exec -- dune runtest
 
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: suite_result-${{ matrix.os }}
-          path: _build/default/tests/suite_result/
+          include-hidden-files: true
+          path: |
+            _build/default/tests/suite_result/
+            _build/default/tests/regression/**/.goblint-*/preprocessed/
 
   extraction:
     if: ${{ github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' }}
