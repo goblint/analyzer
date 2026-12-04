@@ -93,6 +93,63 @@ let tight_integer _ =
   assert_equal (Some Z.minus_one) (unary o 0);
   assert_raises Inconsistent (fun () -> assume_int o (Binary (1,2)) 0)
 
+let affine coefficients c =
+  List.mapi (fun v k -> Form.scale (Z.of_int k) (Form.variable v)) coefficients
+  |> List.fold_left Form.add (Form.const (Z.of_int c))
+
+let affine_guards _ =
+  let refine o coefficients c limit = Form.assume o (affine coefficients c) (Z.of_int limit) in
+  let expect o lhs b = assert_equal
+      ~printer:(Option.fold ~none:"∞" ~some:Z.to_string) (Some (Z.of_int b)) (get o lhs) in
+  (* Two unbounded operands still yield a relation if the remainder is bounded. *)
+  let sum = affine [1;1;1] 0 in
+  assert_bool "unbounded remainder gives no refinement" (equal (empty ()) (Form.assume (empty ()) sum Z.zero));
+  let o = assume_int (empty ()) (Unary (neg (pos 2))) (-3) in
+  let r = Form.assume o sum (Z.of_int 10) in
+  expect r (Binary (pos 0,pos 1)) 7;
+  assert_equal None (unary r (pos 0));
+  let o = assume_int o (Unary (neg (pos 1))) (-2) in
+  expect (Form.assume o sum (Z.of_int 10)) (Unary (pos 0)) 5;
+  (* Negative literals and negative, nonintegral quotients must round down. *)
+  let o = assume_int (empty ()) (Unary (neg (pos 2))) (-1) in
+  expect (refine o [-2;2;3] 0 0) (Binary (neg (pos 0),pos 1)) (-2);
+  (* Unequal coefficients leave a residual contribution from an operand. *)
+  let o = assume_int (empty ()) (Unary (neg (pos 0))) (-1) in
+  let o = assume_int o (Unary (neg (pos 2))) (-2) in
+  expect (refine o [3;-2;1] 0 0) (Binary (pos 0,neg (pos 1))) (-2);
+  expect (refine o [3;-2] 1 0) (Binary (pos 0,neg (pos 1))) (-1);
+  (* A relational remainder can be bounded even without finite intervals. *)
+  let o = assume_int (empty ()) (Binary (neg (pos 2),pos 3)) (-3) in
+  expect (refine o [1;1;1;-1] 0 10) (Binary (pos 0,pos 1)) 7;
+  let o = List.fold_left (fun o v -> assume_int o (Unary (neg (pos v))) (-1))
+      (empty ()) [0;1;2] in
+  assert_raises Inconsistent (fun () -> refine o [1;1;1] 0 2);
+  assert_raises Inconsistent (fun () -> refine (empty ()) [] 1 0)
+
+let affine_guard_soundness _ =
+  let rng = Random.State.make [|161803|] in
+  let cube = List.fold_left (fun o x -> assume_int o (Unary x) 2) (empty ()) (List.init 6 Fun.id) in
+  for _ = 1 to 500 do
+    (* Nonempty relational pre-states, with independently enumerated models. *)
+    let constraints = List.init 4 (fun _ ->
+        List.nth templates (Random.State.int rng (List.length templates)), Random.State.int rng 4) in
+    let pre = List.fold_left (fun o (lhs,c) -> assume_int o lhs c) cube constraints in
+    let coefficients = List.init 3 (fun _ -> Random.State.int rng 7 - 3) in
+    let c = Random.State.int rng 7 - 3 and limit = Random.State.int rng 9 - 4 in
+    let survivors = List.filter (fun s ->
+        List.for_all (fun (lhs,c) -> eval s lhs <= c) constraints &&
+        List.fold_left (+) c (List.mapi (fun v k -> k*s.(v)) coefficients) <= limit) states in
+    let result = try Some (Form.assume pre (affine coefficients c) (Z.of_int limit))
+      with Inconsistent -> None in
+    match result with
+    | None -> assert_equal ~msg:"only reject infeasible guards" [] survivors
+    | Some r ->
+      assert_bool "guard refines pre-state" (leq r pre);
+      List.iter (fun s ->
+          fold (fun lhs b () ->
+              assert_bool "guard preserves every satisfying state" (Z.leq (Z.of_int (eval s lhs)) b)) r ()) survivors
+  done
+
 (* Compare unbounded systems with the Apron octagon manager. Difference
    constraints have integral extrema. For signed sums use even constants:
    rational octagonal vertices are half-integral, so doubling the RHS gives
@@ -182,6 +239,8 @@ let tests = "sparse octagons" >::: [
     "join creates only necessary relations" >:: sparse_join;
     "arbitrary precision closure" >:: large_bounds;
     "fractional-only intersection" >:: tight_integer;
+    "affine guard projections" >:: affine_guards;
+    "affine guard concrete soundness" >:: affine_guard_soundness;
     "Apron unbounded octagon oracle" >:: differential;
     "dimension changes and parallel swap" >:: environments;
     "overflow-safe witness arithmetic" >:: witness_arithmetic;

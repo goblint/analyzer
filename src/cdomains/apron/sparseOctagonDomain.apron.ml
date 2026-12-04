@@ -342,14 +342,37 @@ module Form = struct
     | _ -> M.fold (fun v k acc ->
         Oct.plus acc (weighted (Z.abs k) (Oct.unary o (lit v k)))) f.terms (Some f.c)
   let interval o f = Option.map Z.neg (upper o (minus f)), upper o f
-  (* Assume f <= limit, rounding toward minus infinity for integer division. *)
+  (** Assume f <= limit, rounding toward minus infinity for integer division.
+      For non-octagonal forms, retain necessary unary and binary consequences
+      by bounding the remainder after extracting a positive template multiple. *)
   let assume o f limit = match template f with
     | Some (lhs,k) -> Oct.assume o lhs (Z.fdiv (Z.sub limit f.c) k)
     | None ->
       (* Even without a representable template, a lower bound on f can prove
          that the entire state violates the inequality. *)
       if Oct.implies (upper o (minus f)) (Z.pred (Z.neg limit)) then raise Oct.Inconsistent;
-      o
+      (* f = k*t + remainder and remainder >= -b imply
+         t <= floor((limit+b)/k). Read all remainder bounds from the incoming
+         state: this is one bounded pass, independent of projection order. *)
+      let project r lhs k t =
+        let remainder = add f (minus (scale k t)) in
+        match upper o (minus remainder) with
+        | None -> r
+        | Some b -> Oct.assume r lhs (Z.fdiv (Z.add limit b) k)
+      in
+      let terms = List.map (fun (v,k) ->
+          lit v k, Z.abs k, scale (Z.of_int (Z.sign k)) (variable v)) (M.bindings f.terms) in
+      let rec projections r = function
+        | [] -> r
+        | (x,k,t)::rest ->
+          let r = project r (Oct.Unary x) k t in
+          (* Extract the common coefficient, leaving any excess in the
+             remainder: e.g. 3x-2y+z = 2(x-y) + (x+z). *)
+          let r = List.fold_left (fun r (y,h,u) ->
+              project r (Oct.Binary (x,y)) (Z.min k h) (add t u)) r rest in
+          projections r rest
+      in
+      projections o terms
 end
 
 (** The outer option distinguishes bottom from an unbounded expression;
