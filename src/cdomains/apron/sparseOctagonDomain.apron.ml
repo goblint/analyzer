@@ -303,8 +303,9 @@ end
 module Bounds = struct
   type t = VM.t
   let bound_texpr (t:t) e = match t.d, Form.parse t.env (Texpr1.to_expr e) with
-    | Some o, Some f -> Form.interval o f
-    | _ -> None,None
+    | None, _ -> None (* bottom *)
+    | Some _, None -> Some (None, None) (* unsupported expression, so unknown bounds *)
+    | Some o, Some f -> Some (Form.interval o f)
 end
 
 module D = struct
@@ -492,7 +493,7 @@ module D = struct
             let vi = match V.to_cil_varinfo v with Some vi -> vi | None -> raise Unsupported in
             let lo,hi = IntDomain.Size.range (Cilfacade.get_ikind vi.vtype) in
             if not (fits lo hi) then raise Unsupported;
-            terms := (mkCast ~e:(Lval (var vi)) ~newt:longlong,lo,hi) :: !terms
+            terms := (mkCast ~kind:Explicit ~e:(Lval (var vi)) ~newt:longlong,lo,hi) :: !terms
           end) cons;
       let c = integer (Lincons1.get_cst cons) in
       let comparison l r = match side l !positive, side r !negative with
