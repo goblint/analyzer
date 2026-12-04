@@ -78,4 +78,4 @@ jobs:
           name: suite_result
           path: |
             _build/default/tests/suite_result/
-            _build/coverage/bisect/
+            _build/coverage/
