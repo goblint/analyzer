@@ -73,7 +73,7 @@ jobs:
           include-hidden-files: true
           path: |
             _build/default/tests/suite_result/
-            _build/default/.goblint-*/preprocessed/
+            _build/default/tests/regression/**/.goblint-*/preprocessed/
 
   extraction:
     if: ${{ github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' }}
