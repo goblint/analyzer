@@ -104,7 +104,6 @@ end
 print "update_suite#{descr}: ".bold
 
 $testresults = File.expand_path("tests/suite_result")
-$keep_preprocessed = ENV["GOBLINT_KEEP_PREPROCESSED"] == "1"
 begin
   Dir.mkdir($testresults)
 rescue
@@ -315,16 +314,6 @@ class Project
     @html_heading = ["ID", "Name", "Size (CIL)", "Checks", "Time", "Vars / Eval", "Problems"]
   end
 
-  def goblint_dir_options
-    if $keep_preprocessed
-      dir = File.join($testresults, group, "#{name}.goblint")
-      FileUtils.rm_rf(dir)
-      "--enable pre.keep --set goblint-dir #{Shellwords.escape(dir)}"
-    else
-      "--set goblint-dir .goblint-#{@id.sub('/', '-')}"
-    end
-  end
-
   def parse_tests (lines)
     tests = Hash.new
     todo = Set.new
@@ -448,7 +437,7 @@ class Project
 
   def run
     filename = File.basename(@path)
-    cmd = "#{$goblint} #{filename} #{@params} #{ENV['gobopt']} 1>#{@testset.warnfile} --enable dbg.timing.enabled #{goblint_dir_options} 2>#{@testset.statsfile}"
+    cmd = "#{$goblint} #{filename} #{@params} #{ENV['gobopt']} 1>#{@testset.warnfile} --enable dbg.timing.enabled --set goblint-dir .goblint-#{@id.sub('/','-')} 2>#{@testset.statsfile}"
     starttime = Time.now
     run_testset(@testset, cmd, starttime)
   end
