@@ -76,4 +76,6 @@ jobs:
         if: always()
         with:
           name: suite_result
-          path: _build/default/tests/suite_result/
+          path: |
+            _build/default/tests/suite_result/
+            _build/coverage/bisect/
