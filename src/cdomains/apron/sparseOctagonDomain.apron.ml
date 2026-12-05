@@ -1,0 +1,608 @@
+(** Sparse integer octagons, based on the sketch by M. Petter and H. Seidl.
+    Apron environments name dimensions; the numerical representation is OCaml.
+
+    [Oct] maintains tightly closed bounds on signed variables, storing binary
+    bounds only when they improve on the intervals. [Form] translates affine
+    expressions into these bounds, while [D] provides the relation-domain
+    interface and manages Apron environments.
+
+    @see <https://doi.org/10.1007/978-3-031-44245-2_21> M. Schwarz and
+    H. Seidl, Octagons Revisited, in particular the assignment projections
+    in section 6. *)
+open GoblintCil
+open GobApron
+
+module Oct = struct
+  module IntMap = Stdlib.Map.Make (Int)
+  module IntSet = Stdlib.Set.Make (Int)
+  module PairMap = Stdlib.Map.Make (struct
+      type t = int * int
+      let compare = Stdlib.compare
+    end)
+
+  (* Literal 2i denotes x_i, 2i+1 denotes -x_i. DBM row/column indices
+     below use the same convention, but are local to one component. *)
+  let pos x = 2 * x
+  let neg x = x lxor 1
+  let var x = x asr 1
+  let pair x y = if x < y then x,y else y,x
+
+  (** Every finite unary maximum is explicit. For different variables,
+      the maximum of x+y is the stored entry, or U(x)+U(y) if absent.
+      Here x and y are signed literals, so x-y is represented as x+(-y).
+      An absent unary bound means positive infinity; an absent binary entry
+      need not mean infinity.
+
+      Binary keys are sorted literal pairs. Neighbours index exactly the
+      explicit binary entries, in both directions, and are derived data for
+      equality and hashing. The maps are persistent, so copying is identity.
+      Bottom is represented outside [Oct]; inconsistent refinements raise
+      [Inconsistent]. *)
+  type t = {
+    unary: Z.t IntMap.t;
+    binary: Z.t PairMap.t;
+    neighbours: IntSet.t IntMap.t;
+  }
+  let empty () = {unary=IntMap.empty; binary=PairMap.empty; neighbours=IntMap.empty}
+  let is_top o = IntMap.is_empty o.unary && PairMap.is_empty o.binary
+  let copy o = o
+  let compare a b =
+    let c = IntMap.compare Z.compare a.unary b.unary in
+    if c = 0 then PairMap.compare Z.compare a.binary b.binary else c
+  let equal a b = compare a b = 0
+  let hash o =
+    let mix k b h = Hashtbl.hash (h,k,Z.hash b) in
+    PairMap.fold mix o.binary (IntMap.fold mix o.unary 0)
+
+  let unary o x = IntMap.find_opt x o.unary
+  (* Optional bounds use [None] for positive infinity, including in the
+     temporary dense matrices used by closure. *)
+  let plus a b = Option.bind a (fun x -> Option.map (Z.add x) b)
+  let implies bound c = Option.fold ~none:false ~some:(fun b -> Z.leq b c) bound
+  (** Maximum of the sum of two signed literals, including the degenerate
+      cases x+(-x)=0 and x+x=2x. *)
+  let bound o x y =
+    if x = neg y then Some Z.zero
+    else if x = y then Option.map (fun b -> Z.add b b) (unary o x)
+    else match PairMap.find_opt (pair x y) o.binary with
+      | Some _ as b -> b
+      | None -> plus (unary o x) (unary o y)
+
+  let adjacent o x = Option.value ~default:IntSet.empty (IntMap.find_opt x o.neighbours)
+  let link f x y index =
+    IntMap.update x (fun old ->
+        let s = f y (Option.value ~default:IntSet.empty old) in
+        if IntSet.is_empty s then None else Some s) index
+  (* Insert a binary bound between distinct variables into a result being
+     built. Bounds already implied by its intervals need no explicit entry.
+     This only updates storage; callers are responsible for closure. *)
+  let store o x y c =
+    if implies (plus (unary o x) (unary o y)) c then o else
+      {o with binary=PairMap.add (pair x y) c o.binary;
+              neighbours=o.neighbours |> link IntSet.add x y |> link IntSet.add y x}
+  let forget_lit o x =
+    let binary, neighbours = IntSet.fold (fun y (m,i) ->
+        PairMap.remove (pair x y) m, link IntSet.remove y x i)
+        (adjacent o x) (o.binary, IntMap.remove x o.neighbours) in
+    {unary=IntMap.remove x o.unary; binary; neighbours}
+  (* Tight closure has already recorded consequences for surviving variables,
+     so existentially eliminating v only requires deleting its two literals. *)
+  let forget o v = forget_lit (forget_lit o (pos v)) (neg (pos v))
+
+  type lhs = Unary of int | Binary of int * int
+  let get o = function Unary x -> unary o x | Binary (x,y) -> bound o x y
+  exception Inconsistent
+
+  (** Reclose just the connected component touched by a new inequality.
+      Other components are independent: all cross-component bounds are
+      precisely sums of unary maxima. Within the component use integer tight
+      closure (Bagnara, Hill & Zaffanella): shortest paths, then round the
+      doubled unary edges down before strengthening. The consistency test on
+      rounded opposite bounds catches fractional-only solutions. *)
+  let close o lhs c =
+    (* Connectivity is on variables, not literals: both signs of each reached
+       variable must be included. A binary insertion may join two components. *)
+    let rec visit seen = function
+      | [] -> seen
+      | v::rest when IntSet.mem v seen -> visit seen rest
+      | v::rest ->
+        let push y l = var y :: l in
+        let rest = IntSet.fold push (adjacent o (pos v)) rest in
+        visit (IntSet.add v seen) (IntSet.fold push (adjacent o (neg (pos v))) rest)
+    in
+    let seeds = match lhs with Unary x -> [var x] | Binary (x,y) -> [var x;var y] in
+    let vs = Array.of_list (IntSet.elements (visit IntSet.empty seeds)) in
+    let n = 2 * Array.length vs in
+    let lits = Array.init n (fun i -> pos vs.(var i) + (i land 1)) in
+    let local = Hashtbl.create n in
+    Array.iteri (fun i x -> Hashtbl.add local x i) lits;
+    (* d[i,j] bounds lit_i - lit_j. Start from the old tight bounds. *)
+    let d = Array.init n (fun i -> Array.init n (fun j -> bound o lits.(i) (neg lits.(j)))) in
+    let tighten i j b = if not (implies d.(i).(j) b) then d.(i).(j) <- Some b in
+    (* A shortest path using one inserted edge uses it at most once unless
+       it creates a negative cycle. Snapshot its prefix/suffix distances. *)
+    let edge i j b =
+      if implies d.(j).(i) (Z.pred (Z.neg b)) then raise Inconsistent;
+      let prefixes = Array.map (fun row -> Option.map (Z.add b) row.(i)) d in
+      let suffixes = Array.copy d.(j) in
+      Array.iteri (fun k -> function
+          | None -> ()
+          | Some prefix ->
+            Array.iteri (fun l -> function
+                | None -> ()
+                | Some suffix -> tighten k l (Z.add prefix suffix)) suffixes)
+        prefixes
+    in
+    let idx = Hashtbl.find local in
+    (* x <= c is the doubled edge x-(-x) <= 2c. A binary inequality
+       x+y <= c has two coherent DBM edges, both of which must be inserted. *)
+    (match lhs with
+     | Unary x -> edge (idx x) (idx (neg x)) (Z.add c c)
+     | Binary (x,y) -> edge (idx x) (idx (neg y)) c; edge (idx y) (idx (neg x)) c);
+    let base = Array.fold_left forget o vs in
+    (* Arithmetic right shift computes floor(b/2), also for negative bounds.
+       Rebuild intervals first: [store] then drops edges made redundant by
+       integer strengthening, which [bound] recovers as unary sums. *)
+    let unary_bounds = Array.fold_left (fun m x ->
+        match d.(idx x).(idx (neg x)) with
+        | None -> m
+        | Some b -> IntMap.add x (Z.shift_right b 1) m) base.unary lits in
+    (* Thread the rebuilt octagon through both folds, retaining the untouched
+       components in [base] and adding this component's binary bounds. *)
+    BatArray.fold_lefti (fun result i x ->
+        (* Since x+(-x)=0, opposite rounded maxima must sum to at least zero.
+           A negative sum means that no integer value satisfies the bounds. *)
+        if implies (plus (unary result x) (unary result (neg x))) Z.minus_one
+        then raise Inconsistent;
+        (* Enumerate each unordered literal pair once: i < j < n.
+           d[i,neg j] bounds x-(-lit_j), hence x+lit_j. Same-variable
+           pairs are already covered by the unary bounds and consistency
+           check; [store] keeps only bounds stronger than the unary sum. *)
+        Seq.fold_left (fun result j -> match d.(i).(neg j) with
+            | Some b when var i <> var j -> store result x lits.(j) b
+            | _ -> result) result (Seq.init (n-i-1) (fun j -> i+1+j)))
+      {base with unary=unary_bounds} lits
+
+  (** Intersect with lhs <= c. Handle tautologies, repeated literals and
+      isolated intervals directly; only relational updates need a local DBM. *)
+  let rec assume o lhs c =
+    if implies (get o lhs) c then o else match lhs with
+      | Binary (x,y) when x = neg y -> raise Inconsistent
+      | Binary (x,y) when x = y -> assume o (Unary x) (Z.shift_right c 1)
+      | Unary x when IntSet.is_empty (adjacent o x) && IntSet.is_empty (adjacent o (neg x)) ->
+        if implies (unary o (neg x)) (Z.pred (Z.neg c)) then raise Inconsistent;
+        {o with unary=IntMap.add x c o.unary}
+      | _ -> close o lhs c
+
+  (** Enumerate a conjunction defining the octagon, without materializing
+      binary bounds that follow from its intervals. *)
+  let fold f o acc =
+    PairMap.fold (fun (x,y) -> f (Binary (x,y))) o.binary
+      (IntMap.fold (fun x -> f (Unary x)) o.unary acc)
+  let meet a b =
+    if a == b || is_top b then a
+    else if is_top a then b
+    else fold (fun k c o -> assume o k c) b a
+  (* b's explicit constraints are a conjunction defining b. Checking only
+     these is sufficient; a may imply one of them via two unary bounds. *)
+  let leq a b =
+    a == b ||
+    (IntMap.for_all (fun x c -> implies (unary a x) c) b.unary &&
+     PairMap.for_all (fun (x,y) c -> implies (bound a x y) c) b.binary)
+
+  (** The octagonal hull takes the pointwise maximum of tight bounds.
+      Besides existing binary entries, some formerly implicit bounds must
+      become explicit: joining x<=0,y<=10 with x<=10,y<=0 retains x+y<=10,
+      whereas the joined intervals alone would only give x+y<=20. *)
+  let join_incomparable a b =
+    (* [IntMap.merge] has no accumulator parameter. Local refs collect the
+       candidate literals in the same traversal that builds the unary map. *)
+    let rising = ref [] and falling = ref [] in
+    let unary = IntMap.merge (fun x p q -> match p,q with
+        | Some p, Some q ->
+          if Z.lt p q then rising := x :: !rising;
+          if Z.gt p q then falling := x :: !falling;
+          Some (Z.max p q)
+        | _ -> None) a.unary b.unary in
+    let add (x,y) o =
+      if var x = var y then o else match bound a x y, bound b x y with
+        | Some p, Some q -> store o x y (Z.max p q)
+        | _ -> o
+    in
+    let explicit pairs = PairMap.fold (fun k _ -> add k) pairs in
+    let o = explicit b.binary (explicit a.binary {(empty ()) with unary}) in
+    (* For implicit pairs max(p+r,q+s) = max(p,q)+max(r,s) unless
+       both bounds are finite and their maxima come from opposite sides. *)
+    List.fold_left (fun o x -> List.fold_left (fun o y -> add (x,y) o) o !falling) o !rising
+
+  let join a b =
+    if leq a b then b else if leq b a then a else join_incomparable a b
+
+  (** Stable bounds may have been implicit in the old state (e.g. x<=n
+      initially follows from x=0 and n>=0 at a counting loop). The join
+      exposes these candidates. Simply closing a widened DBM can reintroduce
+      successively weaker bounds forever. Accept the closure only if every
+      finite unary and explicit binary value is an old value. Consequently
+      a template can only move from its old value to its unary sum to
+      infinity; a unary value can only move to infinity. *)
+  let widen a b =
+    if leq b a then a else
+      let box = {(empty ()) with unary=IntMap.filter (fun x c -> implies (unary b x) c) a.unary} in
+      let hull = join a b in
+      let r = PairMap.fold (fun (x,y) c r ->
+          if bound a x y = Some c then assume r (Binary (x,y)) c else r) hull.binary box in
+      if IntMap.for_all (fun x c -> unary a x = Some c) r.unary &&
+         PairMap.for_all (fun (x,y) c -> bound a x y = Some c) r.binary
+      then r else box
+
+  (** Fill only previously infinite bounds. Tight closure may also tighten
+      finite bounds, but every strict narrowing step fills at least one
+      infinity in the finite family of templates. *)
+  let narrow a b =
+    fold (fun lhs c r -> if get a lhs = None then assume r lhs c else r) b a
+
+  (* Projection is deletion in a tightly closed octagon. Relabel the
+     surviving constraints; implicit pairs remain implicit.
+     [f] must be injective on retained variables; [None] eliminates a variable. *)
+  let remap f o =
+    let lit x = Option.map (fun v -> pos v + (x land 1)) (f (var x)) in
+    let unary = IntMap.fold (fun x c m -> match lit x with None -> m | Some y -> IntMap.add y c m)
+        o.unary IntMap.empty in
+    PairMap.fold (fun (x,y) c r -> match lit x,lit y with
+        | Some x, Some y -> store r x y c | _ -> r) o.binary {(empty ()) with unary}
+  let change adding (ch: Apron.Dim.change) =
+    (* Upper bound in the sorted change array. Duplicate insertion points
+       denote distinct new dimensions. Removal points are old indices. *)
+    let f x =
+      let _, k = BatArray.pivot_split BatInt.ord ch.dim x in
+      if adding then Some (x+k)
+      else if k > 0 && ch.dim.(k-1) = x then None else Some (x-k)
+    in remap f
+  let dim_add ch = change true ch
+  let dim_remove ch = change false ch
+
+  (** Exact image of dst := lit + offset. As in Schwarz & Seidl,
+      "Octagons Revisited", section 6, projections excluding dst do not
+      change. Transfer only the incident non-interval bounds; the implicit
+      ones follow automatically from the translated unary maxima. Read
+      everything from o, including for self-updates. *)
+  let assign_copy o dst src offset =
+    if pos dst = src && Z.equal offset Z.zero then o else
+    let r = forget o dst in
+    let sides = [pos dst,src,offset; neg (pos dst),neg src,Z.neg offset] in
+    let unary = List.fold_left (fun m (x,s,k) ->
+        match unary o s with None -> m | Some b -> IntMap.add x (Z.add b k) m)
+        r.unary sides in
+    List.fold_left (fun r (x,s,k) ->
+        (* For a distinct source, the two sides add x-s<=k and s-x<=-k,
+           preserving the equality even when the source is unbounded. *)
+        let r = if var s = dst then r else store r x (neg s) k in
+        IntSet.fold (fun y r -> if var y = dst then r else
+                        store r x y (Z.add k (PairMap.find (pair s y) o.binary)))
+          (adjacent o s) r) {r with unary} sides
+end
+
+module VM = SharedFunctions.VarManagementOps (Oct)
+
+(** Affine parts of Apron's integer expression trees. Collect coefficients
+    before classifying a form, so repeated occurrences cancel, including
+    in tests such as x+1 <= x. Unsupported arithmetic gives no refinement. *)
+module Form = struct
+  module M = Oct.IntMap
+  (** Sum of coefficient * variable plus [c], with zero coefficients removed.
+      Term keys are variable dimensions, rather than [Oct]'s signed literals. *)
+  type t = {terms: Z.t M.t; c: Z.t}
+  let const c = {terms=M.empty; c}
+  let variable v = {terms=M.singleton v Z.one; c=Z.zero}
+  let scale k f =
+    if Z.equal k Z.zero then const Z.zero else
+      {terms=M.map (Z.mul k) f.terms; c=Z.mul k f.c}
+  let add a b =
+    let combine _ x y = let z = Z.add x y in if Z.equal z Z.zero then None else Some z in
+    {terms=M.union combine a.terms b.terms; c=Z.add a.c b.c}
+  let minus a = scale Z.minus_one a
+  let rec parse env (e:Texpr1.expr) = match e with
+    | Cst (Scalar s) -> Option.map const (SharedFunctions.int_of_scalar s)
+    | Var v -> Some (variable (Environment.dim_of_var env v))
+    | Unop (Neg,e,Int,_) -> Option.map minus (parse env e)
+    | Binop (op,a,b,Int,_) ->
+      (match parse env a, parse env b with
+       | Some a, Some b ->
+         (match op with
+          | Add -> Some (add a b)
+          | Sub -> Some (add a (minus b))
+          | Mul when M.is_empty a.terms -> Some (scale a.c b)
+          | Mul when M.is_empty b.terms -> Some (scale b.c a)
+          | _ -> None)
+       | _ -> None)
+    | _ -> None
+  let lit v k = if Z.sign k > 0 then Oct.pos v else Oct.neg (Oct.pos v)
+  (** Recognize a positive multiple of an octagonal template. Equal absolute
+      coefficients allow, for example, 2x-2y+c to refine the bound on x-y. *)
+  let template f = match M.bindings f.terms with
+    | [v,k] -> Some (Oct.Unary (lit v k), Z.abs k)
+    | [v,k; w,h] when Z.equal (Z.abs k) (Z.abs h) ->
+      Some (Oct.Binary (lit v k,lit w h), Z.abs k)
+    | _ -> None
+  (** A sound upper bound, not a general affine optimizer. Use a relational
+      bound for two-variable forms and interval arithmetic for larger forms. *)
+  let upper o f =
+    let weighted k b = if Z.equal k Z.zero then Some Z.zero else Option.map (Z.mul k) b in
+    match M.bindings f.terms with
+    | [v,k; w,h] ->
+      (* Split the objective into a signed pair and the residual unary
+         term, e.g. 3x-2y = 2(x-y)+x. This can give a finite answer even
+         when the individual terms of the pair are unbounded. *)
+      let x = lit v k and y = lit w h in
+      let k = Z.abs k and h = Z.abs h in
+      let common = Z.min k h in
+      let residual = if Z.gt k h then weighted (Z.sub k h) (Oct.unary o x)
+        else weighted (Z.sub h k) (Oct.unary o y) in
+      Option.map (Z.add f.c) (Oct.plus (weighted common (Oct.bound o x y)) residual)
+    | _ -> M.fold (fun v k acc ->
+        Oct.plus acc (weighted (Z.abs k) (Oct.unary o (lit v k)))) f.terms (Some f.c)
+  let interval o f = Option.map Z.neg (upper o (minus f)), upper o f
+  (** Assume f <= limit, rounding toward minus infinity for integer division.
+      For non-octagonal forms, retain necessary unary and binary consequences
+      by bounding the remainder after extracting a positive template multiple. *)
+  let assume o f limit = match template f with
+    | Some (lhs,k) -> Oct.assume o lhs (Z.fdiv (Z.sub limit f.c) k)
+    | None ->
+      (* Even without a representable template, a lower bound on f can prove
+         that the entire state violates the inequality. *)
+      if Oct.implies (upper o (minus f)) (Z.pred (Z.neg limit)) then raise Oct.Inconsistent;
+      (* f = k*t + remainder and remainder >= -b imply
+         t <= floor((limit+b)/k). Read all remainder bounds from the incoming
+         state: this is one bounded pass, independent of projection order. *)
+      let project r lhs k t =
+        let remainder = add f (minus (scale k t)) in
+        match upper o (minus remainder) with
+        | None -> r
+        | Some b -> Oct.assume r lhs (Z.fdiv (Z.add limit b) k)
+      in
+      let terms = List.map (fun (v,k) ->
+          lit v k, Z.abs k, scale (Z.of_int (Z.sign k)) (variable v)) (M.bindings f.terms) in
+      let rec projections r = function
+        | [] -> r
+        | (x,k,t)::rest ->
+          let r = project r (Oct.Unary x) k t in
+          (* Extract the common coefficient, leaving any excess in the
+             remainder: e.g. 3x-2y+z = 2(x-y) + (x+z). *)
+          let r = List.fold_left (fun r (y,h,u) ->
+              project r (Oct.Binary (x,y)) (Z.min k h) (add t u)) r rest in
+          projections r rest
+      in
+      projections o terms
+end
+
+(** The outer option distinguishes bottom from an unbounded expression;
+    the inner options are the possibly infinite lower and upper endpoints. *)
+module Bounds = struct
+  type t = VM.t
+  let bound_texpr (t:t) e = match t.d, Form.parse t.env (Texpr1.to_expr e) with
+    | None, _ -> None (* bottom *)
+    | Some _, None -> Some (None, None) (* unsupported expression, so unknown bounds *)
+    | Some o, Some f -> Some (Form.interval o f)
+end
+
+(** Lift numerical operations to named environments. [d=None] denotes bottom;
+    membership in the environment alone imposes no numerical restriction. *)
+module D = struct
+  include Printable.Std
+  include VM
+  module V = RelationDomain.V
+  module Bounds = Bounds
+  module Convert = SharedFunctions.Convert (V) (Bounds) (struct let allow_global = true end) (SharedFunctions.Tracked)
+  let name () = "sparseOctagons"
+  let bot () = {env=empty_env; d=None}
+  let top () = {env=empty_env; d=Some (Oct.empty ())}
+  let is_bot = is_bot_env
+  let is_top t = Option.fold ~none:false ~some:Oct.is_top t.d
+  (* Infeasibility has the same meaning in every environment. Keep
+     equality, hashing and ordering consistent with this bottom fast path. *)
+  let equal a b = (is_bot a && is_bot b) || VM.equal a b
+  let hash t = if is_bot t then 0 else VM.hash t
+  let compare a b = match a.d,b.d with
+    | Some x,Some y ->
+      let c = List.compare Var.compare (vars a) (vars b) in
+      if c = 0 then Oct.compare x y else c
+    | None,None -> 0
+    | None,_ -> -1
+    | _,None -> 1
+  let invariant t =
+    let term x =
+      Coeff.s_of_int (if x land 1 = 0 then -1 else 1), Environment.var_of_dim t.env (Oct.var x)
+    in
+    let constraint_ lhs c cs =
+      (* Apron expects a nonnegative expression: lhs <= c becomes c-lhs >= 0. *)
+      let terms = match lhs with Oct.Unary x -> [term x] | Binary (x,y) -> [term x;term y] in
+      let cons = Lincons1.make (Linexpr1.make ~sparse:true t.env) Lincons1.SUPEQ in
+      Lincons1.set_list cons terms (Some (Coeff.s_of_z c));
+      cons::cs
+    in Option.fold ~none:[] ~some:(fun o -> Oct.fold constraint_ o []) t.d
+  let show t = if is_bot t then "⊥" else if is_top t then "⊤" else
+      String.concat " ∧ " (List.map Lincons1.show (invariant t))
+  let pretty () t = Pretty.text (show t)
+  let pretty_diff () (a,b) = Pretty.dprintf "%a ≰ %a" pretty a pretty b
+  let to_yojson t = `String (show t)
+  let printXml f t = BatPrintf.fprintf f "<value><data>%s</data></value>" (XmlUtil.escape (show t))
+  let map t f =
+    try {t with d=Option.map f t.d} with Oct.Inconsistent -> {t with d=None}
+  (* Dimension numbers are environment-local. Extend both operands to the
+     same environment before comparing or combining their numerical maps. *)
+  let aligned op a b =
+    let env = if Environment.equal a.env b.env then a.env else Environment.lce a.env b.env in
+    let a = dimchange2_add a env and b = dimchange2_add b env in
+    try {env; d=op a.d b.d} with Oct.Inconsistent -> {env; d=None}
+  let both f a b = Option.bind a (fun a -> Option.map (f a) b)
+  let meet = aligned (both Oct.meet)
+  let ascending f a b =
+    if is_bot a then copy b else if is_bot b then copy a else aligned (both f) a b
+  let join = ascending Oct.join
+  let widen = ascending Oct.widen
+  let narrow = aligned (both Oct.narrow)
+  let unify = meet
+  let leq a b = is_bot a ||
+    (let cmp = Environment.cmp a.env b.env in
+     (cmp = 0 || cmp = -1) &&
+     match (dimchange2_add a b.env).d,b.d with
+     | Some a,Some b -> Oct.leq a b | _ -> false)
+  let forget_vars t vs = map t (fun o -> List.fold_left (fun o v ->
+      if mem_var t v then Oct.forget o (Environment.dim_of_var t.env v) else o) o vs)
+  (** Signed copies plus constants have an exact sparse transfer. For other
+      affine RHSs, evaluate bounds in the pre-state before forgetting dst,
+      then recover selected relations to the RHS operands. *)
+  let assign_form pre dst = function
+    | None -> Oct.forget pre dst
+    | Some f ->
+      match Form.template f with
+      | Some (Oct.Unary src,k) when Z.equal k Z.one -> Oct.assign_copy pre dst src f.c
+      | _ ->
+        let lo,hi = Form.interval pre f in
+        let o = Oct.forget pre dst in
+        let x = Oct.pos dst in
+        let o = Option.fold ~none:o ~some:(Oct.assume o (Oct.Unary x)) hi in
+        let o = Option.fold ~none:o ~some:(fun l -> Oct.assume o (Oct.Unary (Oct.neg x)) (Z.neg l)) lo in
+        (* Section 6 of Octagons Revisited: bound projections involving
+           the assigned value by substitution in the pre-state. For a
+           general affine RHS we select the operand projections and bound
+           their objectives conservatively rather than solving an ILP. *)
+        Form.M.fold (fun v _ o ->
+            if v = dst then o else
+              List.fold_left (fun o (y,g) ->
+                  let sum = Form.add f g in
+                  let constrain o lhs objective = match Form.upper pre objective with
+                    | None -> o | Some b -> Oct.assume o lhs b
+                  in
+                  let o = constrain o (Oct.Binary (x,y)) sum in
+                  constrain o (Oct.Binary (Oct.neg x,Oct.neg y)) (Form.minus sum))
+                o [Oct.pos v, Form.variable v; Oct.neg (Oct.pos v), Form.minus (Form.variable v)])
+          f.terms o
+  let convert ask t e no_ov =
+    try Form.parse t.env (Convert.texpr1_expr_of_cil_exp ask t t.env e no_ov)
+    with Convert.Unsupported_CilExp _ -> None
+  let ensure_var t v = if mem_var t v then t else add_vars t [v]
+  let assign_exp ask t v e no_ov =
+    let t = ensure_var t v in
+    map t (fun o -> assign_form o (Environment.dim_of_var t.env v) (convert ask t e no_ov))
+  let assign_var t v src =
+    let t = ensure_var t v in
+    let rhs = if mem_var t src then Some (Form.variable (Environment.dim_of_var t.env src)) else None in
+    map t (fun o -> assign_form o (Environment.dim_of_var t.env v) rhs)
+  let parallel t pairs =
+    let t = add_vars t (List.map fst pairs) in
+    map t (fun o ->
+        (* Snapshot sources into private negative dimensions, never visible
+           to Apron, so cycles and repeated sources use pre-state values. *)
+        let staged = List.mapi (fun i (v,w) -> Environment.dim_of_var t.env v, -1-i, w) pairs in
+        let o = List.fold_left (fun o (_,tmp,w) ->
+            if mem_var t w then Oct.assign_copy o tmp (Oct.pos (Environment.dim_of_var t.env w)) Z.zero
+            else o) o staged in
+        List.fold_left (fun o (v,tmp,_) ->
+            Oct.forget (Oct.assign_copy o v (Oct.pos tmp) Z.zero) tmp) o staged)
+  let assign_var_parallel_with t vs =
+    let r = parallel t vs in t.d <- r.d; t.env <- r.env
+  let assign_var_parallel' t vs ws = parallel t (List.combine vs ws)
+  let substitute_exp ask t v e no_ov =
+    (* Preimage: rename the constrained post-value, equate it to the
+       pre-state RHS, then existentially eliminate the post-value. *)
+    let t = ensure_var t v in
+    let dst = Environment.dim_of_var t.env v in
+    (* The current bounds on v describe its post-value and must not be used
+       by conversion to simplify occurrences of v in the pre-state RHS. *)
+    let rhs = convert ask (forget_vars t [v]) e no_ov in
+    map t (fun o -> match rhs with
+        | None -> Oct.forget o dst
+        | Some f ->
+          let o = Oct.remap (fun i -> Some (if i=dst then -1 else i)) o in
+          let diff = Form.add (Form.variable (-1)) (Form.minus f) in
+          let o = Form.assume o diff Z.zero in
+          Oct.forget (Form.assume o (Form.minus diff) Z.zero) (-1))
+  let assert_atom ask t e negate no_ov =
+    try
+      let c = Convert.tcons1_of_cil_exp ask t t.env e negate no_ov in
+      match Form.parse t.env (Texpr1.to_expr (Tcons1.get_texpr1 c)) with
+      | None -> t
+      | Some f -> map t (fun o -> match Tcons1.get_typ c with
+          (* Apron tests f against zero. Over integers, f>0 is -f<=-1. *)
+          | SUPEQ -> Form.assume o (Form.minus f) Z.zero
+          | SUP -> Form.assume o (Form.minus f) Z.minus_one
+          | EQ -> Form.assume (Form.assume o f Z.zero) (Form.minus f) Z.zero
+          | DISEQ ->
+            (* Excluding zero is convex when zero is an endpoint. In the
+               interior the original interval is a sound convex hull. *)
+            let lo,hi = Form.interval o f in
+            if lo = Some Z.zero then Form.assume o (Form.minus f) Z.minus_one
+            else if hi = Some Z.zero then Form.assume o f Z.minus_one
+            else o
+          | EQMOD _ -> o)
+    with Convert.Unsupported_CilExp _ -> t
+  let rec assert_constraint ask t e negate no_ov =
+    let assert_ t e = assert_constraint ask t e negate no_ov in
+    match e with
+    | UnOp (LNot,e,_) -> assert_constraint ask t e (not negate) no_ov
+    | BinOp (((LAnd | LOr) as op),l,r,_) ->
+      (* De Morgan's laws swap conjunction and disjunction under negation.
+         Disjunction is approximated by the octagonal hull of the branches. *)
+      if (op = LAnd) <> negate then assert_ (assert_ t l) r
+      else join (assert_ t l) (assert_ t r)
+    | _ -> assert_atom ask t e negate no_ov
+  let env t = t.env
+  let eval_interval _ = Bounds.bound_texpr
+  (** Render c + positives - negatives >= 0 without introducing C signed
+      overflow. For example even x-y >= 0 may overflow for two long longs;
+      x >= y does not. Try placing the constant on either side. Omit a
+      witness conjunct if neither expression fits the target C type. *)
+  let cil_exp_of_lincons1 cons =
+    let open Cil in
+    let exception Unsupported in
+    let longlong = TInt (ILongLong,[]) in
+    let min_c,max_c = IntDomain.Size.range ILongLong in
+    let integer = function
+      | Coeff.Scalar s -> (match SharedFunctions.int_of_scalar s with Some z -> z | None -> raise Unsupported)
+      | _ -> raise Unsupported
+    in
+    let fits lo hi = Z.leq min_c lo && Z.leq hi max_c in
+    let side k terms =
+      if not (fits k k) then None else
+        let add acc (v,lo,hi) = Option.bind acc (fun (e,l,h) ->
+            let l = Z.add l lo and h = Z.add h hi in
+            if fits l h then Some (BinOp (PlusA,e,v,longlong),l,h) else None)
+        in
+        Option.map (fun (e,_,_) -> e)
+          (List.fold_left add (Some (Const (CInt (k,ILongLong,None)),k,k)) terms)
+    in
+    (* Apron exposes [Lincons1.iter], but no fold, so collect the two sides
+       through local refs in its callback. *)
+    let positive = ref [] and negative = ref [] in
+    try
+      if Lincons1.get_typ cons <> Lincons1.SUPEQ then raise Unsupported;
+      Lincons1.iter (fun coeff v ->
+          let k = integer coeff in
+          if not (Z.equal k Z.zero) then begin
+            let terms = if Z.equal k Z.one then positive else if Z.equal k Z.minus_one then negative
+              else raise Unsupported in
+            let vi = match V.to_cil_varinfo v with Some vi -> vi | None -> raise Unsupported in
+            let lo,hi = IntDomain.Size.range (Cilfacade.get_ikind vi.vtype) in
+            if not (fits lo hi) then raise Unsupported;
+            terms := (mkCast ~kind:Explicit ~e:(Lval (var vi)) ~newt:longlong,lo,hi) :: !terms
+          end) cons;
+      let c = integer (Lincons1.get_cst cons) in
+      let comparison l r = match side l !positive, side r !negative with
+        | Some l,Some r -> Some (constFold false (BinOp (Ge,l,r,intType)))
+        | _ -> None
+      in
+      (match comparison c Z.zero with None -> comparison Z.zero (Z.neg c) | e -> e)
+    with Unsupported -> None
+  (* Apron environments are foreign objects. Serialize only the variable
+     names in dimension order; the persistent numerical maps are pure OCaml. *)
+  type marshal = string array * Oct.t option
+  let marshal t = Array.of_list (List.map Var.to_string (vars t)), t.d
+  let unmarshal (names,d) = {env=Environment.make (Array.map Var.of_string names) [||]; d}
+  let relift t = t
+end
+
+module D2: RelationDomain.RD with type var = Var.t = struct
+  include SharedFunctions.AssertionModule (D.V) (D) (struct let allow_global = false end)
+  include D
+end
