@@ -158,9 +158,9 @@ module Oct = struct
            d[i,neg j] bounds x-(-lit_j), hence x+lit_j. Same-variable
            pairs are already covered by the unary bounds and consistency
            check; [store] keeps only bounds stronger than the unary sum. *)
-        BatEnum.fold (fun result j -> match d.(i).(neg j) with
+        Seq.fold_left (fun result j -> match d.(i).(neg j) with
             | Some b when var i <> var j -> store result x lits.(j) b
-            | _ -> result) result BatEnum.(i+1 --^ n))
+            | _ -> result) result (Seq.init (n-i-1) (fun j -> i+1+j)))
       {base with unary=unary_bounds} lits
 
   (** Intersect with lhs <= c. Handle tautologies, repeated literals and
