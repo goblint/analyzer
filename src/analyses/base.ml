@@ -2855,8 +2855,11 @@ struct
           *  else: spawn f
           *)
       in
-      (* invalidate lhs in case of assign *)
-      invalidate_ret_lv st
+      (* assign an unknown value to lhs in case of assign *)
+      Option.map_default (fun lval ->
+          set_savetop ~man st (eval_lv ~man st lval)
+            (Cilfacade.typeOfLval lval) (VD.top ())
+        ) st lv
     in
     if get_bool "sem.noreturn.dead_code" && Cil.hasAttribute "noreturn" f.vattr then raise Deadcode else st
 
