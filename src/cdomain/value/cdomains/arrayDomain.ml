@@ -1523,7 +1523,8 @@ struct
                |> List.map (fun (i1, i2) -> i1 +. i2)
                |> (fun x -> Nulls.add_list Possibly x (Nulls.filter (Z.lt (minlen1 +. minlen2)) nulls1_no_must))
              in
-             (r, size1)
+             let _, may_nulls_set_result = r in
+             ((preserved_must_nulls (), may_nulls_set_result), size1)
            | _ -> (Nulls.top (), size1))
         |  _ -> (Nulls.top (), size1)
         (* if minimal must null = minimal may null in ar1 and ar2, add them together and keep indexes > strlen(dest) + strlen(src) of ar1 *)
