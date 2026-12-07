@@ -69,6 +69,18 @@ module Oct = struct
       | None -> plus (unary o x) (unary o y)
 
   let adjacent o x = Option.value ~default:IntSet.empty (IntMap.find_opt x o.neighbours)
+  (* Follow explicit binary bounds through both signs of each variable. *)
+  let connected_vars o seeds =
+    let rec visit seen = function
+      | [] -> seen
+      | v::rest when IntSet.mem v seen -> visit seen rest
+      | v::rest ->
+        let push y l = var y :: l in
+        let rest = IntSet.fold push (adjacent o (pos v)) rest in
+        visit (IntSet.add v seen) (IntSet.fold push (adjacent o (neg (pos v))) rest)
+    in
+    visit IntSet.empty seeds
+
   let link f x y index =
     IntMap.update x (fun old ->
         let s = f y (Option.value ~default:IntSet.empty old) in
@@ -100,18 +112,9 @@ module Oct = struct
       doubled unary edges down before strengthening. The consistency test on
       rounded opposite bounds catches fractional-only solutions. *)
   let close o lhs c =
-    (* Connectivity is on variables, not literals: both signs of each reached
-       variable must be included. A binary insertion may join two components. *)
-    let rec visit seen = function
-      | [] -> seen
-      | v::rest when IntSet.mem v seen -> visit seen rest
-      | v::rest ->
-        let push y l = var y :: l in
-        let rest = IntSet.fold push (adjacent o (pos v)) rest in
-        visit (IntSet.add v seen) (IntSet.fold push (adjacent o (neg (pos v))) rest)
-    in
+    (* A binary insertion may join two components. *)
     let seeds = match lhs with Unary x -> [var x] | Binary (x,y) -> [var x;var y] in
-    let vs = Array.of_list (IntSet.elements (visit IntSet.empty seeds)) in
+    let vs = Array.of_list (IntSet.elements (connected_vars o seeds)) in
     let n = 2 * Array.length vs in
     let lits = Array.init n (fun i -> pos vs.(var i) + (i land 1)) in
     let local = Hashtbl.create n in
@@ -221,8 +224,9 @@ module Oct = struct
   (** Stable bounds may have been implicit in the old state (e.g. x<=n
       initially follows from x=0 and n>=0 at a counting loop). The join
       exposes these candidates. Simply closing a widened DBM can reintroduce
-      successively weaker bounds forever. Accept the closure only if every
-      finite unary and explicit binary value is an old value. Consequently
+      successively weaker bounds forever. Fall back to the stable intervals
+      in each component where closure produces a different finite unary or
+      explicit binary value from the old state. Consequently
       a template can only move from its old value to its unary sum to
       infinity; a unary value can only move to infinity. *)
   let widen a b =
@@ -231,9 +235,19 @@ module Oct = struct
       let hull = join a b in
       let r = PairMap.fold (fun (x,y) c r ->
           if bound a x y = Some c then assume r (Binary (x,y)) c else r) hull.binary box in
-      if IntMap.for_all (fun x c -> unary a x = Some c) r.unary &&
-         PairMap.for_all (fun (x,y) c -> bound a x y = Some c) r.binary
-      then r else box
+      let seeds = fold (fun lhs c seeds ->
+          if get a lhs = Some c then seeds else
+            (* Either endpoint of an explicit binary bound reaches the other. *)
+            let x = match lhs with Unary x | Binary (x,_) -> x in
+            var x :: seeds) r [] in
+      match seeds with
+      | [] -> r
+      | _ ->
+        let affected = connected_vars r seeds in
+        let r = IntSet.fold (fun v o -> forget o v) affected r in
+        (* In surviving components every finite unary bound equals its old
+           value and holds in b, so it is already present in box. *)
+        {r with unary=box.unary}
 
   (** Fill only previously infinite bounds. Tight closure may also tighten
       finite bounds, but every strict narrowing step fills at least one

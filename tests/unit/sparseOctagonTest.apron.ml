@@ -76,6 +76,20 @@ let sparse_join _ =
   assert_equal 2 (PairMap.cardinal j.binary);
   assert_equal (Some Z.zero) (bound j (pos 0) (neg (pos 1)))
 
+let component_widening _ =
+  let x,y,z = pos 0,pos 1,pos 2 and p,q = pos 3,pos 4 and u,v = pos 5,pos 6 in
+  let expected = assume_int (assume_int (empty ()) (Unary x) 7) (Binary (u,neg v)) 0 in
+  (* Closure recovers x-z <= 0 from x <= y <= z, and p <= 0 from p +/- q <= 0.
+     Both recovered bounds grow from -1, in separate components. *)
+  let incoming = List.fold_left (fun o lhs -> assume_int o lhs 0) expected
+      [Binary (x,neg y); Binary (y,neg z); Binary (p,q); Binary (p,neg q)] in
+  let old = assume_int (assume_int incoming (Binary (x,neg z)) (-1)) (Unary p) (-1) in
+  (* The old bridge x <= u disappears in the candidate, so u <= v survives. *)
+  let old = assume_int old (Binary (x,neg u)) 0 in
+  let w = widen old incoming in
+  assert_equal ~msg:"independent relation survives widening" (Some Z.zero) (bound w u (neg v));
+  assert_bool "both unstable components fall back to their stable intervals" (equal expected w)
+
 let large_bounds _ =
   (* The old machine-int addition could turn two positive bounds negative. *)
   let c = Z.shift_left Z.one 100 in
@@ -237,6 +251,7 @@ let witness_arithmetic _ =
 let tests = "sparse octagons" >::: [
     "exact finite cube oracle" >:: concrete;
     "join creates only necessary relations" >:: sparse_join;
+    "component-local widening" >:: component_widening;
     "arbitrary precision closure" >:: large_bounds;
     "fractional-only intersection" >:: tight_integer;
     "affine guard projections" >:: affine_guards;
