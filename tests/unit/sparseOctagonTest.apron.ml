@@ -164,6 +164,43 @@ let affine_guard_soundness _ =
               assert_bool "guard preserves every satisfying state" (Z.leq (Z.of_int (eval s lhs)) b)) r ()) survivors
   done
 
+let mixed_arithmetic _ =
+  let open Goblint_lib.GobApron in
+  let names = Array.map Var.of_string [|"x";"y";"z"|] in
+  let env = Environment.make names [||] in
+  let var i = Texpr1.Var names.(i) and int i = Texpr1.Cst (Coeff.s_of_int i) in
+  let bin op l r = Texpr1.Binop (op,l,r,Int,Near) in
+  let interval pre e = Bounds.bound_texpr {VM.env; d=Some pre} (Texpr1.of_expr env e) in
+  (* The affine subtree x-y has a finite bound even with unbounded x,y. *)
+  let pre = assume_int (assume_int (empty ()) (Binary (pos 0,neg (pos 1))) 2)
+      (Binary (neg (pos 0),pos 1)) (-2) in
+  let pre = assume_int pre (Unary (neg (pos 2))) (-1) in
+  let diff = bin Sub (var 0) (var 1) in
+  let product = bin Mul diff (var 2) in
+  assert_equal (Some (Some (Z.of_int 2),None)) (interval pre product);
+  let neg_z = bin Sub (int 0) (var 2) in
+  assert_equal (Some (None,Some Z.minus_one)) (interval pre (bin Mul neg_z (var 2)));
+  assert_equal (Some (Some Z.one,None)) (interval pre (bin Mul neg_z neg_z));
+  assert_equal (Some (Range.point Z.zero)) (interval pre (bin Mul (int 0) product));
+  assert_equal (Some (None,None)) (interval pre (bin Div product (int 2)));
+  assert_equal None (Bounds.bound_texpr {VM.env; d=None} (Texpr1.of_expr env product));
+  (* Enumerate all post-states, including overwrites and a variable shared
+     between two factors. Both signs occur in each input interval. *)
+  let cube = List.fold_left (fun o x -> assume_int o (Unary x) 2) (empty ()) (List.init 6 Fun.id) in
+  let left = bin Add (bin Mul (var 0) (var 1)) (int 1) in
+  let right = bin Sub (var 2) (var 0) in
+  let mixed = bin Sub (bin Mul left right) (bin Mul (var 1) (var 2)) in
+  let rhs = Expr.parse env mixed in
+  for dst = 0 to 2 do
+    let post = D.assign_expr cube dst rhs in
+    List.iter (fun s ->
+        let next = Array.copy s in
+        let x,y,z = s.(0),s.(1),s.(2) in
+        next.(dst) <- (x*y+1)*(z-x) - y*z;
+        fold (fun lhs c () -> assert_bool "mixed assignment contains image"
+                 (Z.leq (Z.of_int (eval next lhs)) c)) post ()) states
+  done
+
 (* Compare unbounded systems with the Apron octagon manager. Difference
    constraints have integral extrema. For signed sums use even constants:
    rational octagonal vertices are half-integral, so doubling the RHS gives
@@ -256,6 +293,7 @@ let tests = "sparse octagons" >::: [
     "fractional-only intersection" >:: tight_integer;
     "affine guard projections" >:: affine_guards;
     "affine guard concrete soundness" >:: affine_guard_soundness;
+    "mixed arithmetic bounds and assignments" >:: mixed_arithmetic;
     "Apron unbounded octagon oracle" >:: differential;
     "dimension changes and parallel swap" >:: environments;
     "overflow-safe witness arithmetic" >:: witness_arithmetic;

@@ -2,9 +2,9 @@
     Apron environments name dimensions; the numerical representation is OCaml.
 
     [Oct] maintains tightly closed bounds on signed variables, storing binary
-    bounds only when they improve on the intervals. [Form] translates affine
-    expressions into these bounds, while [D] provides the relation-domain
-    interface and manages Apron environments.
+    bounds only when they improve on the intervals. [Form] handles affine
+    expressions and [Expr] bounds mixed arithmetic. [D] provides the
+    relation-domain interface and manages Apron environments.
 
     @see <https://doi.org/10.1007/978-3-031-44245-2_21> M. Schwarz and
     H. Seidl, Octagons Revisited, in particular the assignment projections
@@ -315,21 +315,6 @@ module Form = struct
     let combine _ x y = let z = Z.add x y in if Z.equal z Z.zero then None else Some z in
     {terms=M.union combine a.terms b.terms; c=Z.add a.c b.c}
   let minus a = scale Z.minus_one a
-  let rec parse env (e:Texpr1.expr) = match e with
-    | Cst (Scalar s) -> Option.map const (SharedFunctions.int_of_scalar s)
-    | Var v -> Some (variable (Environment.dim_of_var env v))
-    | Unop (Neg,e,Int,_) -> Option.map minus (parse env e)
-    | Binop (op,a,b,Int,_) ->
-      (match parse env a, parse env b with
-       | Some a, Some b ->
-         (match op with
-          | Add -> Some (add a b)
-          | Sub -> Some (add a (minus b))
-          | Mul when M.is_empty a.terms -> Some (scale a.c b)
-          | Mul when M.is_empty b.terms -> Some (scale b.c a)
-          | _ -> None)
-       | _ -> None)
-    | _ -> None
   let lit v k = if Z.sign k > 0 then Oct.pos v else Oct.neg (Oct.pos v)
   (** Recognize a positive multiple of an octagonal template. Equal absolute
       coefficients allow, for example, 2x-2y+c to refine the bound on x-y. *)
@@ -389,14 +374,103 @@ module Form = struct
       projections o terms
 end
 
+(** Mathematical integer intervals. Missing endpoints stand for -/+ infinity.
+    C overflow is checked by [Convert] on the original expression tree. *)
+module Range = struct
+  module Finite = IntDomain0.IntervalArith (IntOps.BigIntOps)
+  type t = Z.t option * Z.t option
+  let point z = Some z, Some z
+  let neg (lo,hi) = Option.map Z.neg hi, Option.map Z.neg lo
+  let add (lo,hi) (lo',hi') = Oct.plus lo lo', Oct.plus hi hi'
+
+  let mul a b =
+    (* Any finite product extremum is attained at finite endpoints.
+       For the whole line, zero suffices: its only bounded product is by zero. *)
+    let finite_part = function
+      | Some lo, Some hi -> lo,hi
+      | Some z, None | None, Some z -> z,z
+      | None,None -> Z.zero,Z.zero
+    in
+    let lo,hi = Finite.mul (finite_part a) (finite_part b) in
+    (* A ray contributes +infinity iff the other factor can have its sign. *)
+    let grows (lo,hi) (other_lo,other_hi) =
+      (lo = None && Option.fold ~none:true ~some:(fun z -> Z.sign z < 0) other_lo) ||
+      (hi = None && Option.fold ~none:true ~some:(fun z -> Z.sign z > 0) other_hi)
+    in
+    let unbounded_above a b = grows a b || grows b a in
+    (if unbounded_above (neg a) b then None else Some lo),
+    (if unbounded_above a b then None else Some hi)
+end
+
+module Expr = struct
+  module M = Form.M
+  type t = Affine of Form.t | Negative of t | Sum of t * t | Product of t * t
+
+  let neg = function Affine f -> Affine (Form.minus f) | e -> Negative e
+  let add a b = match a,b with
+    | Affine f,Affine g -> Affine (Form.add f g)
+    | _ -> Sum (a,b)
+  let mul a b = match a,b with
+    | Affine f,Affine g when M.is_empty f.terms -> Affine (Form.scale f.c g)
+    | Affine f,Affine g when M.is_empty g.terms -> Affine (Form.scale g.c f)
+    | _ -> Product (a,b)
+  let rec parse env (e:Texpr1.expr) = match e with
+    | Cst (Scalar s) -> Option.map (fun z -> Affine (Form.const z)) (SharedFunctions.int_of_scalar s)
+    | Var v -> Some (Affine (Form.variable (Environment.dim_of_var env v)))
+    | Unop (Neg,e,Int,_) -> Option.map neg (parse env e)
+    | Binop (op,a,b,Int,_) ->
+      (match op, parse env a, parse env b with
+       | Add, Some a, Some b -> Some (add a b)
+       | Sub, Some a, Some b -> Some (add a (neg b))
+       | Mul, Some a, Some b -> Some (mul a b)
+       | _ -> None)
+    | _ -> None
+
+  (** For each operand v, [splits] encloses this subtree by A*v + B with
+      interval coefficients (A,B). Only assignment projections demand these
+      maps; ordinary range queries need just the shared subtree ranges. *)
+  type bounds = {range: Range.t; splits: (Range.t * Range.t) M.t Lazy.t}
+  let rec bounds pre = function
+    | Affine f ->
+      let split v k =
+        Range.point k, Form.interval pre {f with terms=M.remove v f.terms}
+      in
+      {range=Form.interval pre f; splits=lazy (M.mapi split f.terms)}
+    | Negative e ->
+      let e = bounds pre e in
+      let negate (a,b) = Range.neg a, Range.neg b in
+      {range=Range.neg e.range; splits=lazy (M.map negate (Lazy.force e.splits))}
+    | Sum (l,r) ->
+      let l = bounds pre l and r = bounds pre r in
+      let sum _ left right = match left,right with
+        | Some (a,b),Some (c,d) -> Some (Range.add a c, Range.add b d)
+        | Some (a,b),None -> Some (a, Range.add b r.range)
+        | None,Some (c,d) -> Some (c, Range.add l.range d)
+        | None,None -> None
+      in
+      {range=Range.add l.range r.range;
+       splits=lazy (M.merge sum (Lazy.force l.splits) (Lazy.force r.splits))}
+    | Product (l,r) ->
+      let l = bounds pre l and r = bounds pre r in
+      let scale k (a,b) = Range.mul k a, Range.mul k b in
+      let product _ left right = match left with
+        (* If v occurs on both sides, keeping just its left occurrence
+           symbolic is sound: r.range encloses r even when it depends on v. *)
+        | Some split -> Some (scale r.range split)
+        | None -> Option.map (scale l.range) right
+      in
+      {range=Range.mul l.range r.range;
+       splits=lazy (M.merge product (Lazy.force l.splits) (Lazy.force r.splits))}
+end
+
 (** The outer option distinguishes bottom from an unbounded expression;
     the inner options are the possibly infinite lower and upper endpoints. *)
 module Bounds = struct
   type t = VM.t
-  let bound_texpr (t:t) e = match t.d, Form.parse t.env (Texpr1.to_expr e) with
-    | None, _ -> None (* bottom *)
-    | Some _, None -> Some (None, None) (* unsupported expression, so unknown bounds *)
-    | Some o, Some f -> Some (Form.interval o f)
+  let bound_texpr (t:t) e = Option.map (fun o ->
+      match Expr.parse t.env (Texpr1.to_expr e) with
+      | None -> None,None
+      | Some e -> (Expr.bounds o e).range) t.d
 end
 
 (** Lift numerical operations to named environments. [d=None] denotes bottom;
@@ -463,42 +537,51 @@ module D = struct
      | Some a,Some b -> Oct.leq a b | _ -> false)
   let forget_vars t vs = map t (fun o -> List.fold_left (fun o v ->
       if mem_var t v then Oct.forget o (Environment.dim_of_var t.env v) else o) o vs)
-  (** Signed copies plus constants have an exact sparse transfer. For other
-      affine RHSs, evaluate bounds in the pre-state before forgetting dst,
-      then recover selected relations to the RHS operands. *)
+  (** Section 6 of Octagons Revisited: install pre-state bounds on the RHS
+      and its sum/difference with each surviving operand. *)
+  let assign_projections pre dst range operands project =
+    let assume_range o lhs opposite (lo,hi) =
+      let o = Option.fold ~none:o ~some:(Oct.assume o lhs) hi in
+      Option.fold ~none:o ~some:(fun l -> Oct.assume o opposite (Z.neg l)) lo
+    in
+    let x = Oct.pos dst in
+    let o = assume_range (Oct.forget pre dst) (Oct.Unary x) (Oct.Unary (Oct.neg x)) range in
+    Form.M.fold (fun v info o ->
+        if v = dst then o else
+          let sum,diff = project v info in
+          let pair o y = assume_range o (Oct.Binary (x,y)) (Oct.Binary (Oct.neg x,Oct.neg y)) in
+          let o = pair o (Oct.pos v) sum in
+          pair o (Oct.neg (Oct.pos v)) diff) operands o
+
   let assign_form pre dst = function
     | None -> Oct.forget pre dst
     | Some f ->
       match Form.template f with
       | Some (Oct.Unary src,k) when Z.equal k Z.one -> Oct.assign_copy pre dst src f.c
       | _ ->
-        let lo,hi = Form.interval pre f in
-        let o = Oct.forget pre dst in
-        let x = Oct.pos dst in
-        let o = Option.fold ~none:o ~some:(Oct.assume o (Oct.Unary x)) hi in
-        let o = Option.fold ~none:o ~some:(fun l -> Oct.assume o (Oct.Unary (Oct.neg x)) (Z.neg l)) lo in
-        (* Section 6 of Octagons Revisited: bound projections involving
-           the assigned value by substitution in the pre-state. For a
-           general affine RHS we select the operand projections and bound
-           their objectives conservatively rather than solving an ILP. *)
-        Form.M.fold (fun v _ o ->
-            if v = dst then o else
-              List.fold_left (fun o (y,g) ->
-                  let sum = Form.add f g in
-                  let constrain o lhs objective = match Form.upper pre objective with
-                    | None -> o | Some b -> Oct.assume o lhs b
-                  in
-                  let o = constrain o (Oct.Binary (x,y)) sum in
-                  constrain o (Oct.Binary (Oct.neg x,Oct.neg y)) (Form.minus sum))
-                o [Oct.pos v, Form.variable v; Oct.neg (Oct.pos v), Form.minus (Form.variable v)])
-          f.terms o
+        assign_projections pre dst (Form.interval pre f) f.terms (fun v _ ->
+            let g = Form.variable v in
+            Form.interval pre (Form.add f g), Form.interval pre (Form.add f (Form.minus g)))
+  let assign_expr pre dst = function
+    | None -> Oct.forget pre dst
+    | Some (Expr.Affine f) -> assign_form pre dst (Some f)
+    | Some e ->
+      let bounds = Expr.bounds pre e in
+      assign_projections pre dst bounds.range (Lazy.force bounds.splits) (fun v (coeff,offset) ->
+          let operand = Form.interval pre (Form.variable v) in
+          (* For RHS in A*v+B, bound RHS +/- v as (A +/- 1)*v+B. *)
+          let shifted k =
+            let coeff = Range.add coeff (Range.point k) in
+            Range.add (Range.mul coeff operand) offset
+          in
+          shifted Z.one, shifted Z.minus_one)
   let convert ask t e no_ov =
-    try Form.parse t.env (Convert.texpr1_expr_of_cil_exp ask t t.env e no_ov)
+    try Expr.parse t.env (Convert.texpr1_expr_of_cil_exp ask t t.env e no_ov)
     with Convert.Unsupported_CilExp _ -> None
   let ensure_var t v = if mem_var t v then t else add_vars t [v]
   let assign_exp ask t v e no_ov =
     let t = ensure_var t v in
-    map t (fun o -> assign_form o (Environment.dim_of_var t.env v) (convert ask t e no_ov))
+    map t (fun o -> assign_expr o (Environment.dim_of_var t.env v) (convert ask t e no_ov))
   let assign_var t v src =
     let t = ensure_var t v in
     let rhs = if mem_var t src then Some (Form.variable (Environment.dim_of_var t.env src)) else None in
@@ -526,18 +609,17 @@ module D = struct
        by conversion to simplify occurrences of v in the pre-state RHS. *)
     let rhs = convert ask (forget_vars t [v]) e no_ov in
     map t (fun o -> match rhs with
-        | None -> Oct.forget o dst
-        | Some f ->
+        | Some (Expr.Affine f) ->
           let o = Oct.remap (fun i -> Some (if i=dst then -1 else i)) o in
           let diff = Form.add (Form.variable (-1)) (Form.minus f) in
           let o = Form.assume o diff Z.zero in
-          Oct.forget (Form.assume o (Form.minus diff) Z.zero) (-1))
+          Oct.forget (Form.assume o (Form.minus diff) Z.zero) (-1)
+        | _ -> Oct.forget o dst)
   let assert_atom ask t e negate no_ov =
     try
       let c = Convert.tcons1_of_cil_exp ask t t.env e negate no_ov in
-      match Form.parse t.env (Texpr1.to_expr (Tcons1.get_texpr1 c)) with
-      | None -> t
-      | Some f -> map t (fun o -> match Tcons1.get_typ c with
+      match Expr.parse t.env (Texpr1.to_expr (Tcons1.get_texpr1 c)) with
+      | Some (Expr.Affine f) -> map t (fun o -> match Tcons1.get_typ c with
           (* Apron tests f against zero. Over integers, f>0 is -f<=-1. *)
           | SUPEQ -> Form.assume o (Form.minus f) Z.zero
           | SUP -> Form.assume o (Form.minus f) Z.minus_one
@@ -550,6 +632,7 @@ module D = struct
             else if hi = Some Z.zero then Form.assume o f Z.minus_one
             else o
           | EQMOD _ -> o)
+      | _ -> t
     with Convert.Unsupported_CilExp _ -> t
   let rec assert_constraint ask t e negate no_ov =
     let assert_ t e = assert_constraint ask t e negate no_ov in
