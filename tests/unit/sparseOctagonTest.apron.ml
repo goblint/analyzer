@@ -51,6 +51,8 @@ let concrete _ =
         (List.filter (fun s -> List.mem s sb) sa);
       assert_equal (List.for_all (fun s -> List.mem s sb) sa) (leq a b);
       let w = widen a b in assert_bool "widen contains both operands" (leq a w && leq b w);
+      fold (fun lhs c () -> assert_equal ~msg:"each explicit widened bound equals its previous tight value"
+               (Some c) (get a lhs)) w ();
       let n = narrow w a in assert_bool "narrow stays between operands" (leq a n && leq n w);
       (* Self-negation and overwrites must use the old RHS. *)
       let dst = Random.State.int rng 3 and src = Random.State.int rng 6 in
@@ -76,19 +78,25 @@ let sparse_join _ =
   assert_equal 2 (PairMap.cardinal j.binary);
   assert_equal (Some Z.zero) (bound j (pos 0) (neg (pos 1)))
 
-let component_widening _ =
+let endpoint_widening _ =
   let x,y,z = pos 0,pos 1,pos 2 and p,q = pos 3,pos 4 and u,v = pos 5,pos 6 in
-  let expected = assume_int (assume_int (empty ()) (Unary x) 7) (Binary (u,neg v)) 0 in
+  let t = pos 7 in
+  let stable = assume_int (assume_int (empty ()) (Unary x) 7) (Unary (neg z)) 7 in
+  let stable = List.fold_left (fun o lhs -> assume_int o lhs 0) stable
+      [Binary (u,neg v); Binary (x,neg t)] in
   (* Closure recovers x-z <= 0 from x <= y <= z, and p <= 0 from p +/- q <= 0.
-     Both recovered bounds grow from -1, in separate components. *)
-  let incoming = List.fold_left (fun o lhs -> assume_int o lhs 0) expected
+     Both recovered bounds grow from -1. The extra x <= t makes z the cheaper
+     endpoint of x-z to forget. *)
+  let incoming = List.fold_left (fun o lhs -> assume_int o lhs 0) stable
       [Binary (x,neg y); Binary (y,neg z); Binary (p,q); Binary (p,neg q)] in
   let old = assume_int (assume_int incoming (Binary (x,neg z)) (-1)) (Unary p) (-1) in
   (* The old bridge x <= u disappears in the candidate, so u <= v survives. *)
   let old = assume_int old (Binary (x,neg u)) 0 in
   let w = widen old incoming in
-  assert_equal ~msg:"independent relation survives widening" (Some Z.zero) (bound w u (neg v));
-  assert_bool "both unstable components fall back to their stable intervals" (equal expected w)
+  let expected = assume_int stable (Binary (x,neg y)) 0 in
+  assert_bool "forget z and p, keeping x<=y, x<=t, u<=v and stable intervals" (equal expected w);
+  assert_equal ~msg:"x-z falls back to its unary sum" (Some (Z.of_int 14)) (bound w x (neg z));
+  assert_bool "repeated widening is stable" (equal w (widen w incoming))
 
 let large_bounds _ =
   (* The old machine-int addition could turn two positive bounds negative. *)
@@ -288,7 +296,7 @@ let witness_arithmetic _ =
 let tests = "sparse octagons" >::: [
     "exact finite cube oracle" >:: concrete;
     "join creates only necessary relations" >:: sparse_join;
-    "component-local widening" >:: component_widening;
+    "endpoint widening" >:: endpoint_widening;
     "arbitrary precision closure" >:: large_bounds;
     "fractional-only intersection" >:: tight_integer;
     "affine guard projections" >:: affine_guards;

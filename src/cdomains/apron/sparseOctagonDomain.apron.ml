@@ -224,29 +224,31 @@ module Oct = struct
   (** Stable bounds may have been implicit in the old state (e.g. x<=n
       initially follows from x=0 and n>=0 at a counting loop). The join
       exposes these candidates. Simply closing a widened DBM can reintroduce
-      successively weaker bounds forever. Fall back to the stable intervals
-      in each component where closure produces a different finite unary or
-      explicit binary value from the old state. Consequently
-      a template can only move from its old value to its unary sum to
-      infinity; a unary value can only move to infinity. *)
+      successively weaker bounds forever. Where closure regenerates a changed
+      finite bound, forget the variable (unary) or one endpoint (binary) and
+      restore its stable intervals. Every remaining explicit bound equals its
+      old value; a dropped pair falls back to the unary sum and unaries can
+      only stay fixed or become infinite. *)
   let widen a b =
     if leq b a then a else
       let box = {(empty ()) with unary=IntMap.filter (fun x c -> implies (unary b x) c) a.unary} in
       let hull = join a b in
       let r = PairMap.fold (fun (x,y) c r ->
           if bound a x y = Some c then assume r (Binary (x,y)) c else r) hull.binary box in
-      let seeds = fold (fun lhs c seeds ->
-          if get a lhs = Some c then seeds else
-            (* Either endpoint of an explicit binary bound reaches the other. *)
-            let x = match lhs with Unary x | Binary (x,_) -> x in
-            var x :: seeds) r [] in
-      match seeds with
-      | [] -> r
-      | _ ->
-        let affected = connected_vars r seeds in
-        let r = IntSet.fold (fun v o -> forget o v) affected r in
-        (* In surviving components every finite unary bound equals its old
-           value and holds in b, so it is already present in box. *)
+      let marked = IntMap.fold (fun x c marked ->
+          if unary a x = Some c then marked else IntSet.add (var x) marked) r.unary IntSet.empty in
+      (* A marked endpoint already covers the pair. Otherwise prefer the
+         variable with fewer incident bounds across its two literals. *)
+      let degree v = IntSet.cardinal (adjacent r (pos v)) + IntSet.cardinal (adjacent r (neg (pos v))) in
+      let degree = (BatCache.make_ht ~gen:degree ~init_size:8).get in
+      let marked = PairMap.fold (fun (x,y) c marked ->
+          let u = var x and v = var y in
+          if IntSet.mem u marked || IntSet.mem v marked || bound a x y = Some c then marked
+          else IntSet.add (if degree u <= degree v then u else v) marked) r.binary marked in
+      if IntSet.is_empty marked then r else
+        let r = IntSet.fold (fun v o -> forget o v) marked r in
+        (* Projection preserves tight bounds between unmarked variables. The
+           restored intervals on marked variables are independent of them. *)
         {r with unary=box.unary}
 
   (** Fill only previously infinite bounds. Tight closure may also tighten
