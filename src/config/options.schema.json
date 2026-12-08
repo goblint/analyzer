@@ -79,9 +79,9 @@
     "result": {
       "title": "result",
       "description":
-        "Result style: none, fast_xml, json, pretty, pretty-deterministic, json-messages, sarif.",
+        "Result style: none, fast_xml, json, pretty, pretty-deterministic, json-messages, sarif, dashboard.",
       "type": "string",
-      "enum": ["none", "fast_xml", "g2html", "xslt", "json", "pretty", "pretty-deterministic", "json-messages", "sarif"],
+      "enum": ["none", "fast_xml", "g2html", "xslt", "json", "pretty", "pretty-deterministic", "json-messages", "sarif", "dashboard"],
       "default": "none"
     },
     "solver": {
@@ -353,14 +353,14 @@
           "description": "List of path-sensitive analyses",
           "type": "array",
           "items": { "type": "string" },
-          "default": [ "mutex", "malloc_null", "uninit", "expsplit", "activeSetjmp", "memLeak", "branchSet"]
+          "default": [ "mutex", "malloc_null", "uninit", "expsplit", "activeSetjmp", "memLeak", "branchSet", "branchSetLocal", "branchSetFull", "branchSeq"]
         },
         "ctx_insens": {
           "title": "ana.ctx_insens",
           "description": "List of context-insensitive analyses. This setting is ignored if `ana.ctx_sens` contains elements.",
           "type": "array",
           "items": { "type": "string" },
-          "default": [ "stack_loc", "stack_trace_set" ]
+          "default": []
         },
         "ctx_sens": {
           "title": "ana.ctx_sens",
@@ -368,6 +368,21 @@
           "type": "array",
           "items": { "type": "string" },
           "default": []
+        },
+        "branchSeq": {
+          "title": "ana.branchSeq",
+          "description": "Path-sensitivity in recent branch decisions",
+          "type": "object",
+          "properties": {
+            "length": {
+              "title": "ana.branchSeq.length",
+              "description": "Number of recent branch decisions to retain across function calls.",
+              "type": "integer",
+              "minimum": 0,
+              "default": 5
+            }
+          },
+          "additionalProperties": false
         },
         "setjmp" : {
           "title": "ana.setjmp",
@@ -559,10 +574,11 @@
                   "octagon",
                   "wideningThresholds",
                   "memsafetySpecification",
-                  "concurrencySafetySpecification",
                   "noOverflows",
                   "termination",
-                  "tmpSpecialAnalysis"
+                  "tmpSpecialAnalysis",
+                  "pthreadBarriers",
+                  "pthreadOnce"
                 ]
               },
               "default": [
@@ -576,10 +592,11 @@
                 "octagon",
                 "wideningThresholds",
                 "memsafetySpecification",
-                "concurrencySafetySpecification",
                 "noOverflows",
                 "termination",
-                "tmpSpecialAnalysis"
+                "tmpSpecialAnalysis",
+                "pthreadBarriers",
+                "pthreadOnce"
               ]
             }
           },
@@ -886,6 +903,19 @@
                 }
               },
               "additionalProperties": false
+            },
+            "branch": {
+              "title": "ana.base.branch",
+              "type": "object",
+              "properties": {
+                "refine-pointer-by-pointee": {
+                  "title": "ana.base.branch.refine-pointer-by-pointee",
+                  "description": "Refine points-to sets by dereferenced value when branching.",
+                  "type": "boolean",
+                  "default": true
+                }
+              },
+              "additionalProperties": false
             }
           },
           "additionalProperties": false
@@ -931,6 +961,19 @@
               "type": "string",
               "enum": ["octagon", "interval", "polyhedra", "affeq"],
               "default": "octagon"
+            },
+            "narrowing_delay": {
+              "title": "ana.apron.narrowing_delay",
+              "type": "object",
+              "properties": {
+                "local": {
+                  "title": "ana.apron.narrowing_delay.local",
+                  "description": "Number of narrowing steps that use meet for each local unknown (0 to disable)",
+                  "type": "integer",
+                  "default": 0
+                }
+              },
+              "additionalProperties": false
             },
             "threshold_widening": {
               "title": "ana.apron.threshold_widening",
@@ -1140,6 +1183,13 @@
               "description": "Report races for volatile variables.",
               "type": "boolean",
               "default": true
+            },
+            "graph-coloring": {
+              "title": "ana.race.graph-coloring",
+              "description": "Group accesses in race warnings into safe subgroups by coloring the race interference graph with the chosen algorithm (none, greedy, dsatur, rlf, optimal).",
+              "type": "string",
+              "enum": ["none", "greedy", "dsatur", "rlf", "optimal"],
+              "default": "none"
             }
           },
           "additionalProperties": false
@@ -1259,7 +1309,7 @@
           "properties": {
             "precheck": {
               "title": "ana.unassume.precheck",
-              "description": "Check if invariant contradicts reached state before unassuming.",
+              "description": "Exclude invariant disjuncts (recursively) which contradict reached state before unassuming. This is useful for invariants from unrolled loops, but violates specification S6 from Simmo Saan's PhD thesis.",
               "type": "boolean",
               "default": false
             }
@@ -1658,6 +1708,27 @@
             },
             "zero": {
               "title": "sem.malloc.zero",
+              "description": "What happens when allocating zero bytes? 'null': Return null pointer, 'pointer': Return a pointer to valid memory of size 0, 'either': Consider both cases.",
+              "type": "string",
+              "enum": ["null", "pointer","either"],
+              "default": "either"
+            }
+          },
+          "additionalProperties": false
+        },
+        "alloca": {
+          "title": "sem.alloca",
+          "type": "object",
+          "properties": {
+            "fail": {
+              "title": "sem.alloca.fail",
+              "description":
+                "Consider the case where alloca fails when called with an argument other than zero. For the case of zero, see `sem.alloca.zero`.",
+              "type": "boolean",
+              "default": false
+            },
+            "zero": {
+              "title": "sem.alloca.zero",
               "description": "What happens when allocating zero bytes? 'null': Return null pointer, 'pointer': Return a pointer to valid memory of size 0, 'either': Consider both cases.",
               "type": "string",
               "enum": ["null", "pointer","either"],
@@ -2122,12 +2193,6 @@
           },
           "additionalProperties": false
         },
-        "dump": {
-          "title": "dbg.dump",
-          "description": "Dumps the results to the given path",
-          "type": "string",
-          "default": ""
-        },
         "cilout": {
           "title": "dbg.cilout",
           "description": "Where to dump cil output",
@@ -2388,6 +2453,12 @@
         "unsound": {
           "title": "warn.unsound",
           "description": "Unsoundness messages",
+          "type": "boolean",
+          "default": true
+        },
+        "assumption": {
+          "title": "warn.assumption",
+          "description": "Assumption messages",
           "type": "boolean",
           "default": true
         },
@@ -2792,7 +2863,11 @@
               "enum": [
                 "2.0",
                 "2.1",
-                "2.1-goblint"
+                "2.1-goblint",
+                "2.2",
+                "2.2-goblint",
+                "2.3",
+                "2.3-goblint"
               ],
               "default": "2.1"
             },
@@ -2821,6 +2896,7 @@
                 "enum": [
                   "location_invariant",
                   "loop_invariant",
+                  "loop_transition_invariant",
                   "flow_insensitive_invariant"
                 ]
               },

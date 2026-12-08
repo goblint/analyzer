@@ -6,6 +6,7 @@
     Unlike the other version, this version here is NOT based on side effects.
     Abstract states in the newly added domain are represented by structs containing a matrix and an apron environment.
     Matrices are modeled as proposed by Karr: Each variable is assigned to a column and each row represents a linear affine relationship that must hold at the corresponding program point.
+    The final column contains the constant b in the equation sum_i a_i x_i + b = 0.
     The apron environment is hereby used to organize the order of columns and variables. *)
 
 open GoblintCil
@@ -87,7 +88,7 @@ struct
             let row = Matrix.find_opt (fun r -> Vector.nth r (Environment.dim_of_var t.env x) =: Mpqf.one) m in
             begin match row with
               | Some v when is_const_vec v ->
-                Vector.set_nth zero_vec ((Vector.length zero_vec) - 1) (Vector.nth v (Vector.length v - 1))
+                Vector.set_nth zero_vec ((Vector.length zero_vec) - 1) (Mpqf.neg @@ Vector.nth v (Vector.length v - 1))
               | _ -> entry_only zero_vec
             end
           | None -> entry_only zero_vec end
@@ -125,19 +126,22 @@ struct
   include VarManagement (Vc) (Mx)
 
   let bound_texpr t texpr =
-    let texpr = Texpr1.to_expr texpr in
-    match Option.bind (get_coeff_vec t texpr) to_constant_opt with
-    | Some c when Mpqf.get_den c = Z.one ->
-      let int_val = Mpqf.get_num c in
-      Some int_val, Some int_val
-    | _ -> None, None
+    if t.d = None then None
+    else
+      let texpr = Texpr1.to_expr texpr in
+      match Option.bind (get_coeff_vec t texpr) to_constant_opt with
+      | Some c when Mpqf.get_den c = Z.one ->
+        let int_val = Mpqf.get_num c in
+        Some (Some int_val, Some int_val)
+      | Some _ -> None (* Term is a constant but has a denominator different from 1; meaning an actual fraction -> no integer value *)
+      | None -> Some (None, None) (* Term is not constant *)
 
 
   let bound_texpr d texpr1 =
     let res = bound_texpr d texpr1 in
     (if M.tracing then
        match res with
-       | Some min, Some max -> M.tracel "bounds" "min: %a max: %a" GobZ.pretty min GobZ.pretty max
+       | Some (Some min, Some max) -> M.tracel "bounds" "min: %a max: %a" GobZ.pretty min GobZ.pretty max
        | _ -> ()
     );
     res
@@ -193,9 +197,8 @@ struct
         if Z.equal vl Z.zero then
           ""
         else
-          let negated = Z.neg vl in
-          if Z.gt negated Z.zero then "+" ^ Z.to_string negated
-          else Z.to_string negated
+        if Z.gt vl Z.zero then "+" ^ Z.to_string vl
+        else Z.to_string vl
       in
       let res = (String.concat "" @@ Array.to_list @@ Array.map dim_to_str vars)
                 ^ (const_to_str arr.(Array.length arr - 1)) ^ "=0" in
@@ -253,7 +256,7 @@ struct
 
   let meet t1 t2 =
     let res = meet t1 t2 in
-    if M.tracing then M.tracel "meet" "meet a: %s b: %s -> %s " (show t1) (show t2) (show res) ;
+    if M.tracing then M.tracel "meet" "meet a: %a b: %a -> %a" pretty t1 pretty t2 pretty res;
     res
 
   let meet t1 t2 = timing_wrap "meet" (meet t1) t2
@@ -279,7 +282,7 @@ struct
 
   let leq t1 t2 =
     let res = leq t1 t2 in
-    if M.tracing then M.tracel "leq" "leq a: %s b: %s -> %b " (show t1) (show t2) res ;
+    if M.tracing then M.tracel "leq" "leq a: %a b: %a -> %b" pretty t1 pretty t2 res;
     res
 
   let join a b =
@@ -302,7 +305,7 @@ struct
 
   let join a b =
     let res = join a b in
-    if M.tracing then M.tracel "join" "join a: %s b: %s -> %s " (show a) (show b) (show res) ;
+    if M.tracing then M.tracel "join" "join a: %a b: %a -> %a" pretty a pretty b pretty res;
     res
 
   let widen a b =
@@ -331,7 +334,7 @@ struct
 
   let forget_vars t vars =
     let res = forget_vars t vars in
-    if M.tracing then M.tracel "ops" "forget_vars %s -> %s" (show t) (show res);
+    if M.tracing then M.tracel "ops" "forget_vars %a -> %a" pretty t pretty res;
     res
 
   let forget_vars t vars = timing_wrap "forget_vars" (forget_vars t) vars
@@ -344,8 +347,7 @@ struct
       let a_j0 = Vector.apply_with_c_f_preserves_zero (/:) b0 a_j0 in (*Corresponds to Axj0/Bj0*)
       let recalc_entries m rd_a = Matrix.map2 (fun x y -> Vector.map2i (fun j z d ->
           if j = j0 then y
-          else if Vector.compare_length_with b (j + 1) > 0 then z -: y *: d
-          else z +: y *: d) x b) m rd_a
+          else z -: y *: d) x b) m rd_a
       in
       let x = recalc_entries x a_j0 in
       match Matrix.normalize x with
@@ -354,8 +356,7 @@ struct
     in
     let assign_invertible_rels x var b env = timing_wrap "assign_invertible" (assign_invertible_rels x var b) env in
     let assign_uninvertible_rel x var b env =
-      let b_length = Vector.length b in
-      let b = Vector.mapi_f_preserves_zero (fun i z -> if i < b_length - 1 then Mpqf.neg z else z) b in
+      let b = Vector.map_f_preserves_zero Mpqf.neg b in
       let b = Vector.set_nth b (Environment.dim_of_var env var) Mpqf.one in
       match Matrix.rref_vec x b with
       | None -> bot ()
@@ -397,7 +398,7 @@ struct
 
   let assign_var t v v' =
     let res = assign_var t v v' in
-    if M.tracing then M.tracel "ops" "assign_var t:\n %s \n v: %a \n v': %a\n -> %s" (show t) Var.pretty v Var.pretty v' (show res);
+    if M.tracing then M.tracel "ops" "assign_var t:\n %a \n v: %a \n v': %a\n -> %a" pretty t Var.pretty v Var.pretty v' pretty res;
     res
 
   let assign_var_parallel t vv's =                                (* vv's is a list of pairs of lhs-variables and their rhs-values *)
@@ -411,7 +412,11 @@ struct
     (* sequence of assignments: i' = snd vv_i : *)
     let multi_t = List.fold_left2 (fun t' v_prime (_,v') -> assign_var t' v_prime v') t_primed primed_vars vv's in
     match multi_t.d with
-    | Some m when not @@ is_top_env multi_t ->                    (* SUBSTITUTE assigned_vars/primed_vars via OVERWRITE & ERASE *)
+    | Some m when not @@ is_top_env multi_t ->                    (* SUBSTITUTE assigned_vars/primed_vars via FORGET, OVERWRITE & ERASE *)
+      (* Forget the assigned variables, so that their columns are zero. After the overwrite, each assigned variable carries the constraints
+         of its primed variable, and the primed columns are then erased. *)
+      let multi_t = forget_vars multi_t assigned_vars in          (* FORGET the variables that are to be overwritten *)
+      let m = Option.get multi_t.d in
       let replace_col m x y =                                     (* OVERWRITES column for var_y with column for var_x *)
         let dim_x, dim_y = Environment.dim_of_var multi_t.env x, Environment.dim_of_var multi_t.env y in
         let col_x = Matrix.get_col_upper_triangular m dim_x in
@@ -435,7 +440,7 @@ struct
 
   let assign_var_parallel t vv's =
     let res = assign_var_parallel t vv's in
-    if M.tracing then M.tracel "ops" "assign_var parallel: %s -> %s " (show t) (show res);
+    if M.tracing then M.tracel "ops" "assign_var parallel: %a -> %a" pretty t pretty res;
     res
 
   let assign_var_parallel t vv's = timing_wrap "var_parallel" (assign_var_parallel t) vv's
@@ -465,24 +470,16 @@ struct
 
   let substitute_exp ask t var exp no_ov =
     let res = substitute_exp ask t var exp no_ov in
-    if M.tracing then M.tracel "ops" "Substitute_expr t: \n %s \n var: %a \n exp: %a \n -> \n %s" (show t) Var.pretty var d_exp exp (show res);
+    if M.tracing then M.tracel "ops" "Substitute_expr t: \n %a \n var: %a \n exp: %a \n -> \n %a" pretty t Var.pretty var d_exp exp pretty res;
     res
 
   let substitute_exp ask t var exp no_ov = timing_wrap "substitution" (substitute_exp ask t var exp) no_ov
 
-  (** Assert a constraint expression.
-
-      The overflow is completely handled by the flag "no_ov",
-      which is set in relationAnalysis.ml via the function no_overflow.
-      In case of a potential overflow, "no_ov" is set to false
-      and Convert.tcons1_of_cil_exp will raise the exception Unsupported_CilExp Overflow *)
+  (** Assert a constraint expression. *)
 
   let meet_tcons ask t tcons expr =
     let check_const cmp c = if cmp c Mpqf.zero then bot_env else t in
     let meet_vec e =
-      (* Flip the sign of the const. val in coeff vec *)
-      let coeff = Vector.nth e (Vector.length e - 1) in
-      let e = Vector.set_nth e (Vector.length e - 1) (Mpqf.neg coeff) in
       if is_bot t then
         bot ()
       else
@@ -520,7 +517,7 @@ struct
 
   let unify a b =
     let res = unify a b  in
-    if M.tracing then M.tracel "ops" "unify: %s %s -> %s" (show a) (show b) (show res);
+    if M.tracing then M.tracel "ops" "unify: %a %a -> %a" pretty a pretty b pretty res;
     res
 
   let assert_constraint ask d e negate no_ov =

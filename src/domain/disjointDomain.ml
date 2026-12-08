@@ -39,7 +39,7 @@ struct
   module M = MapDomain.MapBot (R) (B)
 
   (** Invariant: no explicit bot buckets.
-      Required for efficient [is_empty], [cardinal] and [choose]. *)
+      Required for efficient [is_empty] and [choose]. *)
 
   let name () = "ProjectiveSet (" ^ B.name () ^ ")"
 
@@ -59,7 +59,7 @@ struct
 
   let is_empty = M.is_empty
   let empty = M.empty
-  let cardinal = M.cardinal
+  let cardinal m = M.fold (fun _ b a -> a + B.cardinal b) m 0
 
   let leq = M.leq
   let join = M.join
@@ -98,19 +98,14 @@ struct
       end
     | None -> m
   let diff m1 m2 =
-    M.merge (fun _ b1 b2 ->
-        match b1, b2 with
-        | Some b1, Some b2 ->
-          begin match B.diff b1 b2 with
-            | b' when B.is_bot b' ->
-              None (* remove bot bucket to preserve invariant *)
-            | exception Lattice.BotValue ->
-              None (* remove bot bucket to preserve invariant *)
-            | b' ->
-              Some b'
-          end
-        | Some _, None -> b1
-        | None, _ -> None
+    M.difference (fun b1 b2 ->
+        match B.diff b1 b2 with
+        | b' when B.is_bot b' ->
+          None (* remove bot bucket to preserve invariant *)
+        | exception Lattice.BotValue ->
+          None (* remove bot bucket to preserve invariant *)
+        | b' ->
+          Some b'
       ) m1 m2
 
   let of_list es = List.fold_left (fun acc e ->
@@ -122,37 +117,27 @@ struct
       add (f e) acc
     ) m (empty ()) (* no intermediate lists *)
 
-  let widen m1 m2 =
-    Lattice.assert_valid_widen ~leq ~pretty_diff m1 m2;
-    M.widen m1 m2
+  let widen = M.widen
 
   let meet m1 m2 =
-    M.merge (fun _ b1 b2 ->
-        match b1, b2 with
-        | Some b1, Some b2 ->
-          begin match B.meet b1 b2 with
-            | b' when B.is_bot b' ->
-              None (* remove bot bucket to preserve invariant *)
-            | exception Lattice.BotValue ->
-              None (* remove bot bucket to preserve invariant *)
-            | b' ->
-              Some b'
-          end
-        | _, _ -> None
+    M.nonidempotent_inter_filter (fun b1 b2 -> (* TODO: idempotent_inter_filter if not using int domain refinement *)
+        match B.meet b1 b2 with
+        | b' when B.is_bot b' ->
+          None (* remove bot bucket to preserve invariant *)
+        | exception Lattice.BotValue ->
+          None (* remove bot bucket to preserve invariant *)
+        | b' ->
+          Some b'
       ) m1 m2
   let narrow m1 m2 =
-    M.merge (fun _ b1 b2 ->
-        match b1, b2 with
-        | Some b1, Some b2 ->
-          begin match B.narrow b1 b2 with
-            | b' when B.is_bot b' ->
-              None (* remove bot bucket to preserve invariant *)
-            | exception Lattice.BotValue ->
-              None (* remove bot bucket to preserve invariant *)
-            | b' ->
-              Some b'
-          end
-        | _, _ -> None
+    M.nonidempotent_inter_filter (fun b1 b2 -> (* TODO: idempotent_inter_filter if not using int domain refinement *)
+        match B.narrow b1 b2 with
+        | b' when B.is_bot b' ->
+          None (* remove bot bucket to preserve invariant *)
+        | exception Lattice.BotValue ->
+          None (* remove bot bucket to preserve invariant *)
+        | b' ->
+          Some b'
       ) m1 m2
 
   let union = join
@@ -241,7 +226,7 @@ struct
   module S = SetDomain.Make (B)
 
   (** Invariant: no explicit bot buckets.
-      Required for efficient [is_empty], [cardinal] and [choose]. *)
+      Required for efficient [is_empty] and [choose]. *)
 
   let name () = "Pairwise (" ^ B.name () ^ ")"
 
@@ -261,7 +246,7 @@ struct
 
   let is_empty = S.is_empty
   let empty = S.empty
-  let cardinal = S.cardinal
+  let cardinal m = S.fold (fun b a -> a + B.cardinal b) m 0
 
   let fold f s a = S.fold (fun b a -> B.fold f b a) s a
   let iter f s = S.iter (fun b -> B.iter f b) s
@@ -371,7 +356,6 @@ struct
     S.union s1' acc
 
   let widen s1 s2 =
-    Lattice.assert_valid_widen ~leq ~pretty_diff s1 s2;
     let f b2 (s1, acc) =
       let e2 = B.choose b2 in
       let (s1_match, s1_rest) = S.partition (fun e1 -> C.cong (B.choose e1) e2) s1 in
@@ -384,8 +368,7 @@ struct
       (s1_rest, S.add b' acc)
     in
     let (s1', acc) = S.fold f s2 (s1, empty ()) in
-    assert (is_empty s1'); (* since [leq s1 s2], folding over s2 should remove all s1 *)
-    acc (* TODO: extra union s2 needed? *)
+    S.union s1' acc
 
   let meet s1 s2 =
     let f b2 (s1, acc) =
@@ -486,7 +469,7 @@ struct
   module M = MapDomain.MapBot (R) (B)
 
   (** Invariant: no explicit bot buckets.
-      Required for efficient [is_empty], [cardinal] and [choose]. *)
+      Required for efficient [is_empty] and [choose]. *)
 
   let name () = "ProjectiveMap (" ^ B.name () ^ ")"
 
@@ -506,7 +489,7 @@ struct
 
   let is_empty = M.is_empty
   let empty = M.empty
-  let cardinal = M.cardinal
+  let cardinal m = M.fold (fun _ b a -> a + B.cardinal b) m 0
 
   let leq = M.leq
   let join = M.join
@@ -555,15 +538,9 @@ struct
       end
     | None -> m
 
-  let add_list evs m = List.fold_left (fun acc (e, v) ->
+  let add_seq evs m = Seq.fold_left (fun acc (e, v) ->
       add e v acc
     ) m evs
-  let add_list_set es v m = List.fold_left (fun acc e ->
-      add e v acc
-    ) m es
-  let add_list_fun es f m = List.fold_left (fun acc e ->
-      add e (f e) acc
-    ) m es
   let bindings m = fold (fun e v acc -> (e, v) :: acc) m [] (* no intermediate per-bucket lists *)
 
   let map f m = M.map (fun b ->
@@ -572,45 +549,79 @@ struct
   let mapi f m = M.map (fun b ->
       B.mapi f b
     ) m
-  let long_map2 f m1 m2 = M.long_map2 (fun b1 b2 ->
-      B.long_map2 f b1 b2
+  let idempotent_union f m1 m2 = M.idempotent_union (fun b1 b2 ->
+      B.idempotent_union f b1 b2
     ) m1 m2
-  let map2 f m1 m2 = M.map2 (fun b1 b2 ->
-      B.map2 f b1 b2
+  let nonidempotent_union f m1 m2 = M.nonidempotent_union (fun b1 b2 ->
+      B.nonidempotent_union f b1 b2
     ) m1 m2
-  let merge f m1 m2 = failwith "ProjectiveMap.merge" (* TODO: ? *)
+  let idempotent_inter f m1 m2 = M.idempotent_inter_filter (fun b1 b2 ->
+      match B.idempotent_inter f b1 b2 with
+      | b' when B.is_bot b' ->
+        None (* remove bot bucket to preserve invariant *)
+      | exception Lattice.BotValue ->
+        None (* remove bot bucket to preserve invariant *)
+      | b' ->
+        Some b'
+    ) m1 m2
+  let nonidempotent_inter f m1 m2 = M.nonidempotent_inter_filter (fun b1 b2 ->
+      match B.nonidempotent_inter f b1 b2 with
+      | b' when B.is_bot b' ->
+        None (* remove bot bucket to preserve invariant *)
+      | exception Lattice.BotValue ->
+        None (* remove bot bucket to preserve invariant *)
+      | b' ->
+        Some b'
+    ) m1 m2
+  let idempotent_inter_filter f m1 m2 = M.idempotent_inter_filter (fun b1 b2 ->
+      match B.idempotent_inter_filter f b1 b2 with
+      | b' when B.is_bot b' ->
+        None (* remove bot bucket to preserve invariant *)
+      | exception Lattice.BotValue ->
+        None (* remove bot bucket to preserve invariant *)
+      | b' ->
+        Some b'
+    ) m1 m2
+  let nonidempotent_inter_filter f m1 m2 = M.nonidempotent_inter_filter (fun b1 b2 ->
+      match B.nonidempotent_inter_filter f b1 b2 with
+      | b' when B.is_bot b' ->
+        None (* remove bot bucket to preserve invariant *)
+      | exception Lattice.BotValue ->
+        None (* remove bot bucket to preserve invariant *)
+      | b' ->
+        Some b'
+    ) m1 m2
+  let difference f m1 m2 = M.difference (fun b1 b2 ->
+      match B.difference f b1 b2 with
+      | b' when B.is_bot b' ->
+        None (* remove bot bucket to preserve invariant *)
+      | exception Lattice.BotValue ->
+        None (* remove bot bucket to preserve invariant *)
+      | b' ->
+        Some b'
+    ) m1 m2
 
-  let widen m1 m2 =
-    Lattice.assert_valid_widen ~leq ~pretty_diff m1 m2;
-    M.widen m1 m2
+  let widen = M.widen
 
   let meet m1 m2 =
-    M.merge (fun _ b1 b2 ->
-        match b1, b2 with
-        | Some b1, Some b2 ->
-          begin match B.meet b1 b2 with
-            | b' when B.is_bot b' ->
-              None (* remove bot bucket to preserve invariant *)
-            | exception Lattice.BotValue ->
-              None (* remove bot bucket to preserve invariant *)
-            | b' ->
-              Some b'
-          end
-        | _, _ -> None
+    M.nonidempotent_inter_filter (fun b1 b2 -> (* TODO: idempotent_inter_filter if not using int domain refinement *)
+        match B.meet b1 b2 with
+        | b' when B.is_bot b' ->
+          None (* remove bot bucket to preserve invariant *)
+        | exception Lattice.BotValue ->
+          None (* remove bot bucket to preserve invariant *)
+        | b' ->
+          Some b'
       ) m1 m2
   let narrow m1 m2 =
-    M.merge (fun _ b1 b2 ->
-        match b1, b2 with
-        | Some b1, Some b2 ->
-          begin match B.narrow b1 b2 with
-            | b' when B.is_bot b' ->
-              None (* remove bot bucket to preserve invariant *)
-            | exception Lattice.BotValue ->
-              None (* remove bot bucket to preserve invariant *)
-            | b' ->
-              Some b'
-          end
-        | _, _ -> None
+    M.nonidempotent_inter_filter (fun b1 b2 -> (* TODO: idempotent_inter_filter if not using int domain refinement *)
+        match B.narrow b1 b2 with
+        | b' when B.is_bot b' ->
+          None (* remove bot bucket to preserve invariant *)
+        | exception Lattice.BotValue ->
+          None (* remove bot bucket to preserve invariant *)
+        | b' ->
+          Some b'
       ) m1 m2
 
   include MapDomain.Print (E) (V) (
@@ -627,6 +638,7 @@ struct
 
   let filter p m = failwith "ProjectiveMap.filter"
 
+  let reflexive_subset_domain_for_all2 _ _ _ = failwith "ProjectiveMap.reflexive_subset_domain_for_all2"
   let leq_with_fct _ _ _ = failwith "ProjectiveMap.leq_with_fct"
   let join_with_fct _ _ _ = failwith "ProjectiveMap.join_with_fct"
   let widen_with_fct _ _ _ = failwith "ProjectiveMap.widen_with_fct"
@@ -648,7 +660,7 @@ struct
   module S = SetDomain.Make (B)
 
   (** Invariant: no explicit bot buckets.
-      Required for efficient [is_empty], [cardinal] and [choose]. *)
+      Required for efficient [is_empty] and [choose]. *)
 
   let name () = "PairwiseMap (" ^ B.name () ^ ")"
 
@@ -668,7 +680,7 @@ struct
 
   let is_empty = S.is_empty
   let empty = S.empty
-  let cardinal = S.cardinal
+  let cardinal m = S.fold (fun b a -> a + B.cardinal b) m 0
 
   let fold f s a = S.fold (fun b a -> B.fold f b a) s a
   let iter f s = S.iter (fun b -> B.iter f b) s
@@ -718,15 +730,9 @@ struct
       end
     | exception Not_found -> s
 
-  let add_list ers m = List.fold_left (fun acc (e, r) ->
+  let add_seq ers m = Seq.fold_left (fun acc (e, r) ->
       add e r acc
     ) m ers
-  let add_list_set es r m = List.fold_left (fun acc e ->
-      add e r acc
-    ) m es
-  let add_list_fun es f m = List.fold_left (fun acc e ->
-      add e (f e) acc
-    ) m es
   let bindings m = fold (fun e r acc -> (e, r) :: acc) m [] (* no intermediate per-bucket lists *)
 
   let map f m = S.map (fun b ->
@@ -735,28 +741,29 @@ struct
   let mapi f m = S.map (fun b ->
       B.mapi f b
     ) m
-  let long_map2 f s1 s2 =
+  let nonidempotent_union f s1 s2 =
     let f b2 (s1, acc) =
       let e2 = fst (B.choose b2) in
       let (s1_match, s1_rest) = S.partition (fun b1 -> C.cong (fst (B.choose b1)) e2) s1 in
       let b' = match S.choose s1_match with
         | b1 ->
           assert (S.cardinal s1_match = 1);
-          B.long_map2 f b1 b2
+          B.nonidempotent_union f b1 b2
         | exception Not_found -> b2
       in
       (s1_rest, S.add b' acc)
     in
     let (s1', acc) = S.fold f s2 (s1, empty ()) in
     S.union s1' acc
-  let map2 f s1 s2 =
+  let idempotent_union _ _ _ = failwith "PairwiseMap.idempotent_union" (* TODO: ? *)
+  let nonidempotent_inter f s1 s2 =
     let f b2 (s1, acc) =
       let e2 = fst (B.choose b2) in
       let (s1_match, s1_rest) = S.partition (fun b1 -> C.cong (fst (B.choose b1)) e2) s1 in
       let acc' = match S.choose s1_match with
         | b1 ->
           assert (S.cardinal s1_match = 1);
-          begin match B.map2 f b1 b2 with
+          begin match B.nonidempotent_inter f b1 b2 with
             | b' when B.is_bot b' ->
               acc (* remove bot bucket to preserve invariant *)
             | exception Lattice.BotValue ->
@@ -769,7 +776,10 @@ struct
       (s1_rest, acc')
     in
     snd (S.fold f s2 (s1, S.empty ()))
-  let merge f m1 m2 = failwith "PairwiseMap.merge" (* TODO: ? *)
+  let idempotent_inter _ _ _ = failwith "PairwiseMap.idempotent_inter" (* TODO: ? *)
+  let idempotent_inter_filter _ _ _ = failwith "PairwiseMap.idempotent_inter_filter" (* TODO: ? *)
+  let nonidempotent_inter_filter _ _ _ = failwith "PairwiseMap.nonidempotent_inter_filter" (* TODO: ? *)
+  let difference _ _ _ = failwith "PairwiseMap.difference" (* TODO: ? *)
 
   let leq s1 s2 =
     S.for_all (fun b1 ->
@@ -813,7 +823,6 @@ struct
     S.union s1' acc
 
   let widen s1 s2 =
-    Lattice.assert_valid_widen ~leq ~pretty_diff s1 s2;
     let f b2 (s1, acc) =
       let e2 = fst (B.choose b2) in
       let (s1_match, s1_rest) = S.partition (fun e1 -> C.cong (fst (B.choose e1)) e2) s1 in
@@ -826,8 +835,7 @@ struct
       (s1_rest, S.add b' acc)
     in
     let (s1', acc) = S.fold f s2 (s1, empty ()) in
-    assert (is_empty s1'); (* since [leq s1 s2], folding over s2 should remove all s1 *)
-    acc (* TODO: extra union s2 needed? *)
+    S.union s1' acc
 
   let meet s1 s2 =
     let f b2 (s1, acc) =
@@ -885,6 +893,7 @@ struct
 
   let filter p s = failwith "PairwiseMap.filter"
 
+  let reflexive_subset_domain_for_all2 _ _ _ = failwith "PairwiseMap.reflexive_subset_domain_for_all2"
   let leq_with_fct _ _ _ = failwith "PairwiseMap.leq_with_fct"
   let join_with_fct _ _ _ = failwith "PairwiseMap.join_with_fct"
   let widen_with_fct _ _ _ = failwith "PairwiseMap.widen_with_fct"
