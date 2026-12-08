@@ -899,7 +899,7 @@ struct
 
     module RT = AnalysisResult.ResultType2 (Spec_forw)
     module LT = SetDomain.HeadlessSet (RT)
-    module Result = AnalysisResult.Result (LT) (struct let result_name = "analysis_forw" end)
+    module Result = AnalysisResult.Result (LT)
     module ResultOutput = AnalysisResultOutput.Make (Result)
   end
 
@@ -908,7 +908,7 @@ struct
     module Spec = Spec_forw
     module RT = AnalysisResult.ResultType2 (Spec_forw)
     module LT = SetDomain.HeadlessSet (RT)
-    module Result = AnalysisResult.Result (LT) (struct let result_name = "analysis_forw" end)
+    module Result = AnalysisResult.Result (LT)
     module ResultOutput = AnalysisResultOutput.Make (Result)
   end 
 
@@ -938,7 +938,7 @@ struct
         FunSet.replace live_funs f ();
         let add_fun  = BatISet.add l.line in
         let add_file = StringMap.modify_def BatISet.empty f.svar.vname add_fun in
-        let is_dead = ForwResult.LT.for_all (fun (_,x,f) -> Spec_forw.D.is_bot x) v in
+        let is_dead = ForwResult.LT.for_all (fun (_,x,f) -> ForwResult.Spec.D.is_bot x) v in
         if is_dead then (
           dead_lines := StringMap.modify_def StringMap.empty l.file add_file !dead_lines
         ) else (
@@ -959,18 +959,18 @@ struct
     in
     if List.mem "termination" @@ get_string_list "ana.activated" then (
       (* check if we have upjumping gotos *)
-      let open Cilfacade in
-      let warn_for_upjumps fundec gotos =
-        if FunSet.mem live_funs fundec then (
+      let warn_for_upjump loc =
+        M.warn ~loc:(M.Location.CilLocation loc) ~category:Termination "The program might not terminate! (Upjumping Goto)"
+      in
+      let warn_for_upjumps fundec () =
+        let upjumping_gotos = TerminationPreprocessing.upjumping_gotos fundec in
+        if upjumping_gotos <> [] then (
           (* set nontermination flag *)
           AnalysisState.svcomp_may_not_terminate := true;
-          (* iterate through locations to produce warnings *)
-          LocSet.iter (fun l _ ->
-              M.warn ~loc:(M.Location.CilLocation l) ~category:Termination "The program might not terminate! (Upjumping Goto)"
-            ) gotos
+          List.iter warn_for_upjump upjumping_gotos
         )
       in
-      FunLocH.iter warn_for_upjumps funs_with_upjumping_gotos
+      FunSet.iter warn_for_upjumps live_funs
     );
     dead_lines := StringMap.mapi (fun fi -> StringMap.mapi (fun fu ded -> BatISet.diff ded (live fi fu))) !dead_lines;
     dead_lines := StringMap.map (StringMap.filter (fun _ x -> not (BatISet.is_empty x))) !dead_lines;
@@ -1651,9 +1651,8 @@ struct
       let forward_postprocessing (lh:Spec_forw.D.t ForwSpecSys.LHT.t) (gh: ForwSpecSys.EQSys.G.t ForwSpecSys.GHT.t) = 
 
         let print_globals glob =
-          let out = M.get_out (Spec_forw.name ()) !M.out in
           let print_one v st =
-            ignore (Pretty.fprintf out "%a -> %a\n" ForwSpecSys.EQSys.GVar.pretty_trace v ForwSpecSys.EQSys.G.pretty st)
+            ignore (Pretty.fprintf !M.out "%a -> %a\n" ForwSpecSys.EQSys.GVar.pretty_trace v ForwSpecSys.EQSys.G.pretty st)
           in
           ForwSpecSys.GHT.iter print_one glob
         in
