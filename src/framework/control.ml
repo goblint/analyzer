@@ -116,6 +116,7 @@ struct
     let module StringMap = BatMap.Make (String) in
     let live_lines = ref StringMap.empty in
     let dead_lines = ref StringMap.empty in
+    let line_locations = Hashtbl.create 113 in
     let module FunSet = Hashtbl.Make (CilType.Fundec) in
     let live_funs: unit FunSet.t = FunSet.create 13 in
     let add_one n v =
@@ -128,6 +129,7 @@ struct
            See: https://github.com/goblint/analyzer/issues/290#issuecomment-881258091. *)
         let l = UpdateCil.getLoc n in
         let f = Node.find_fundec n in
+        Hashtbl.replace line_locations (l.file, f.svar.vname, l.line) l;
         FunSet.replace live_funs f ();
         let add_fun  = BatISet.add l.line in
         let add_file = StringMap.modify_def BatISet.empty f.svar.vname add_fun in
@@ -168,6 +170,19 @@ struct
     dead_lines := StringMap.mapi (fun fi -> StringMap.mapi (fun fu ded -> BatISet.diff ded (live fi fu))) !dead_lines;
     dead_lines := StringMap.map (StringMap.filter (fun _ x -> not (BatISet.is_empty x))) !dead_lines;
     dead_lines := StringMap.filter (fun _ x -> not (StringMap.is_empty x)) !dead_lines;
+    let add_reachability_checks reachable file function_lines =
+      StringMap.iter (fun function_name lines ->
+          BatISet.iter (fun line ->
+              let loc = Hashtbl.find line_locations (file, function_name, line) in
+              if reachable then
+                Checks.safe_msg Checks.Category.Unreachability ~loc "This line may be reachable"
+              else
+                Checks.error Checks.Category.Unreachability ~loc "This line is not reachable"
+            ) lines
+        ) function_lines
+    in
+    StringMap.iter (add_reachability_checks true) !live_lines;
+    StringMap.iter (add_reachability_checks false) !dead_lines;
     let warn_func file f xs =
       let warn_range b e =
         count := !count + (e - b + 1); (* for total count below *)
