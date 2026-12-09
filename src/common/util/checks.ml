@@ -162,10 +162,14 @@ let add_check check =
   | None ->
     ()
 
-let check kind title fmt =
+let check ?loc kind title fmt =
   if !AnalysisState.should_warn then (
     let finish doc =
-      let loc = Option.map UpdateCil0.getLoc !Node0.current_node in
+      let loc =
+        match loc with
+        | Some _ -> loc
+        | None -> Option.map UpdateCil0.getLoc !Node0.current_node
+      in
       let messages = GobPretty.show doc in
       let check = Check.make ~kind ~title ?range:loc ~messages () in
       add_check check in
@@ -182,10 +186,10 @@ let export () =
     ) checks_list []
   )
 
-let error category = check Kind.Error category
+let error ?loc category = check ?loc Kind.Error category
 
-let warn category = check Kind.Warning category
+let warn ?loc category = check ?loc Kind.Warning category
 
-let safe category = check Kind.Safe category ""
+let safe ?loc category = check ?loc Kind.Safe category ""
 
-let safe_msg category = check Kind.Safe category
+let safe_msg ?loc category = check ?loc Kind.Safe category
