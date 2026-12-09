@@ -485,6 +485,7 @@ module ArrayMatrix = ArrayMatrix
 module SparseVector = SparseVector
 module ListMatrix = ListMatrix
 module RatOps = RatOps
+module AffineEqualityInvariant = AffineEqualityInvariant
 
 module RelationCil = RelationCil
 module SharedFunctions = SharedFunctions

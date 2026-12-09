@@ -71,6 +71,8 @@ module ListMatrix: SparseMatrixFunctor =
 
     let get_row = List.nth
 
+    let rows = List.to_seq
+
     let remove_row m n =
       List.remove_at n m
 
