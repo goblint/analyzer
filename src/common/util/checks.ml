@@ -46,6 +46,7 @@ module Category = struct
     | DoubleFree
     | NegativeArraySize
     | StubCondition
+    | Unreachability
   [@@deriving hash, eq]
 
   let to_yojson x = `String (match x with
@@ -63,7 +64,8 @@ module Category = struct
       | InvalidPointerSubtraction -> "Invalid pointer subtraction"
       | DoubleFree -> "Double free"
       | NegativeArraySize -> "Negative array size"
-      | StubCondition -> "Stub condition")
+      | StubCondition -> "Stub condition"
+      | Unreachability -> "Unreachability")
 
   let of_yojson = function
     | `String "Assertion failure" -> Ok AssertionFailure
@@ -81,6 +83,7 @@ module Category = struct
     | `String "Double free" -> Ok DoubleFree
     | `String "Negative array size" -> Ok NegativeArraySize
     | `String "Stub condition" -> Ok StubCondition
+    | `String "Unreachability" -> Ok Unreachability
     | category -> Error ("Checks.Category.of_yojson: Invalid category: " ^ Yojson.Safe.to_string category)
 end
 
