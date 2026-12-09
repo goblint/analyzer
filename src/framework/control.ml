@@ -650,8 +650,12 @@ struct
       in
       let print_and_calculate_uncalled = function
         | GFun (fn, loc) when is_bad_uncalled fn.svar loc->
-          let cnt = Cilfacade.countLoc fn in
+          let line_locations = Cilfacade.fundec_line_locations fn in
+          let cnt = List.length line_locations in
           uncalled_dead := !uncalled_dead + cnt;
+          List.iter (fun loc ->
+              Checks.error Checks.Category.Unreachability ~loc "This line is not reachable"
+            ) line_locations;
           if get_bool "ana.dead-code.functions" then
             M.warn ~loc:(CilLocation loc) ~category:Deadcode "Function '%a' is uncalled: %d LLoC" CilType.Fundec.pretty fn cnt  (* CilLocation is fine because always printed from scratch *)
         | _ -> ()
