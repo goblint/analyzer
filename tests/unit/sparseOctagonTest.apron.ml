@@ -51,8 +51,9 @@ let concrete _ =
         (List.filter (fun s -> List.mem s sb) sa);
       assert_equal (List.for_all (fun s -> List.mem s sb) sa) (leq a b);
       let w = widen a b in assert_bool "widen contains both operands" (leq a w && leq b w);
-      fold (fun lhs c () -> assert_equal ~msg:"each explicit widened bound equals its previous tight value"
-               (Some c) (get a lhs)) w ();
+      Option.iter (List.iter (fun (lhs,c) ->
+          assert_equal ~msg:"each retained bound equals its previous tight value"
+            (Some c) (get a lhs))) w.widening_basis;
       let n = narrow w a in assert_bool "narrow stays between operands" (leq a n && leq n w);
       (* Self-negation and overwrites must use the old RHS. *)
       let dst = Random.State.int rng 3 and src = Random.State.int rng 6 in
@@ -78,25 +79,43 @@ let sparse_join _ =
   assert_equal 2 (PairMap.cardinal j.binary);
   assert_equal (Some Z.zero) (bound j (pos 0) (neg (pos 1)))
 
-let endpoint_widening _ =
+let relational_widening _ =
   let x,y,z = pos 0,pos 1,pos 2 and p,q = pos 3,pos 4 and u,v = pos 5,pos 6 in
   let t = pos 7 in
   let stable = assume_int (assume_int (empty ()) (Unary x) 7) (Unary (neg z)) 7 in
   let stable = List.fold_left (fun o lhs -> assume_int o lhs 0) stable
       [Binary (u,neg v); Binary (x,neg t)] in
   (* Closure recovers x-z <= 0 from x <= y <= z, and p <= 0 from p +/- q <= 0.
-     Both recovered bounds grow from -1. The extra x <= t makes z the cheaper
-     endpoint of x-z to forget. *)
+     Both recovered bounds grow from -1, but their premises are stable. *)
   let incoming = List.fold_left (fun o lhs -> assume_int o lhs 0) stable
       [Binary (x,neg y); Binary (y,neg z); Binary (p,q); Binary (p,neg q)] in
   let old = assume_int (assume_int incoming (Binary (x,neg z)) (-1)) (Unary p) (-1) in
-  (* The old bridge x <= u disappears in the candidate, so u <= v survives. *)
   let old = assume_int old (Binary (x,neg u)) 0 in
   let w = widen old incoming in
-  let expected = assume_int stable (Binary (x,neg y)) 0 in
-  assert_bool "forget z and p, keeping x<=y, x<=t, u<=v and stable intervals" (equal expected w);
-  assert_equal ~msg:"x-z falls back to its unary sum" (Some (Z.of_int 14)) (bound w x (neg z));
+  assert_bool "all the premises survive widening" (leq w incoming && leq incoming w);
+  assert_equal (Some Z.zero) (bound w x (neg z));
+  assert_equal (Some Z.zero) (unary w p);
   assert_bool "repeated widening is stable" (equal w (widen w incoming))
+
+let counter_widening _ =
+  let i = pos 0 and counter = pos 1 in
+  let lower = assume_int (empty ()) (Unary (neg i)) (-5) in
+  let stable = assume_int lower (Binary (i,counter)) 100 in
+  let upper o n = assume_int o (Unary counter) n in
+  let w = widen (upper stable 19) (upper stable 20) in
+  assert_equal (Some (Z.of_int 95)) (unary w counter);
+  assert_equal (Some [Unary (neg i), Z.of_int (-5); Binary (i,counter), Z.of_int 100]) w.widening_basis;
+  (* Losing the sum must also lose the derived 95, even though the next
+     input still implies 95. Re-seeding the basis from the closure fails. *)
+  let next = upper lower 95 in
+  let w' = widen w next in
+  assert_equal None (unary w' counter);
+  assert_bool "both inputs are contained" (leq w w' && leq next w');
+  assert_bool "iteration stabilizes" (equal w' (widen w' next));
+  (* Hashconsing must not substitute a fresh state with the same closure. *)
+  assert_bool "same closed bounds" (leq w stable && leq stable w);
+  assert_bool "distinct widening operands" (not (equal w stable));
+  assert_equal (Some (Z.of_int 95)) (unary (widen stable next) counter)
 
 let large_bounds _ =
   (* The old machine-int addition could turn two positive bounds negative. *)
@@ -279,6 +298,27 @@ let environments _ =
   assert_bool "mutable caller sees both assignments" (let t = D.copy r in
       D.assign_var_parallel_with t [x,y;y,x]; D.equal t (D.remove_vars extended extra))
 
+let widening_environment _ =
+  let open Goblint_lib.GobApron in
+  let env vs = Environment.make (Array.map Var.of_string vs) [||] in
+  let old_env = env [|"i"; "t"|] and new_env = env [|"a"; "i"; "t"|] in
+  let lower = assume_int (empty ()) (Unary (neg (pos 0))) (-5) in
+  let stable = assume_int lower (Binary (pos 0,pos 1)) 100 in
+  let state n = {VM.env=old_env; d=Some (assume_int stable (Unary (pos 1)) n)} in
+  let widened = D.widen (state 19) (state 20) in
+  let restored = D.unmarshal (Marshal.from_string (Marshal.to_string (D.marshal widened) []) 0) in
+  assert_bool "restore the basis as well as the closure" (D.equal widened restored);
+  let next = assume_int (empty ()) (Unary (neg (pos 1))) (-5) in
+  let next = {VM.env=new_env; d=Some (assume_int next (Unary (pos 2)) 95)} in
+  let result = Option.get (D.widen restored next).d in
+  assert_equal (Some (Z.of_int (-5))) (unary result (neg (pos 1)));
+  assert_equal None (unary result (pos 2));
+  (* Before bases were saved, the value was an option containing exactly
+     these three maps. Such dumps load as ordinary closed octagons. *)
+  let old_dump = [|"i"; "t"|], Some (stable.unary, stable.binary, stable.neighbours) in
+  let loaded = D.unmarshal (Marshal.from_string (Marshal.to_string old_dump []) 0) in
+  assert_bool "load a pre-widening-basis dump" (D.equal {VM.env=old_env; d=Some stable} loaded)
+
 let witness_arithmetic _ =
   (* For signed long long, x-y may overflow even though comparing x and
      y directly is safe. x+y on the other hand cannot always be emitted. *)
@@ -296,7 +336,8 @@ let witness_arithmetic _ =
 let tests = "sparse octagons" >::: [
     "exact finite cube oracle" >:: concrete;
     "join creates only necessary relations" >:: sparse_join;
-    "endpoint widening" >:: endpoint_widening;
+    "widening retains stable relations" >:: relational_widening;
+    "widening does not re-seed derived counter bounds" >:: counter_widening;
     "arbitrary precision closure" >:: large_bounds;
     "fractional-only intersection" >:: tight_integer;
     "affine guard projections" >:: affine_guards;
@@ -304,5 +345,6 @@ let tests = "sparse octagons" >::: [
     "mixed arithmetic bounds and assignments" >:: mixed_arithmetic;
     "Apron unbounded octagon oracle" >:: differential;
     "dimension changes and parallel swap" >:: environments;
+    "widening through marshaling and dimension changes" >:: widening_environment;
     "overflow-safe witness arithmetic" >:: witness_arithmetic;
   ]

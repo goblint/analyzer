@@ -27,6 +27,9 @@ module Oct = struct
   let var x = x asr 1
   let pair x y = if x < y then x,y else y,x
 
+  type lhs = Unary of int | Binary of int * int [@@deriving ord, hash]
+  type widening_basis = (lhs * Z.t) list option [@@deriving ord, hash]
+
   (** Every finite unary maximum is explicit. For different variables,
       the maximum of x+y is the stored entry, or U(x)+U(y) if absent.
       Here x and y are signed literals, so x-y is represented as x+(-y).
@@ -42,17 +45,23 @@ module Oct = struct
     unary: Z.t IntMap.t;
     binary: Z.t PairMap.t;
     neighbours: IntSet.t IntMap.t;
+    (* The constraints retained by the last widening, before tight closure.
+       None for ordinary states. Hashconsing must distinguish the two views:
+       equal closed bounds alone need not give the same next widening. *)
+    widening_basis: widening_basis;
   }
-  let empty () = {unary=IntMap.empty; binary=PairMap.empty; neighbours=IntMap.empty}
+  let empty () = {unary=IntMap.empty; binary=PairMap.empty; neighbours=IntMap.empty; widening_basis=None}
   let is_top o = IntMap.is_empty o.unary && PairMap.is_empty o.binary
   let copy o = o
   let compare a b =
     let c = IntMap.compare Z.compare a.unary b.unary in
-    if c = 0 then PairMap.compare Z.compare a.binary b.binary else c
+    if c <> 0 then c else
+      let c = PairMap.compare Z.compare a.binary b.binary in
+      if c <> 0 then c else compare_widening_basis a.widening_basis b.widening_basis
   let equal a b = compare a b = 0
   let hash o =
     let mix k b h = Hashtbl.hash (h,k,Z.hash b) in
-    PairMap.fold mix o.binary (IntMap.fold mix o.unary 0)
+    PairMap.fold mix o.binary (IntMap.fold mix o.unary (hash_widening_basis o.widening_basis))
 
   let unary o x = IntMap.find_opt x o.unary
   (* Optional bounds use [None] for positive infinity, including in the
@@ -90,18 +99,17 @@ module Oct = struct
      This only updates storage; callers are responsible for closure. *)
   let store o x y c =
     if implies (plus (unary o x) (unary o y)) c then o else
-      {o with binary=PairMap.add (pair x y) c o.binary;
+      {o with widening_basis=None; binary=PairMap.add (pair x y) c o.binary;
               neighbours=o.neighbours |> link IntSet.add x y |> link IntSet.add y x}
   let forget_lit o x =
     let binary, neighbours = IntSet.fold (fun y (m,i) ->
         PairMap.remove (pair x y) m, link IntSet.remove y x i)
         (adjacent o x) (o.binary, IntMap.remove x o.neighbours) in
-    {unary=IntMap.remove x o.unary; binary; neighbours}
+    {unary=IntMap.remove x o.unary; binary; neighbours; widening_basis=None}
   (* Tight closure has already recorded consequences for surviving variables,
      so existentially eliminating v only requires deleting its two literals. *)
   let forget o v = forget_lit (forget_lit o (pos v)) (neg (pos v))
 
-  type lhs = Unary of int | Binary of int * int
   let get o = function Unary x -> unary o x | Binary (x,y) -> bound o x y
   exception Inconsistent
 
@@ -174,7 +182,7 @@ module Oct = struct
       | Binary (x,y) when x = y -> assume o (Unary x) (Z.shift_right c 1)
       | Unary x when IntSet.is_empty (adjacent o x) && IntSet.is_empty (adjacent o (neg x)) ->
         if implies (unary o (neg x)) (Z.pred (Z.neg c)) then raise Inconsistent;
-        {o with unary=IntMap.add x c o.unary}
+        {o with unary=IntMap.add x c o.unary; widening_basis=None}
       | _ -> close o lhs c
 
   (** Enumerate a conjunction defining the octagon, without materializing
@@ -221,35 +229,26 @@ module Oct = struct
   let join a b =
     if leq a b then b else if leq b a then a else join_incomparable a b
 
-  (** Stable bounds may have been implicit in the old state (e.g. x<=n
-      initially follows from x=0 and n>=0 at a counting loop). The join
-      exposes these candidates. Simply closing a widened DBM can reintroduce
-      successively weaker bounds forever. Where closure regenerates a changed
-      finite bound, forget the variable (unary) or one endpoint (binary) and
-      restore its stable intervals. Every remaining explicit bound equals its
-      old value; a dropped pair falls back to the unary sum and unaries can
-      only stay fixed or become infinite. *)
+  let of_widening_basis basis =
+    let closed = List.fold_left (fun o (lhs,c) -> assume o lhs c) (empty ()) basis in
+    {closed with widening_basis=Some basis}
+
+  (** Use the closed octagon for transfer and queries, but widen the original
+      inequalities. For example, dropping a growing counter bound can leave
+      i+counter <= 100 and i >= 5, which still imply counter <= 95. That
+      consequence must not become an independent constraint in the next
+      widening. At fixed dimensions every strict step removes an inequality
+      from the finite initial basis. *)
   let widen a b =
     if leq b a then a else
-      let box = {(empty ()) with unary=IntMap.filter (fun x c -> implies (unary b x) c) a.unary} in
-      let hull = join a b in
-      let r = PairMap.fold (fun (x,y) c r ->
-          if bound a x y = Some c then assume r (Binary (x,y)) c else r) hull.binary box in
-      let marked = IntMap.fold (fun x c marked ->
-          if unary a x = Some c then marked else IntSet.add (var x) marked) r.unary IntSet.empty in
-      (* A marked endpoint already covers the pair. Otherwise prefer the
-         variable with fewer incident bounds across its two literals. *)
-      let degree v = IntSet.cardinal (adjacent r (pos v)) + IntSet.cardinal (adjacent r (neg (pos v))) in
-      let degree = (BatCache.make_ht ~gen:degree ~init_size:8).get in
-      let marked = PairMap.fold (fun (x,y) c marked ->
-          let u = var x and v = var y in
-          if IntSet.mem u marked || IntSet.mem v marked || bound a x y = Some c then marked
-          else IntSet.add (if degree u <= degree v then u else v) marked) r.binary marked in
-      if IntSet.is_empty marked then r else
-        let r = IntSet.fold (fun v o -> forget o v) marked r in
-        (* Projection preserves tight bounds between unmarked variables. The
-           restored intervals on marked variables are independent of them. *)
-        {r with unary=box.unary}
+      let basis = match a.widening_basis with
+        | Some basis -> List.filter (fun (lhs,c) -> implies (get b lhs) c) basis
+        | None ->
+          (* A stable pair may be implicit in a but explicit in the hull. *)
+          List.rev (fold (fun lhs c acc ->
+              if get a lhs = Some c then (lhs,c)::acc else acc) (join a b) [])
+      in
+      of_widening_basis basis
 
   (** Fill only previously infinite bounds. Tight closure may also tighten
       finite bounds, but every strict narrowing step fills at least one
@@ -266,14 +265,24 @@ module Oct = struct
         o.unary IntMap.empty in
     PairMap.fold (fun (x,y) c r -> match lit x,lit y with
         | Some x, Some y -> store r x y c | _ -> r) o.binary {(empty ()) with unary}
-  let change adding (ch: Apron.Dim.change) =
+  let change adding (ch: Apron.Dim.change) o =
     (* Upper bound in the sorted change array. Duplicate insertion points
        denote distinct new dimensions. Removal points are old indices. *)
     let f x =
       let _, k = BatArray.pivot_split BatInt.ord ch.dim x in
       if adding then Some (x+k)
       else if k > 0 && ch.dim.(k-1) = x then None else Some (x-k)
-    in remap f
+    in
+    let r = remap f o in
+    (* Alignment before widening may insert unbounded dimensions. It only
+       renames the basis, whereas projection can create new constraints on
+       the remaining variables and must start from the projected closure. *)
+    match adding, o.widening_basis with
+    | true, Some basis ->
+      let lit x = pos (Option.get (f (var x))) + (x land 1) in
+      let rename = function Unary x -> Unary (lit x) | Binary (x,y) -> Binary (lit x, lit y) in
+      {r with widening_basis=Some (List.map (fun (lhs,c) -> rename lhs,c) basis)}
+    | _ -> r
   let dim_add ch = change true ch
   let dim_remove ch = change false ch
 
@@ -693,11 +702,24 @@ module D = struct
       in
       (match comparison c Z.zero with None -> comparison Z.zero (Z.neg c) | e -> e)
     with Unsupported -> None
-  (* Apron environments are foreign objects. Serialize only the variable
-     names in dimension order; the persistent numerical maps are pure OCaml. *)
-  type marshal = string array * Oct.t option
-  let marshal t = Array.of_list (List.map Var.to_string (vars t)), t.d
-  let unmarshal (names,d) = {env=Environment.make (Array.map Var.of_string names) [||]; d}
+  (* Keep the old three-map layout for ordinary octagons in precision dumps.
+     For widened values the saved basis determines the closure completely. *)
+  type saved_octagon =
+    | Closed of Z.t Oct.IntMap.t * Z.t Oct.PairMap.t * Oct.IntSet.t Oct.IntMap.t
+    | Widened of (Oct.lhs * Z.t) list
+  type marshal = string array * saved_octagon option
+  let marshal t =
+    let save (o:Oct.t) = match o.widening_basis with
+      | None -> Closed (o.unary, o.binary, o.neighbours)
+      | Some basis -> Widened basis
+    in
+    Array.of_list (List.map Var.to_string (vars t)), Option.map save t.d
+  let unmarshal (names,d) =
+    let load = function
+      | Closed (unary,binary,neighbours) -> {Oct.unary; binary; neighbours; widening_basis=None}
+      | Widened basis -> Oct.of_widening_basis basis
+    in
+    {env=Environment.make (Array.map Var.of_string names) [||]; d=Option.map load d}
   let relift t = t
 end
 
