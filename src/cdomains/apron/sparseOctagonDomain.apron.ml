@@ -286,25 +286,29 @@ module Oct = struct
   let dim_add ch = change true ch
   let dim_remove ch = change false ch
 
-  (** Exact image of dst := lit + offset. As in Schwarz & Seidl,
-      "Octagons Revisited", section 6, projections excluding dst do not
-      change. Transfer only the incident non-interval bounds; the implicit
-      ones follow automatically from the translated unary maxima. Read
-      everything from o, including for self-updates. *)
-  let assign_copy o dst src offset =
-    if pos dst = src && Z.equal offset Z.zero then o else
-    let r = forget o dst in
-    let sides = [pos dst,src,offset; neg (pos dst),neg src,Z.neg offset] in
-    let unary = List.fold_left (fun m (x,s,k) ->
-        match unary o s with None -> m | Some b -> IntMap.add x (Z.add b k) m)
-        r.unary sides in
-    List.fold_left (fun r (x,s,k) ->
-        (* For a distinct source, the two sides add x-s<=k and s-x<=-k,
-           preserving the equality even when the source is unbounded. *)
+  (** Octagonal image of dst := src + [lo,hi], for a signed source literal.
+      An upper bound on src+y shifts by hi; one on -src+y shifts by -lo.
+      Implicit pairs follow from the shifted unary bounds. Read both sides
+      from the pre-state, even when src is a literal of dst. *)
+  let assign_offset_range o dst src (lo,hi) =
+    let shift r x s = function
+      | None -> r
+      | Some k ->
+        let r = match unary o s with
+          | None -> r
+          | Some b -> {r with unary=IntMap.add x (Z.add b k) r.unary}
+        in
         let r = if var s = dst then r else store r x (neg s) k in
         IntSet.fold (fun y r -> if var y = dst then r else
                         store r x y (Z.add k (PairMap.find (pair s y) o.binary)))
-          (adjacent o s) r) {r with unary} sides
+          (adjacent o s) r
+    in
+    let r = shift (forget o dst) (pos dst) src hi in
+    shift r (neg (pos dst)) (neg src) (Option.map Z.neg lo)
+
+  let assign_copy o dst src offset =
+    if pos dst = src && Z.equal offset Z.zero then o else
+      assign_offset_range o dst src (Some offset, Some offset)
 end
 
 module VM = SharedFunctions.VarManagementOps (Oct)
@@ -548,15 +552,22 @@ module D = struct
      | Some a,Some b -> Oct.leq a b | _ -> false)
   let forget_vars t vs = map t (fun o -> List.fold_left (fun o v ->
       if mem_var t v then Oct.forget o (Environment.dim_of_var t.env v) else o) o vs)
-  (** Section 6 of Octagons Revisited: install pre-state bounds on the RHS
-      and its sum/difference with each surviving operand. *)
+  (** Install pre-state bounds on the RHS and its sum/difference with each
+      surviving operand. For a self-update, RHS - old(dst) also bounds the
+      change to every relation involving dst, even with non-operands. *)
   let assign_projections pre dst range operands project =
     let assume_range o lhs opposite (lo,hi) =
       let o = Option.fold ~none:o ~some:(Oct.assume o lhs) hi in
       Option.fold ~none:o ~some:(fun l -> Oct.assume o opposite (Z.neg l)) lo
     in
     let x = Oct.pos dst in
-    let o = assume_range (Oct.forget pre dst) (Oct.Unary x) (Oct.Unary (Oct.neg x)) range in
+    let o = match Form.M.find_opt dst operands with
+      | None -> Oct.forget pre dst
+      | Some info ->
+        let _,delta = project dst info in
+        Oct.assign_offset_range pre dst x delta
+    in
+    let o = assume_range o (Oct.Unary x) (Oct.Unary (Oct.neg x)) range in
     Form.M.fold (fun v info o ->
         if v = dst then o else
           let sum,diff = project v info in
@@ -685,6 +696,10 @@ module D = struct
     let positive = ref [] and negative = ref [] in
     try
       if Lincons1.get_typ cons <> Lincons1.SUPEQ then raise Unsupported;
+      (* get_cst copies a coefficient from the native expression and may
+         allocate. Keep the expression live across that copy by reading its
+         terms afterwards. *)
+      let c = integer (Lincons1.get_cst cons) in
       Lincons1.iter (fun coeff v ->
           let k = integer coeff in
           if not (Z.equal k Z.zero) then begin
@@ -695,7 +710,6 @@ module D = struct
             if not (fits lo hi) then raise Unsupported;
             terms := (mkCast ~kind:Explicit ~e:(Lval (var vi)) ~newt:longlong,lo,hi) :: !terms
           end) cons;
-      let c = integer (Lincons1.get_cst cons) in
       let comparison l r = match side l !positive, side r !negative with
         | Some l,Some r -> Some (constFold false (BinOp (Ge,l,r,intType)))
         | _ -> None

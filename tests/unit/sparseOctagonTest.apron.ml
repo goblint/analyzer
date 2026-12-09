@@ -138,6 +138,27 @@ let affine coefficients c =
   List.mapi (fun v k -> Form.scale (Z.of_int k) (Form.variable v)) coefficients
   |> List.fold_left Form.add (Form.const (Z.of_int c))
 
+let self_update_relations _ =
+  let x,step,counter = pos 0,pos 1,pos 2 in
+  let pre = assume_int (assume_int (empty ()) (Binary (x,neg counter)) 0)
+      (Binary (neg x,counter)) 0 in
+  let difference post = Form.interval post (affine [1;0;-1] 0) in
+  let assigns pre rhs = D.assign_form pre 0 (Some (affine rhs 0)) in
+  (* x = counter; x -= step. Only the finite ends of the change interval
+     transfer, and counter is not an operand of the assignment. *)
+  let at_least_one = assume_int pre (Unary (neg step)) (-1) in
+  let bounded = assume_int at_least_one (Unary step) 3 in
+  assert_equal (Some (Z.of_int (-3)), Some Z.minus_one) (difference (assigns bounded [1;-1]));
+  assert_equal (None, Some Z.minus_one) (difference (assigns at_least_one [1;-1]));
+  assert_equal (None,None) (difference (assigns pre [1;-1]));
+  (* A scaled update has delta (k-1)*x; a product x*step has delta
+     (step-1)*x. Positive progress only needs a lower bound. *)
+  let positive_x = assume_int pre (Unary (neg x)) (-2) in
+  assert_equal (Some (Z.of_int 6),None) (difference (assigns positive_x [4]));
+  let pre = assume_int positive_x (Unary (neg step)) (-2) in
+  let product = Expr.mul (Expr.Affine (Form.variable 0)) (Expr.Affine (Form.variable 1)) in
+  assert_equal (Some (Z.of_int 2),None) (difference (D.assign_expr pre 0 (Some product)))
+
 let affine_guards _ =
   let refine o coefficients c limit = Form.assume o (affine coefficients c) (Z.of_int limit) in
   let expect o lhs b = assert_equal
@@ -335,6 +356,7 @@ let witness_arithmetic _ =
 
 let tests = "sparse octagons" >::: [
     "exact finite cube oracle" >:: concrete;
+    "self-updates preserve relations with non-operands" >:: self_update_relations;
     "join creates only necessary relations" >:: sparse_join;
     "widening retains stable relations" >:: relational_widening;
     "widening does not re-seed derived counter bounds" >:: counter_widening;
