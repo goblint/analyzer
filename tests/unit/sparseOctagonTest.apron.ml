@@ -217,6 +217,28 @@ let affine_guard_soundness _ =
               assert_bool "guard preserves every satisfying state" (Z.leq (Z.of_int (eval s lhs)) b)) r ()) survivors
   done
 
+let nonlinear_equalities _ =
+  let assume_eq pre e = Transfer.assume pre Goblint_lib.GobApron.Tcons1.EQ e in
+  let x = Expr.Affine (Form.variable 0) and y = Expr.Affine (Form.variable 1) in
+  let const k = Expr.Affine (Form.const (Z.of_int k)) in
+  let square = Expr.mul y y in
+  let twice_x = Expr.mul (const 2) x in
+  let range_x o = Form.interval o (Form.variable 0) in
+  let y_positive = assume_int (empty ()) (Unary (neg (pos 1))) (-1) in
+  let pre = assume_int y_positive (Unary (pos 1)) 3 in
+  (* 2x = y*y + y: this is the accumulator guard in ps2-ll. *)
+  let triangular = Expr.add (Expr.add square y) (Expr.neg twice_x) in
+  assert_equal (Some Z.one,Some (Z.of_int 6)) (range_x (assume_eq pre triangular));
+  (* 2x = -y*y: [-9,-1]/2 rounds inwards to [-4,-1]. *)
+  let negative = Expr.add twice_x square in
+  assert_equal (Some (Z.of_int (-4)),Some Z.minus_one) (range_x (assume_eq pre negative));
+  assert_equal (None,Some Z.minus_one) (range_x (assume_eq y_positive negative));
+  assert_raises Inconsistent (fun () -> assume_eq (point (empty ()) 1 1) negative);
+  (* xy = 0 admits either axis; dividing by a coefficient containing zero
+     would incorrectly exclude satisfying states. *)
+  let cube = List.fold_left (fun o lit -> assume_int o (Unary lit) 2) (empty ()) [0;1;2;3] in
+  assert_bool "retain both axes" (equal cube (assume_eq cube (Expr.mul x y)))
+
 let mixed_arithmetic _ =
   let open Goblint_lib.GobApron in
   let names = Array.map Var.of_string [|"x";"y";"z"|] in
@@ -377,6 +399,7 @@ let tests = "sparse octagons" >::: [
     "fractional-only intersection" >:: tight_integer;
     "affine guard projections" >:: affine_guards;
     "affine guard concrete soundness" >:: affine_guard_soundness;
+    "nonlinear equality projections" >:: nonlinear_equalities;
     "mixed arithmetic bounds and assignments" >:: mixed_arithmetic;
     "Apron unbounded octagon oracle" >:: differential;
     "dimension changes and parallel swap" >:: environments;

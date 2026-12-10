@@ -3,8 +3,8 @@
 
     [Oct] maintains tightly closed bounds on signed variables, storing binary
     bounds only when they improve on the intervals. [Form] handles affine
-    expressions and [Expr] bounds mixed arithmetic. [Transfer] assigns those
-    expressions to dimensions. [D] provides the relation-domain interface
+    expressions and [Expr] bounds mixed arithmetic. [Transfer] implements
+    assignments and guards. [D] provides the relation-domain interface
     and manages Apron environments.
 
     @see <https://doi.org/10.1007/978-3-031-44245-2_21> M. Schwarz and
@@ -437,6 +437,14 @@ module Form = struct
           projections refined rest
       in
       projections pre terms
+
+  (** Intersect both sides of lo <= f <= hi. The first refinement may
+      tighten the remainder used to project the second inequality. *)
+  let assume_range pre f (lo,hi) =
+    let refined = Option.fold ~none:pre ~some:(assume_le pre f) hi in
+    match lo with
+    | None -> refined
+    | Some l -> assume_le refined (minus f) (Z.neg l)
 end
 
 (** Mathematical integer intervals. Missing endpoints stand for -/+ infinity.
@@ -492,8 +500,8 @@ module Expr = struct
     | _ -> None
 
   (** For each operand v, [splits] encloses this subtree by A*v + B with
-      interval coefficients (A,B). Only assignment projections demand these
-      maps; ordinary range queries need just the shared subtree ranges. *)
+      interval coefficients (A,B). Assignments and nonlinear equalities use
+      these maps; ordinary range queries need just the shared subtree ranges. *)
   type bounds = {range: Range.t; splits: (Range.t * Range.t) M.t Lazy.t}
   let rec bounds pre = function
     | Affine f ->
@@ -528,9 +536,16 @@ module Expr = struct
        splits=lazy (M.merge product (Lazy.force l.splits) (Lazy.force r.splits))}
 end
 
-(** Numerical assignment of a parsed RHS, evaluated in the pre-state. *)
+(** Numerical transfers on parsed expressions. Guard relations compare the
+    expression with zero, as in Apron's [Tcons1]. *)
 module Transfer : sig
   val assign : Oct.t -> dst:int -> Expr.t -> Oct.t
+
+  (** [assume pre relation e] refines [pre] assuming [e] stands in [relation]
+      to zero. A nonlinear equality can still imply affine bounds on its
+      operands. Unsupported guards leave [pre] unchanged; a detected
+      contradiction raises [Oct.Inconsistent]. *)
+  val assume : Oct.t -> Tcons1.typ -> Expr.t -> Oct.t
 end = struct
   type projection = {rhs_plus_operand: Range.t; rhs_minus_operand: Range.t}
 
@@ -575,6 +590,34 @@ end = struct
         {rhs_plus_operand=shifted Z.one; rhs_minus_operand=shifted Z.minus_one}
       in
       apply_projections pre ~dst bounds.range (Lazy.force bounds.splits) ~project
+
+  let assume pre relation e = match relation,e with
+    | Tcons1.EQ, _ -> 
+      let assume_equality pre = function
+        | Expr.Affine f -> Form.assume_range pre f (Range.point Z.zero)
+        | e ->
+          let bounds = Expr.bounds pre e in
+          let lo,hi = bounds.range in
+          if Option.fold ~none:false ~some:(fun l -> Z.sign l > 0) lo || Oct.implies hi Z.minus_one then
+            raise Oct.Inconsistent;
+          (* Each split k*v + B = 0 with exact k gives an affine guard k*v in -B.
+             All remainder intervals are evaluated in the same pre-state. *)
+          Form.M.fold (fun v (coefficient,offset) refined ->
+              match coefficient with
+              | Some k, Some k' when Z.equal k k' && not (Z.equal k Z.zero) ->
+                Form.assume_range refined (Form.scale k (Form.variable v)) (Range.neg offset)
+              | _ -> refined) (Lazy.force bounds.splits) pre
+      in      
+      assume_equality pre e
+    | SUPEQ, Expr.Affine f -> Form.assume_le pre (Form.minus f) Z.zero
+    | SUP, Expr.Affine f -> Form.assume_le pre (Form.minus f) Z.minus_one
+    | DISEQ, Expr.Affine f ->
+      (* Excluding zero is convex when zero is an endpoint. *)
+      let lo,hi = Form.interval pre f in
+      if lo = Some Z.zero then Form.assume_le pre (Form.minus f) Z.minus_one
+      else if hi = Some Z.zero then Form.assume_le pre f Z.minus_one
+      else pre
+    | (SUPEQ | SUP | DISEQ | EQMOD _), _ -> pre
 end
 
 (** The outer option distinguishes bottom from an unbounded expression;
@@ -691,35 +734,29 @@ module D = struct
         | Some (Expr.Affine f) ->
           let o = Oct.remap (fun i -> Some (if i=dst then -1 else i)) o in
           let diff = Form.add (Form.variable (-1)) (Form.minus f) in
-          let o = Form.assume_le o diff Z.zero in
-          Oct.forget (Form.assume_le o (Form.minus diff) Z.zero) (-1)
+          Oct.forget (Transfer.assume o Tcons1.EQ (Expr.Affine diff)) (-1)
         | _ -> Oct.forget o dst)
+
+  (** Convert one CIL comparison to a guard for [Transfer.assume], taking
+      [negate] and C overflow semantics into account. For example, [x < y]
+      becomes [y - x > 0]. If conversion or parsing fails, keep [t]. *)
   let assert_atom ask t e negate no_ov =
     try
       let c = Convert.tcons1_of_cil_exp ask t t.env e negate no_ov in
       match Expr.parse t.env (Texpr1.to_expr (Tcons1.get_texpr1 c)) with
-      | Some (Expr.Affine f) -> map t (fun o -> match Tcons1.get_typ c with
-          (* Apron tests f against zero. Over integers, f>0 is -f<=-1. *)
-          | SUPEQ -> Form.assume_le o (Form.minus f) Z.zero
-          | SUP -> Form.assume_le o (Form.minus f) Z.minus_one
-          | EQ -> Form.assume_le (Form.assume_le o f Z.zero) (Form.minus f) Z.zero
-          | DISEQ ->
-            (* Excluding zero is convex when zero is an endpoint. In the
-               interior the original interval is a sound convex hull. *)
-            let lo,hi = Form.interval o f in
-            if lo = Some Z.zero then Form.assume_le o (Form.minus f) Z.minus_one
-            else if hi = Some Z.zero then Form.assume_le o f Z.minus_one
-            else o
-          | EQMOD _ -> o)
-      | _ -> t
+      | Some expr -> map t (fun pre -> Transfer.assume pre (Tcons1.get_typ c) expr)
+      | None -> t
     with Convert.Unsupported_CilExp _ -> t
+
+  (** Refine [t] for the branch where [e] is true (false if [negate]).
+      Push negation through Boolean connectives. Apply conjuncts in sequence
+      so the second can use the first's bounds; join the alternatives of a
+      disjunction. Leaf comparisons are handled by [assert_atom]. *)
   let rec assert_constraint ask t e negate no_ov =
     let assert_ t e = assert_constraint ask t e negate no_ov in
     match e with
     | UnOp (LNot,e,_) -> assert_constraint ask t e (not negate) no_ov
     | BinOp (((LAnd | LOr) as op),l,r,_) ->
-      (* De Morgan's laws swap conjunction and disjunction under negation.
-         Disjunction is approximated by the octagonal hull of the branches. *)
       if (op = LAnd) <> negate then assert_ (assert_ t l) r
       else join (assert_ t l) (assert_ t r)
     | _ -> assert_atom ask t e negate no_ov
