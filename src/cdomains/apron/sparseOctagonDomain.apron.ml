@@ -658,13 +658,27 @@ module D = struct
     let term x =
       Coeff.s_of_int (if x land 1 = 0 then -1 else 1), Environment.var_of_dim t.env (Oct.var x)
     in
-    let constraint_ lhs c cs =
+    let constraint_ lhs c typ =
       (* Apron expects a nonnegative expression: lhs <= c becomes c-lhs >= 0. *)
       let terms = match lhs with Oct.Unary x -> [term x] | Binary (x,y) -> [term x;term y] in
-      let cons = Lincons1.make (Linexpr1.make ~sparse:true t.env) Lincons1.SUPEQ in
+      let cons = Lincons1.make (Linexpr1.make ~sparse:true t.env) typ in
       Lincons1.set_list cons terms (Some (Coeff.s_of_z c));
-      cons::cs
-    in Option.fold ~none:[] ~some:(fun o -> Oct.fold constraint_ o []) t.d
+      cons
+    in
+    let collect o =
+      Oct.fold (fun lhs c cs ->
+          (* Pair opposite bounds by literal, before conversion to Apron:
+             a variable name such as "2" can print just like a constant. *)
+          let first, opposite = match lhs with
+            | Unary x -> x, Oct.unary o (Oct.neg x)
+            | Binary (x,y) -> x, Oct.PairMap.find_opt (Oct.pair (Oct.neg x) (Oct.neg y)) o.binary
+          in
+          if opposite <> Some (Z.neg c) then constraint_ lhs c Lincons1.SUPEQ :: cs
+          (* Emit an equality only once, with its first variable on the left. *)
+          else if first land 1 = 1 then constraint_ lhs c Lincons1.EQ :: cs
+          else cs) o []
+    in
+    Option.fold ~none:[] ~some:collect t.d
   let show t = if is_bot t then "⊥" else if is_top t then "⊤" else
       String.concat " ∧ " (List.map Lincons1.show (invariant t))
   let pretty () t = Pretty.text (show t)
@@ -762,10 +776,10 @@ module D = struct
     | _ -> assert_atom ask t e negate no_ov
   let env t = t.env
   let eval_interval _ = Bounds.bound_texpr
-  (** Render c + positives - negatives >= 0 without introducing C signed
-      overflow. For example even x-y >= 0 may overflow for two long longs;
-      x >= y does not. Try placing the constant on either side. Omit a
-      witness conjunct if neither expression fits the target C type. *)
+  (** Render inequalities and equalities without introducing C signed overflow.
+      For example, comparing two long longs directly is safe even if their
+      difference could overflow. Try placing the constant on either side. Omit
+      a witness conjunct if neither placement fits the target C type. *)
   let cil_exp_of_lincons1 cons =
     let open Cil in
     let exception Unsupported in
@@ -789,7 +803,11 @@ module D = struct
        through local refs in its callback. *)
     let positive = ref [] and negative = ref [] in
     try
-      if Lincons1.get_typ cons <> Lincons1.SUPEQ then raise Unsupported;
+      let op = match Lincons1.get_typ cons with
+        | Lincons1.SUPEQ -> Ge
+        | Lincons1.EQ -> Eq
+        | _ -> raise Unsupported
+      in
       (* get_cst copies a coefficient from the native expression and may
          allocate. Keep the expression live across that copy by reading its
          terms afterwards. *)
@@ -805,7 +823,7 @@ module D = struct
             terms := (mkCast ~kind:Explicit ~e:(Lval (var vi)) ~newt:longlong,lo,hi) :: !terms
           end) cons;
       let comparison l r = match side l !positive, side r !negative with
-        | Some l,Some r -> Some (constFold false (BinOp (Ge,l,r,intType)))
+        | Some l,Some r -> Some (constFold false (BinOp (op,l,r,intType)))
         | _ -> None
       in
       (match comparison c Z.zero with None -> comparison Z.zero (Z.neg c) | e -> e)
