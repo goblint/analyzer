@@ -165,18 +165,18 @@ let self_update_relations _ =
   assert_equal (Some (Z.of_int 2),None) (difference (Transfer.assign pre ~dst:0 product))
 
 let affine_guards _ =
-  let refine o coefficients c limit = Form.assume o (affine coefficients c) (Z.of_int limit) in
+  let refine o coefficients c limit = Form.assume_le o (affine coefficients c) (Z.of_int limit) in
   let expect o lhs b = assert_equal
       ~printer:(Option.fold ~none:"∞" ~some:Z.to_string) (Some (Z.of_int b)) (get o lhs) in
   (* Two unbounded operands still yield a relation if the remainder is bounded. *)
   let sum = affine [1;1;1] 0 in
-  assert_bool "unbounded remainder gives no refinement" (equal (empty ()) (Form.assume (empty ()) sum Z.zero));
+  assert_bool "unbounded remainder gives no refinement" (equal (empty ()) (Form.assume_le (empty ()) sum Z.zero));
   let o = assume_int (empty ()) (Unary (neg (pos 2))) (-3) in
-  let r = Form.assume o sum (Z.of_int 10) in
+  let r = Form.assume_le o sum (Z.of_int 10) in
   expect r (Binary (pos 0,pos 1)) 7;
   assert_equal None (unary r (pos 0));
   let o = assume_int o (Unary (neg (pos 1))) (-2) in
-  expect (Form.assume o sum (Z.of_int 10)) (Unary (pos 0)) 5;
+  expect (Form.assume_le o sum (Z.of_int 10)) (Unary (pos 0)) 5;
   (* Negative literals and negative, nonintegral quotients must round down. *)
   let o = assume_int (empty ()) (Unary (neg (pos 2))) (-1) in
   expect (refine o [-2;2;3] 0 0) (Binary (neg (pos 0),pos 1)) (-2);
@@ -206,7 +206,7 @@ let affine_guard_soundness _ =
     let survivors = List.filter (fun s ->
         List.for_all (fun (lhs,c) -> eval s lhs <= c) constraints &&
         List.fold_left (+) c (List.mapi (fun v k -> k*s.(v)) coefficients) <= limit) states in
-    let result = try Some (Form.assume pre (affine coefficients c) (Z.of_int limit))
+    let result = try Some (Form.assume_le pre (affine coefficients c) (Z.of_int limit))
       with Inconsistent -> None in
     match result with
     | None -> assert_equal ~msg:"only reject infeasible guards" [] survivors
@@ -338,6 +338,10 @@ let widening_environment _ =
   let widened = D.widen (state 19) (state 20) in
   let restored = D.unmarshal (Marshal.from_string (Marshal.to_string (D.marshal widened) []) 0) in
   assert_bool "restore the basis as well as the closure" (D.equal widened restored);
+  let projected = D.remove_vars restored [Var.of_string "i"] in
+  let upper_t = assume_int (empty ()) (Unary (pos 0)) 95 in
+  assert_bool "removing i retains the implied t <= 95 and clears widening history"
+    (equal upper_t (Option.get projected.d));
   let next = assume_int (empty ()) (Unary (neg (pos 1))) (-5) in
   let next = {VM.env=new_env; d=Some (assume_int next (Unary (pos 2)) 95)} in
   let result = Option.get (D.widen restored next).d in

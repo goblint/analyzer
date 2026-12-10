@@ -26,6 +26,7 @@ module Oct = struct
   let pos x = 2 * x
   let neg x = x lxor 1
   let var x = x asr 1
+  let relabel_literal x v = pos v + (x land 1)
   let pair x y = if x < y then x,y else y,x
 
   type lhs = Unary of int | Binary of int * int [@@deriving ord, hash]
@@ -114,6 +115,81 @@ module Oct = struct
   let get o = function Unary x -> unary o x | Binary (x,y) -> bound o x y
   exception Inconsistent
 
+  open struct
+    type component = {
+      literal_of_row: int array;
+      (* distance[i,j] bounds literal_of_row[i] - literal_of_row[j]. *)
+      distance: Z.t option array array;
+    }
+
+    (* Each variable occupies two consecutive rows, positive then negative. *)
+    let opposite_row i = i lxor 1
+
+    let load_component o lhs =
+      (* A binary inequality may connect two previously separate components. *)
+      let seeds = match lhs with Unary x -> [var x] | Binary (x,y) -> [var x; var y] in
+      let literal_of_row =
+        IntSet.elements (connected_vars o seeds)
+        |> List.concat_map (fun v -> let x = pos v in [x; neg x])
+        |> Array.of_list
+      in
+      let distance = Array.map (fun x ->
+          Array.map (fun y -> bound o x (neg y)) literal_of_row) literal_of_row in
+      {literal_of_row; distance}
+
+    (* A shortest path uses the new edge at most once unless it creates a
+       negative cycle. Snapshot the prefix column and suffix row before updating. *)
+    let insert_edge distance src dst weight =
+      if implies distance.(dst).(src) (Z.pred (Z.neg weight)) then raise Inconsistent;
+      let prefixes = Array.map (fun row -> Option.map (Z.add weight) row.(src)) distance in
+      let suffixes = Array.copy distance.(dst) in
+      Array.iteri (fun i -> function
+          | None -> ()
+          | Some prefix ->
+            Array.iteri (fun j -> function
+                | None -> ()
+                | Some suffix ->
+                  let candidate = Z.add prefix suffix in
+                  if not (implies distance.(i).(j) candidate) then
+                    distance.(i).(j) <- Some candidate) suffixes)
+        prefixes
+
+    let insert_constraint {literal_of_row; distance} lhs c =
+      let row_of_literal x = BatArray.findi ((=) x) literal_of_row in
+      match lhs with
+      | Unary x ->
+        (* x - (-x) <= 2c *)
+        let i = row_of_literal x in
+        insert_edge distance i (opposite_row i) (Z.add c c)
+      | Binary (x,y) ->
+        (* x + y <= c has two coherent edges. *)
+        let i = row_of_literal x and j = row_of_literal y in
+        insert_edge distance i (opposite_row j) c;
+        insert_edge distance j (opposite_row i) c
+
+    let write_back_component o {literal_of_row; distance} =
+      let base = Array.fold_left forget_lit o literal_of_row in
+      (* Round the doubled unary bounds down, including negative odd bounds. *)
+      let unary_bounds = BatArray.fold_lefti (fun bounds i x ->
+          match distance.(i).(opposite_row i) with
+          | None -> bounds
+          | Some b -> IntMap.add x (Z.shift_right b 1) bounds) base.unary literal_of_row in
+      let intervals = {base with unary=unary_bounds} in
+      let result = ref intervals in
+      Array.iteri (fun i x ->
+          (* Opposite rounded maxima must still admit an integer solution. *)
+          if implies (plus (unary intervals x) (unary intervals (neg x))) Z.minus_one
+          then raise Inconsistent;
+          (* Store x+y only when it improves on the rebuilt intervals. *)
+          for j = i + 1 to Array.length literal_of_row - 1 do
+            let y = literal_of_row.(j) in
+            match distance.(i).(opposite_row j) with
+            | Some b when var x <> var y -> result := store !result x y b
+            | _ -> ()
+          done) literal_of_row;
+      !result
+  end
+
   (** Reclose just the connected component touched by a new inequality.
       Other components are independent: all cross-component bounds are
       precisely sums of unary maxima. Within the component use integer tight
@@ -121,59 +197,9 @@ module Oct = struct
       doubled unary edges down before strengthening. The consistency test on
       rounded opposite bounds catches fractional-only solutions. *)
   let close o lhs c =
-    (* A binary insertion may join two components. *)
-    let seeds = match lhs with Unary x -> [var x] | Binary (x,y) -> [var x;var y] in
-    let vs = Array.of_list (IntSet.elements (connected_vars o seeds)) in
-    let n = 2 * Array.length vs in
-    let lits = Array.init n (fun i -> pos vs.(var i) + (i land 1)) in
-    let local = Hashtbl.create n in
-    Array.iteri (fun i x -> Hashtbl.add local x i) lits;
-    (* d[i,j] bounds lit_i - lit_j. Start from the old tight bounds. *)
-    let d = Array.init n (fun i -> Array.init n (fun j -> bound o lits.(i) (neg lits.(j)))) in
-    let tighten i j b = if not (implies d.(i).(j) b) then d.(i).(j) <- Some b in
-    (* A shortest path using one inserted edge uses it at most once unless
-       it creates a negative cycle. Snapshot its prefix/suffix distances. *)
-    let edge i j b =
-      if implies d.(j).(i) (Z.pred (Z.neg b)) then raise Inconsistent;
-      let prefixes = Array.map (fun row -> Option.map (Z.add b) row.(i)) d in
-      let suffixes = Array.copy d.(j) in
-      Array.iteri (fun k -> function
-          | None -> ()
-          | Some prefix ->
-            Array.iteri (fun l -> function
-                | None -> ()
-                | Some suffix -> tighten k l (Z.add prefix suffix)) suffixes)
-        prefixes
-    in
-    let idx = Hashtbl.find local in
-    (* x <= c is the doubled edge x-(-x) <= 2c. A binary inequality
-       x+y <= c has two coherent DBM edges, both of which must be inserted. *)
-    (match lhs with
-     | Unary x -> edge (idx x) (idx (neg x)) (Z.add c c)
-     | Binary (x,y) -> edge (idx x) (idx (neg y)) c; edge (idx y) (idx (neg x)) c);
-    let base = Array.fold_left forget o vs in
-    (* Arithmetic right shift computes floor(b/2), also for negative bounds.
-       Rebuild intervals first: [store] then drops edges made redundant by
-       integer strengthening, which [bound] recovers as unary sums. *)
-    let unary_bounds = Array.fold_left (fun m x ->
-        match d.(idx x).(idx (neg x)) with
-        | None -> m
-        | Some b -> IntMap.add x (Z.shift_right b 1) m) base.unary lits in
-    (* Thread the rebuilt octagon through both folds, retaining the untouched
-       components in [base] and adding this component's binary bounds. *)
-    BatArray.fold_lefti (fun result i x ->
-        (* Since x+(-x)=0, opposite rounded maxima must sum to at least zero.
-           A negative sum means that no integer value satisfies the bounds. *)
-        if implies (plus (unary result x) (unary result (neg x))) Z.minus_one
-        then raise Inconsistent;
-        (* Enumerate each unordered literal pair once: i < j < n.
-           d[i,neg j] bounds x-(-lit_j), hence x+lit_j. Same-variable
-           pairs are already covered by the unary bounds and consistency
-           check; [store] keeps only bounds stronger than the unary sum. *)
-        Seq.fold_left (fun result j -> match d.(i).(neg j) with
-            | Some b when var i <> var j -> store result x lits.(j) b
-            | _ -> result) result (Seq.init (n-i-1) (fun j -> i+1+j)))
-      {base with unary=unary_bounds} lits
+    let component = load_component o lhs in
+    insert_constraint component lhs c;
+    write_back_component o component
 
   (** Intersect with lhs <= c. Handle tautologies, repeated literals and
       isolated intervals directly; only relational updates need a local DBM. *)
@@ -185,6 +211,18 @@ module Oct = struct
         if implies (unary o (neg x)) (Z.pred (Z.neg c)) then raise Inconsistent;
         {o with unary=IntMap.add x c o.unary; widening_basis=None}
       | _ -> close o lhs c
+
+  (** Intersect with lo <= lhs <= hi, omitting unbounded endpoints. *)
+  let assume_range o lhs (lo,hi) =
+    let o = Option.fold ~none:o ~some:(assume o lhs) hi in
+    match lo with
+    | None -> o
+    | Some lo ->
+      let opposite = match lhs with
+        | Unary x -> Unary (neg x)
+        | Binary (x,y) -> Binary (neg x, neg y)
+      in
+      assume o opposite (Z.neg lo)
 
   (** Enumerate a conjunction defining the octagon, without materializing
       binary bounds that follow from its intervals. *)
@@ -257,35 +295,40 @@ module Oct = struct
   let narrow a b =
     fold (fun lhs c r -> if get a lhs = None then assume r lhs c else r) b a
 
-  (* Projection is deletion in a tightly closed octagon. Relabel the
-     surviving constraints; implicit pairs remain implicit.
+  (* Remap only the closed bounds, producing an octagon without widening history.
+     Projection is deletion in a tightly closed octagon; implicit pairs remain implicit.
      [f] must be injective on retained variables; [None] eliminates a variable. *)
   let remap f o =
-    let lit x = Option.map (fun v -> pos v + (x land 1)) (f (var x)) in
+    let lit x = Option.map (relabel_literal x) (f (var x)) in
     let unary = IntMap.fold (fun x c m -> match lit x with None -> m | Some y -> IntMap.add y c m)
         o.unary IntMap.empty in
     PairMap.fold (fun (x,y) c r -> match lit x,lit y with
         | Some x, Some y -> store r x y c | _ -> r) o.binary {(empty ()) with unary}
-  let change adding (ch: Apron.Dim.change) o =
-    (* Upper bound in the sorted change array. Duplicate insertion points
-       denote distinct new dimensions. Removal points are old indices. *)
-    let f x =
-      let _, k = BatArray.pivot_split BatInt.ord ch.dim x in
-      if adding then Some (x+k)
-      else if k > 0 && ch.dim.(k-1) = x then None else Some (x-k)
+  let dim_add (ch: Apron.Dim.change) o =
+    (* Each insertion at or before v shifts it once, including repeated positions. *)
+    let rename_dim v =
+      let _, inserted = BatArray.pivot_split BatInt.ord ch.dim v in
+      v + inserted
     in
-    let r = remap f o in
-    (* Alignment before widening may insert unbounded dimensions. It only
-       renames the basis, whereas projection can create new constraints on
-       the remaining variables and must start from the projected closure. *)
-    match adding, o.widening_basis with
-    | true, Some basis ->
-      let lit x = pos (Option.get (f (var x))) + (x land 1) in
-      let rename = function Unary x -> Unary (lit x) | Binary (x,y) -> Binary (lit x, lit y) in
-      {r with widening_basis=Some (List.map (fun (lhs,c) -> rename lhs,c) basis)}
-    | _ -> r
-  let dim_add ch = change true ch
-  let dim_remove ch = change false ch
+    let renamed = remap (fun v -> Some (rename_dim v)) o in
+    match o.widening_basis with
+    | None -> renamed
+    | Some basis ->
+      let lit x = relabel_literal x (rename_dim (var x)) in
+      let rename_lhs = function
+        | Unary x -> Unary (lit x)
+        | Binary (x,y) -> Binary (lit x, lit y)
+      in
+      {renamed with widening_basis=Some (List.map (fun (lhs,c) -> rename_lhs lhs,c) basis)}
+
+  let dim_remove (ch: Apron.Dim.change) o =
+    (* Start future widenings from the projected closure: a surviving bound
+       can follow from basis constraints that mention a removed dimension. *)
+    let project_dim v =
+      let before, through = BatArray.pivot_split BatInt.ord ch.dim v in
+      if before = through then Some (v - before) else None
+    in
+    remap project_dim o
 
   (** Octagonal image of dst := src + [lo,hi], for a signed source literal.
       An upper bound on src+y shifts by hi; one on -src+y shifts by -lo.
@@ -330,6 +373,15 @@ module Form = struct
     {terms=M.union combine a.terms b.terms; c=Z.add a.c b.c}
   let minus a = scale Z.minus_one a
   let lit v k = if Z.sign k > 0 then Oct.pos v else Oct.neg (Oct.pos v)
+  let of_lhs lhs =
+    let signed_variable x =
+      let v = Oct.var x in
+      if x = Oct.pos v then variable v else minus (variable v)
+    in
+    match lhs with
+    | Oct.Unary x -> signed_variable x
+    | Oct.Binary (x,y) -> add (signed_variable x) (signed_variable y)
+
   (** Recognize a positive multiple of an octagonal template. Equal absolute
       coefficients allow, for example, 2x-2y+c to refine the bound on x-y. *)
   let template f = match M.bindings f.terms with
@@ -358,34 +410,33 @@ module Form = struct
   (** Assume f <= limit, rounding toward minus infinity for integer division.
       For non-octagonal forms, retain necessary unary and binary consequences
       by bounding the remainder after extracting a positive template multiple. *)
-  let assume o f limit = match template f with
-    | Some (lhs,k) -> Oct.assume o lhs (Z.fdiv (Z.sub limit f.c) k)
+  let assume_le pre f limit = match template f with
+    | Some (lhs,k) -> Oct.assume pre lhs (Z.fdiv (Z.sub limit f.c) k)
     | None ->
       (* Even without a representable template, a lower bound on f can prove
          that the entire state violates the inequality. *)
-      if Oct.implies (upper o (minus f)) (Z.pred (Z.neg limit)) then raise Oct.Inconsistent;
+      if Oct.implies (upper pre (minus f)) (Z.pred (Z.neg limit)) then raise Oct.Inconsistent;
       (* f = k*t + remainder and remainder >= -b imply
          t <= floor((limit+b)/k). Read all remainder bounds from the incoming
          state: this is one bounded pass, independent of projection order. *)
-      let project r lhs k t =
-        let remainder = add f (minus (scale k t)) in
-        match upper o (minus remainder) with
-        | None -> r
-        | Some b -> Oct.assume r lhs (Z.fdiv (Z.add limit b) k)
+      let project refined lhs k =
+        let remainder = add f (scale (Z.neg k) (of_lhs lhs)) in
+        match upper pre (minus remainder) with
+        | None -> refined
+        | Some b -> Oct.assume refined lhs (Z.fdiv (Z.add limit b) k)
       in
-      let terms = List.map (fun (v,k) ->
-          lit v k, Z.abs k, scale (Z.of_int (Z.sign k)) (variable v)) (M.bindings f.terms) in
-      let rec projections r = function
-        | [] -> r
-        | (x,k,t)::rest ->
-          let r = project r (Oct.Unary x) k t in
+      let terms = List.map (fun (v,k) -> lit v k, Z.abs k) (M.bindings f.terms) in
+      let rec projections refined = function
+        | [] -> refined
+        | (x,k)::rest ->
+          let refined = project refined (Oct.Unary x) k in
           (* Extract the common coefficient, leaving any excess in the
              remainder: e.g. 3x-2y+z = 2(x-y) + (x+z). *)
-          let r = List.fold_left (fun r (y,h,u) ->
-              project r (Oct.Binary (x,y)) (Z.min k h) (add t u)) r rest in
-          projections r rest
+          let refined = List.fold_left (fun acc (y,h) ->
+              project acc (Oct.Binary (x,y)) (Z.min k h)) refined rest in
+          projections refined rest
       in
-      projections o terms
+      projections pre terms
 end
 
 (** Mathematical integer intervals. Missing endpoints stand for -/+ infinity.
@@ -484,10 +535,6 @@ end = struct
   type projection = {rhs_plus_operand: Range.t; rhs_minus_operand: Range.t}
 
   let apply_projections pre ~dst range operands ~project =
-    let assume_range o lhs opposite (lo,hi) =
-      let o = Option.fold ~none:o ~some:(Oct.assume o lhs) hi in
-      Option.fold ~none:o ~some:(fun l -> Oct.assume o opposite (Z.neg l)) lo
-    in
     let x = Oct.pos dst in
     let post = match Form.M.find_opt dst operands with
       | None -> Oct.forget pre dst
@@ -495,14 +542,13 @@ end = struct
         (* RHS - old(dst) bounds the change even in relations with non-operands. *)
         Oct.assign_offset_range pre dst x (project dst info).rhs_minus_operand
     in
-    let post = assume_range post (Oct.Unary x) (Oct.Unary (Oct.neg x)) range in
+    let post = Oct.assume_range post (Oct.Unary x) range in
     Form.M.fold (fun v info post ->
         if v = dst then post else
           let {rhs_plus_operand; rhs_minus_operand} = project v info in
-          let pair post y = assume_range post (Oct.Binary (x,y)) (Oct.Binary (Oct.neg x,Oct.neg y)) in
           let y = Oct.pos v in
-          let post = pair post y rhs_plus_operand in
-          pair post (Oct.neg y) rhs_minus_operand) operands post
+          let post = Oct.assume_range post (Oct.Binary (x,y)) rhs_plus_operand in
+          Oct.assume_range post (Oct.Binary (x,Oct.neg y)) rhs_minus_operand) operands post
 
   let assign pre ~dst = function
     | Expr.Affine f ->
@@ -645,8 +691,8 @@ module D = struct
         | Some (Expr.Affine f) ->
           let o = Oct.remap (fun i -> Some (if i=dst then -1 else i)) o in
           let diff = Form.add (Form.variable (-1)) (Form.minus f) in
-          let o = Form.assume o diff Z.zero in
-          Oct.forget (Form.assume o (Form.minus diff) Z.zero) (-1)
+          let o = Form.assume_le o diff Z.zero in
+          Oct.forget (Form.assume_le o (Form.minus diff) Z.zero) (-1)
         | _ -> Oct.forget o dst)
   let assert_atom ask t e negate no_ov =
     try
@@ -654,15 +700,15 @@ module D = struct
       match Expr.parse t.env (Texpr1.to_expr (Tcons1.get_texpr1 c)) with
       | Some (Expr.Affine f) -> map t (fun o -> match Tcons1.get_typ c with
           (* Apron tests f against zero. Over integers, f>0 is -f<=-1. *)
-          | SUPEQ -> Form.assume o (Form.minus f) Z.zero
-          | SUP -> Form.assume o (Form.minus f) Z.minus_one
-          | EQ -> Form.assume (Form.assume o f Z.zero) (Form.minus f) Z.zero
+          | SUPEQ -> Form.assume_le o (Form.minus f) Z.zero
+          | SUP -> Form.assume_le o (Form.minus f) Z.minus_one
+          | EQ -> Form.assume_le (Form.assume_le o f Z.zero) (Form.minus f) Z.zero
           | DISEQ ->
             (* Excluding zero is convex when zero is an endpoint. In the
                interior the original interval is a sound convex hull. *)
             let lo,hi = Form.interval o f in
-            if lo = Some Z.zero then Form.assume o (Form.minus f) Z.minus_one
-            else if hi = Some Z.zero then Form.assume o f Z.minus_one
+            if lo = Some Z.zero then Form.assume_le o (Form.minus f) Z.minus_one
+            else if hi = Some Z.zero then Form.assume_le o f Z.minus_one
             else o
           | EQMOD _ -> o)
       | _ -> t
