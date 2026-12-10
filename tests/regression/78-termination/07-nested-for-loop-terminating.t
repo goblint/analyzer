@@ -6,8 +6,6 @@
     total lines: 8
   [Warning][Analyzer] Invariant Apron: cannot convert to cil var in overflow preserving manner: $TERM
   [Warning][Analyzer] Invariant Apron: cannot convert to cil var in overflow preserving manner: $TERM
-  [Warning][Analyzer] Invariant Apron: cannot convert to cil var in overflow preserving manner: $TERM_ANYPREV
-  [Warning][Analyzer] Invariant Apron: cannot convert to cil var in overflow preserving manner: $TERM_ANYPREV
   [Info][Witness] witness generation summary:
     location invariants: 0
     loop invariants: 10
