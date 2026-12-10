@@ -116,6 +116,7 @@ struct
     let module StringMap = BatMap.Make (String) in
     let live_lines = ref StringMap.empty in
     let dead_lines = ref StringMap.empty in
+    let line_locations = Hashtbl.create 113 in
     let module FunSet = Hashtbl.Make (CilType.Fundec) in
     let live_funs: unit FunSet.t = FunSet.create 13 in
     let add_one n v =
@@ -126,18 +127,21 @@ struct
       | _ ->
         (* Not using Node.location here to have updated locations in incremental analysis.
            See: https://github.com/goblint/analyzer/issues/290#issuecomment-881258091. *)
-        let l = UpdateCil.getLoc n in
         let f = Node.find_fundec n in
-        FunSet.replace live_funs f ();
-        let add_fun  = BatISet.add l.line in
-        let add_file = StringMap.modify_def BatISet.empty f.svar.vname add_fun in
-        let is_dead = LT.for_all (fun (_,x,f) -> Spec.D.is_bot x) v in
-        if is_dead then (
-          dead_lines := StringMap.modify_def StringMap.empty l.file add_file !dead_lines
-        ) else (
-          live_lines := StringMap.modify_def StringMap.empty l.file add_file !live_lines;
-          NH.add live_nodes n ()
-        );
+        if f.svar.vname <> MyCFG.dummy_func.svar.vname then begin
+          let l = UpdateCil.getLoc n in
+          Hashtbl.replace line_locations (l.file, f.svar.vname, l.line) l;
+          FunSet.replace live_funs f ();
+          let add_fun  = BatISet.add l.line in
+          let add_file = StringMap.modify_def BatISet.empty f.svar.vname add_fun in
+          let is_dead = LT.for_all (fun (_,x,f) -> Spec.D.is_bot x) v in
+          if is_dead then (
+            dead_lines := StringMap.modify_def StringMap.empty l.file add_file !dead_lines
+          ) else (
+            live_lines := StringMap.modify_def StringMap.empty l.file add_file !live_lines;
+            NH.add live_nodes n ()
+          )
+        end
     in
     Result.iter add_one xs;
     let live_count = StringMap.fold (fun _ file_lines acc ->
@@ -168,6 +172,18 @@ struct
     dead_lines := StringMap.mapi (fun fi -> StringMap.mapi (fun fu ded -> BatISet.diff ded (live fi fu))) !dead_lines;
     dead_lines := StringMap.map (StringMap.filter (fun _ x -> not (BatISet.is_empty x))) !dead_lines;
     dead_lines := StringMap.filter (fun _ x -> not (StringMap.is_empty x)) !dead_lines;
+    let add_line_checks reachable file function_lines =
+      StringMap.iter (fun function_name lines ->
+          BatISet.iter (fun line ->
+              let loc = Hashtbl.find line_locations (file, function_name, line) in
+              Checks.safe_msg Checks.Category.Exists ~loc "This line exists";
+              if reachable then
+                Checks.safe_msg Checks.Category.Reachability ~loc "This line may be reachable"
+            ) lines
+        ) function_lines
+    in
+    StringMap.iter (add_line_checks true) !live_lines;
+    StringMap.iter (add_line_checks false) !dead_lines;
     let warn_func file f xs =
       let warn_range b e =
         count := !count + (e - b + 1); (* for total count below *)
@@ -635,8 +651,12 @@ struct
       in
       let print_and_calculate_uncalled = function
         | GFun (fn, loc) when is_bad_uncalled fn.svar loc->
-          let cnt = Cilfacade.countLoc fn in
+          let line_locations = Cilfacade.fundec_line_locations fn in
+          let cnt = List.length line_locations in
           uncalled_dead := !uncalled_dead + cnt;
+          List.iter (fun loc ->
+              Checks.safe_msg Checks.Category.Exists ~loc "This line exists"
+            ) line_locations;
           if get_bool "ana.dead-code.functions" then
             M.warn ~loc:(CilLocation loc) ~category:Deadcode "Function '%a' is uncalled: %d LLoC" CilType.Fundec.pretty fn cnt  (* CilLocation is fine because always printed from scratch *)
         | _ -> ()

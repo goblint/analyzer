@@ -604,8 +604,11 @@ let rec pretty_typsig_like_typ (nameOpt: Pretty.doc option) () ts =
     {!d_typsig} prints with CIL constructors. *)
 let pretty_typsig_like_typ = pretty_typsig_like_typ None
 
-(** HashSet of line numbers *)
+(** Map from line numbers to representative locations. *)
 let locs = Hashtbl.create 200
+
+let add_loc loc =
+  Hashtbl.replace locs loc.line loc
 
 (** Visitor to count locs appearing inside a fundec. *)
 class countFnVisitor = object
@@ -621,14 +624,14 @@ class countFnVisitor = object
     | Switch (_,_,_,loc,_)
     | Loop (_,loc,_,_,_)
     | Asm {loc; _}
-      -> Hashtbl.replace locs loc.line (); DoChildren
+      -> add_loc loc; DoChildren
     | _ ->
       DoChildren
 
   method! vinst = function
     | Set (_,_,loc,_)
     | Call (_,_,_,loc,_)
-      -> Hashtbl.replace locs loc.line (); SkipChildren
+      -> add_loc loc; SkipChildren
     | _ -> SkipChildren
 
   method! vvdec _ = SkipChildren
@@ -639,14 +642,18 @@ end
 
 let fnvis = new countFnVisitor
 
-(** Count the number of unique locations appearing in fundec [fn].
-    Uses {!Cilfacade.locs} hashtable for intermediate computations
+(** Collect representative locations for unique source lines in fundec [fn].
+    Uses {!Cilfacade.locs} hashtable for intermediate computations.
 *)
-let countLoc fn =
+let fundec_line_locations fn =
   let _ = visitCilFunction fnvis fn in
-  let res = Hashtbl.length locs in
+  let res = Hashtbl.to_seq_values locs |> List.of_seq in
   Hashtbl.clear locs;
   res
+
+(** Count unique source line numbers appearing in fundec [fn]. *)
+let countLoc fn =
+  List.length (fundec_line_locations fn)
 
 
 let fundec_return_type f =
