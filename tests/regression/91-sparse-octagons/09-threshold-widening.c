@@ -8,5 +8,5 @@ int main(void) {
     if (x < 100)
       ++x;
   }
-  __goblint_check(x <= 100);
+  __goblint_check(x <= 100); // UNKNOWN: sparse octagons could retain 100 as a widening threshold in a future extension.
 }
