@@ -57,12 +57,12 @@ let concrete _ =
       let n = narrow w a in assert_bool "narrow stays between operands" (leq a n && leq n w);
       (* Self-negation and overwrites must use the old RHS. *)
       let dst = Random.State.int rng 3 and src = Random.State.int rng 6 in
-      check (Some (assign_copy a dst src Z.one)) (List.map (fun s ->
+      check (Some (assign_offset_range a dst src (Range.point Z.one))) (List.map (fun s ->
           let r = Array.copy s in r.(dst) <- eval s (Unary src) + 1; r) sa);
       (* General affine assignment is an overapproximation. Test containment,
          including when one of the RHS variables is overwritten. *)
       let rhs = Form.add (Form.scale (Z.of_int 2) (Form.variable 0)) (Form.minus (Form.variable 1)) in
-      let r = D.assign_form a dst (Some rhs) in
+      let r = Transfer.assign a ~dst (Expr.Affine rhs) in
       List.iter (fun s ->
           let next = Array.copy s in next.(dst) <- 2*s.(0) - s.(1);
           fold (fun k c () -> assert_bool "affine image" (Z.leq (Z.of_int (eval next k)) c)) r ()) sa
@@ -105,6 +105,8 @@ let counter_widening _ =
   let w = widen (upper stable 19) (upper stable 20) in
   assert_equal (Some (Z.of_int 95)) (unary w counter);
   assert_equal (Some [Unary (neg i), Z.of_int (-5); Binary (i,counter), Z.of_int 100]) w.widening_basis;
+  assert_bool "counter := counter preserves widening history"
+    (equal w (Transfer.assign w ~dst:1 (Expr.Affine (Form.variable 1))));
   (* Losing the sum must also lose the derived 95, even though the next
      input still implies 95. Re-seeding the basis from the closure fails. *)
   let next = upper lower 95 in
@@ -143,7 +145,10 @@ let self_update_relations _ =
   let pre = assume_int (assume_int (empty ()) (Binary (x,neg counter)) 0)
       (Binary (neg x,counter)) 0 in
   let difference post = Form.interval post (affine [1;0;-1] 0) in
-  let assigns pre rhs = D.assign_form pre 0 (Some (affine rhs 0)) in
+  let assigns pre rhs = Transfer.assign pre ~dst:0 (Expr.Affine (affine rhs 0)) in
+  (* x := 1 - x retains x + counter = 1 even when both were unbounded. *)
+  let reflected = Transfer.assign pre ~dst:0 (Expr.Affine (affine [-1] 1)) in
+  assert_equal (Range.point Z.one) (Form.interval reflected (affine [1;0;1] 0));
   (* x = counter; x -= step. Only the finite ends of the change interval
      transfer, and counter is not an operand of the assignment. *)
   let at_least_one = assume_int pre (Unary (neg step)) (-1) in
@@ -157,7 +162,7 @@ let self_update_relations _ =
   assert_equal (Some (Z.of_int 6),None) (difference (assigns positive_x [4]));
   let pre = assume_int positive_x (Unary (neg step)) (-2) in
   let product = Expr.mul (Expr.Affine (Form.variable 0)) (Expr.Affine (Form.variable 1)) in
-  assert_equal (Some (Z.of_int 2),None) (difference (D.assign_expr pre 0 (Some product)))
+  assert_equal (Some (Z.of_int 2),None) (difference (Transfer.assign pre ~dst:0 product))
 
 let affine_guards _ =
   let refine o coefficients c limit = Form.assume o (affine coefficients c) (Z.of_int limit) in
@@ -238,9 +243,9 @@ let mixed_arithmetic _ =
   let left = bin Add (bin Mul (var 0) (var 1)) (int 1) in
   let right = bin Sub (var 2) (var 0) in
   let mixed = bin Sub (bin Mul left right) (bin Mul (var 1) (var 2)) in
-  let rhs = Expr.parse env mixed in
+  let rhs = Option.get (Expr.parse env mixed) in
   for dst = 0 to 2 do
-    let post = D.assign_expr cube dst rhs in
+    let post = Transfer.assign cube ~dst rhs in
     List.iter (fun s ->
         let next = Array.copy s in
         let x,y,z = s.(0),s.(1),s.(2) in
@@ -313,6 +318,10 @@ let environments _ =
   let expect t x n = assert_equal (Some (Z.of_int n))
       (unary (Option.get t.VM.d) (pos (Environment.dim_of_var t.env x))) in
   expect r x 5; expect r y 2; expect extended x 2; expect t y 5;
+  let z = Var.of_string "a" in
+  expect (D.assign_var extended z y) z 5; (* y's dimension shifted in extended *)
+  assert_bool "copy from an absent source forgets only its destination"
+    (D.equal (D.assign_var t x z) (D.forget_vars t [x]));
   assert_bool "names retain dimension order after marshaling"
     (D.equal extended (D.unmarshal (Marshal.from_string (Marshal.to_string (D.marshal extended) []) 0)));
   assert_bool "forget both, not just last" (D.is_top (D.forget_vars extended [x;y]));

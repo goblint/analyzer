@@ -3,8 +3,9 @@
 
     [Oct] maintains tightly closed bounds on signed variables, storing binary
     bounds only when they improve on the intervals. [Form] handles affine
-    expressions and [Expr] bounds mixed arithmetic. [D] provides the
-    relation-domain interface and manages Apron environments.
+    expressions and [Expr] bounds mixed arithmetic. [Transfer] assigns those
+    expressions to dimensions. [D] provides the relation-domain interface
+    and manages Apron environments.
 
     @see <https://doi.org/10.1007/978-3-031-44245-2_21> M. Schwarz and
     H. Seidl, Octagons Revisited, in particular the assignment projections
@@ -303,12 +304,10 @@ module Oct = struct
                         store r x y (Z.add k (PairMap.find (pair s y) o.binary)))
           (adjacent o s) r
     in
-    let r = shift (forget o dst) (pos dst) src hi in
-    shift r (neg (pos dst)) (neg src) (Option.map Z.neg lo)
-
-  let assign_copy o dst src offset =
-    if pos dst = src && Z.equal offset Z.zero then o else
-      assign_offset_range o dst src (Some offset, Some offset)
+    (* An identity assignment also preserves the widening basis. *)
+    if src = pos dst && lo = Some Z.zero && hi = Some Z.zero then o else
+      let r = shift (forget o dst) (pos dst) src hi in
+      shift r (neg (pos dst)) (neg src) (Option.map Z.neg lo)
 end
 
 module VM = SharedFunctions.VarManagementOps (Oct)
@@ -478,6 +477,60 @@ module Expr = struct
        splits=lazy (M.merge product (Lazy.force l.splits) (Lazy.force r.splits))}
 end
 
+(** Numerical assignment of a parsed RHS, evaluated in the pre-state. *)
+module Transfer : sig
+  val assign : Oct.t -> dst:int -> Expr.t -> Oct.t
+end = struct
+  type projection = {rhs_plus_operand: Range.t; rhs_minus_operand: Range.t}
+
+  let apply_projections pre ~dst range operands ~project =
+    let assume_range o lhs opposite (lo,hi) =
+      let o = Option.fold ~none:o ~some:(Oct.assume o lhs) hi in
+      Option.fold ~none:o ~some:(fun l -> Oct.assume o opposite (Z.neg l)) lo
+    in
+    let x = Oct.pos dst in
+    let post = match Form.M.find_opt dst operands with
+      | None -> Oct.forget pre dst
+      | Some info ->
+        (* RHS - old(dst) bounds the change even in relations with non-operands. *)
+        Oct.assign_offset_range pre dst x (project dst info).rhs_minus_operand
+    in
+    let post = assume_range post (Oct.Unary x) (Oct.Unary (Oct.neg x)) range in
+    Form.M.fold (fun v info post ->
+        if v = dst then post else
+          let {rhs_plus_operand; rhs_minus_operand} = project v info in
+          let pair post y = assume_range post (Oct.Binary (x,y)) (Oct.Binary (Oct.neg x,Oct.neg y)) in
+          let y = Oct.pos v in
+          let post = pair post y rhs_plus_operand in
+          pair post (Oct.neg y) rhs_minus_operand) operands post
+
+  let assign pre ~dst = function
+    | Expr.Affine f ->
+      begin match Form.template f with
+        | Some (Oct.Unary src,k) when Z.equal k Z.one ->
+          Oct.assign_offset_range pre dst src (Range.point f.c)
+        | _ ->
+          let project v _ =
+            let operand = Form.variable v in
+            {rhs_plus_operand=Form.interval pre (Form.add f operand);
+             rhs_minus_operand=Form.interval pre (Form.add f (Form.minus operand))}
+          in
+          apply_projections pre ~dst (Form.interval pre f) f.terms ~project
+      end
+    | e ->
+      let bounds = Expr.bounds pre e in
+      let project v (coeff,offset) =
+        let operand = Form.interval pre (Form.variable v) in
+        (* For RHS in A*v+B, bound RHS +/- v as (A +/- 1)*v+B. *)
+        let shifted k =
+          let coeff = Range.add coeff (Range.point k) in
+          Range.add (Range.mul coeff operand) offset
+        in
+        {rhs_plus_operand=shifted Z.one; rhs_minus_operand=shifted Z.minus_one}
+      in
+      apply_projections pre ~dst bounds.range (Lazy.force bounds.splits) ~project
+end
+
 (** The outer option distinguishes bottom from an unbounded expression;
     the inner options are the possibly infinite lower and upper endpoints. *)
 module Bounds = struct
@@ -552,85 +605,43 @@ module D = struct
      | Some a,Some b -> Oct.leq a b | _ -> false)
   let forget_vars t vs = map t (fun o -> List.fold_left (fun o v ->
       if mem_var t v then Oct.forget o (Environment.dim_of_var t.env v) else o) o vs)
-  (** Install pre-state bounds on the RHS and its sum/difference with each
-      surviving operand. For a self-update, RHS - old(dst) also bounds the
-      change to every relation involving dst, even with non-operands. *)
-  let assign_projections pre dst range operands project =
-    let assume_range o lhs opposite (lo,hi) =
-      let o = Option.fold ~none:o ~some:(Oct.assume o lhs) hi in
-      Option.fold ~none:o ~some:(fun l -> Oct.assume o opposite (Z.neg l)) lo
-    in
-    let x = Oct.pos dst in
-    let o = match Form.M.find_opt dst operands with
-      | None -> Oct.forget pre dst
-      | Some info ->
-        let _,delta = project dst info in
-        Oct.assign_offset_range pre dst x delta
-    in
-    let o = assume_range o (Oct.Unary x) (Oct.Unary (Oct.neg x)) range in
-    Form.M.fold (fun v info o ->
-        if v = dst then o else
-          let sum,diff = project v info in
-          let pair o y = assume_range o (Oct.Binary (x,y)) (Oct.Binary (Oct.neg x,Oct.neg y)) in
-          let o = pair o (Oct.pos v) sum in
-          pair o (Oct.neg (Oct.pos v)) diff) operands o
-
-  let assign_form pre dst = function
-    | None -> Oct.forget pre dst
-    | Some f ->
-      match Form.template f with
-      | Some (Oct.Unary src,k) when Z.equal k Z.one -> Oct.assign_copy pre dst src f.c
-      | _ ->
-        assign_projections pre dst (Form.interval pre f) f.terms (fun v _ ->
-            let g = Form.variable v in
-            Form.interval pre (Form.add f g), Form.interval pre (Form.add f (Form.minus g)))
-  let assign_expr pre dst = function
-    | None -> Oct.forget pre dst
-    | Some (Expr.Affine f) -> assign_form pre dst (Some f)
-    | Some e ->
-      let bounds = Expr.bounds pre e in
-      assign_projections pre dst bounds.range (Lazy.force bounds.splits) (fun v (coeff,offset) ->
-          let operand = Form.interval pre (Form.variable v) in
-          (* For RHS in A*v+B, bound RHS +/- v as (A +/- 1)*v+B. *)
-          let shifted k =
-            let coeff = Range.add coeff (Range.point k) in
-            Range.add (Range.mul coeff operand) offset
-          in
-          shifted Z.one, shifted Z.minus_one)
   let convert ask t e no_ov =
     try Expr.parse t.env (Convert.texpr1_expr_of_cil_exp ask t t.env e no_ov)
     with Convert.Unsupported_CilExp _ -> None
-  let ensure_var t v = if mem_var t v then t else add_vars t [v]
+  (* The caller introduces assignment destinations with add_vars. *)
+  let assign t v resolve_rhs =
+    map t (fun pre ->
+        let dst = Environment.dim_of_var t.env v in
+        match resolve_rhs () with
+        | Some rhs -> Transfer.assign pre ~dst rhs
+        | None -> Oct.forget pre dst)
   let assign_exp ask t v e no_ov =
-    let t = ensure_var t v in
-    map t (fun o -> assign_expr o (Environment.dim_of_var t.env v) (convert ask t e no_ov))
+    assign t v (fun () -> convert ask t e no_ov)
   let assign_var t v src =
-    let t = ensure_var t v in
-    let rhs = if mem_var t src then Some (Form.variable (Environment.dim_of_var t.env src)) else None in
-    map t (fun o -> assign_form o (Environment.dim_of_var t.env v) rhs)
+    assign t v (fun () ->
+        if mem_var t src then Expr.parse t.env (Texpr1.Var src) else None)
   let parallel t pairs =
-    let t = add_vars t (List.map fst pairs) in
     map t (fun o ->
         (* Snapshot sources into private negative dimensions, never visible
            to Apron, so cycles and repeated sources use pre-state values. *)
         let staged = List.mapi (fun i (v,w) -> Environment.dim_of_var t.env v, -1-i, w) pairs in
+        let zero = Range.point Z.zero in
         let o = List.fold_left (fun o (_,tmp,w) ->
-            if mem_var t w then Oct.assign_copy o tmp (Oct.pos (Environment.dim_of_var t.env w)) Z.zero
+            if mem_var t w then Oct.assign_offset_range o tmp (Oct.pos (Environment.dim_of_var t.env w)) zero
             else o) o staged in
         List.fold_left (fun o (v,tmp,_) ->
-            Oct.forget (Oct.assign_copy o v (Oct.pos tmp) Z.zero) tmp) o staged)
+            Oct.forget (Oct.assign_offset_range o v (Oct.pos tmp) zero) tmp) o staged)
   let assign_var_parallel_with t vs =
     let r = parallel t vs in t.d <- r.d; t.env <- r.env
   let assign_var_parallel' t vs ws = parallel t (List.combine vs ws)
   let substitute_exp ask t v e no_ov =
     (* Preimage: rename the constrained post-value, equate it to the
        pre-state RHS, then existentially eliminate the post-value. *)
-    let t = ensure_var t v in
-    let dst = Environment.dim_of_var t.env v in
-    (* The current bounds on v describe its post-value and must not be used
-       by conversion to simplify occurrences of v in the pre-state RHS. *)
-    let rhs = convert ask (forget_vars t [v]) e no_ov in
-    map t (fun o -> match rhs with
+    map t (fun o ->
+        let dst = Environment.dim_of_var t.env v in
+        (* The current bounds on v describe its post-value and must not be used
+           by conversion to simplify occurrences of v in the pre-state RHS. *)
+        match convert ask (forget_vars t [v]) e no_ov with
         | Some (Expr.Affine f) ->
           let o = Oct.remap (fun i -> Some (if i=dst then -1 else i)) o in
           let diff = Form.add (Form.variable (-1)) (Form.minus f) in
