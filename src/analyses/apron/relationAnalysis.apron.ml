@@ -637,32 +637,33 @@ struct
         | _ -> None
       ) vars
     in
-    let anyprev_vars = List.map (fun var ->
-        match RV.find_metadata var with
-        | Some (Local x) -> RV.local (TransitionInvariant.ExtVarMap.to_varinfo (AnyPrev x))
-        | Some (Global x) -> RV.global (TransitionInvariant.ExtVarMap.to_varinfo (AnyPrev x))
-        | _ -> assert false (* should be filtered out by invariant_state *)
-      ) vars
-    in
-    let anyprev_apr = (* apr, but all vars have been replaced with corresponding AnyPrev vars while maintaining their relations *)
-      let apr' = RD.add_vars apr anyprev_vars in
-      let apr' = RD.assign_var_parallel' apr' anyprev_vars vars in
-      RD.keep_vars apr' anyprev_vars
-    in
-    let unified_apr = RD.unify apr anyprev_apr in (* unified state without relations between original and AnyPrev vars *)
-    let transition_apr = (* unified state with relations between original and AnyPrev vars via termination loop counters *)
-      match loop_counter_vis with
-      | [vi] -> (* currently limited to just one loop counter *) (* TODO: support nested/multiple loops (requires knowing their nesting structure) *)
-        assert (not vi.vglob); (* loop counters should all be local *)
-        let anyprev_vi = TransitionInvariant.ExtVarMap.to_varinfo (AnyPrev vi) in
-        let anyprev_vi' = {anyprev_vi with vglob = false} in (* RichVarinfo-s are all global, so make local for assert_inv check to pass *)
-        let exp = Cilfacade.makeBinOp Lt (Lval (Cil.var anyprev_vi')) (Lval (Cil.var vi)) in
-        let acc' = RD.assert_inv ask unified_apr exp false (lazy false) in
-        RD.remove_vars acc' [RV.local vi; RV.local anyprev_vi] (* project out loop counters *)
-      | _ ->
-        unified_apr
-    in
-    transition_apr
+    match loop_counter_vis with
+    | [vi] -> (* currently limited to just one loop counter *) (* TODO: support nested/multiple loops (requires knowing their nesting structure) *)
+      assert (not vi.vglob); (* loop counters should all be local *)
+      let anyprev_vars = List.map (fun var ->
+          match RV.find_metadata var with
+          | Some (Local x) -> RV.local (TransitionInvariant.ExtVarMap.to_varinfo (AnyPrev x))
+          | Some (Global x) -> RV.global (TransitionInvariant.ExtVarMap.to_varinfo (AnyPrev x))
+          | _ -> assert false (* should be filtered out by invariant_state *)
+        ) vars
+      in
+      let anyprev_apr = (* apr, but all vars have been replaced with corresponding AnyPrev vars while maintaining their relations *)
+        let apr' = RD.add_vars apr anyprev_vars in
+        let apr' = RD.assign_var_parallel' apr' anyprev_vars vars in
+        RD.keep_vars apr' anyprev_vars
+      in
+      let unified_apr = RD.unify apr anyprev_apr in (* unified state without relations between original and AnyPrev vars *)
+
+      let anyprev_vi = TransitionInvariant.ExtVarMap.to_varinfo (AnyPrev vi) in
+      let anyprev_vi' = {anyprev_vi with vglob = false} in (* RichVarinfo-s are all global, so make local for assert_inv check to pass *)
+      let exp = Cilfacade.makeBinOp Lt (Lval (Cil.var anyprev_vi')) (Lval (Cil.var vi)) in
+      let transition_apr = RD.assert_inv ask unified_apr exp false (lazy false) in (* unified state with relations between original and AnyPrev vars via termination loop counters *)
+      RD.remove_vars transition_apr [RV.local vi; RV.local anyprev_vi] (* project out loop counters *)
+    | _ ->
+      (* No point in returning apr/unified_apr because query_invariant_transition only looks for relations that these won't have anyway.
+         So return top, which quickly yields no invariants. *)
+      (* TODO: What about validating transition invariants on non-AnyPrev variables only? *)
+      RD.top ()
 
   let query_invariant_transition man =
     let one_var = GobConfig.get_bool "ana.relation.invariant.one-var" in
