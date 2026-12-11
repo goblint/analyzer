@@ -1,0 +1,4 @@
+; macOS has different pthread type sizes and headers; macOS support is tracked separately.
+(cram
+ (applies_to concurrency)
+ (enabled_if (<> %{system} macosx)))

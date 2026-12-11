@@ -27,7 +27,8 @@ struct
   let emit_single_threaded = ref false
 
   let init _ =
-    collect_local := get_bool "witness.yaml.enabled" && get_bool "witness.invariant.accessed";
+    collect_local := get_bool "witness.yaml.enabled" &&
+                     (get_bool "witness.invariant.accessed" || List.mem "x_c2rust_concurrency" (get_string_list "witness.yaml.entry-types"));
     let activated = get_string_list "ana.activated" in
     emit_single_threaded := List.mem (ModifiedSinceSetjmp.Spec.name ()) activated || List.mem (PoisonVariables.Spec.name ()) activated || List.mem (UseAfterFree.Spec.name ()) activated (* TODO: some of these don't have access as dependency *)
 
@@ -127,18 +128,43 @@ struct
       (man.global man.node: G.t)
     | _ -> Queries.Result.top q
 
+  let rec is_atomic_type t =
+    hasAttribute "atomic" (typeAttrsOuter t) || (* C11 _Atomic *)
+    match t with
+    | TNamed ({tname = "atomic_flag" | "atomic_t"; _}, _) -> true
+    | TNamed ({ttype; _}, attrs) -> is_atomic_type (typeAddAttributes attrs ttype)
+    | _ -> false
+
+  (** Possible atomicities of an access to the pointees of [exp].
+      Library accesses can be flagged atomic, but accesses to objects of atomic type are atomic by their lvalue type.
+      Deep accesses reach objects of unknown type, so they may be either. *)
+  let atomicities ~atomic ~reach exp =
+    if atomic then
+      [true]
+    else if reach then
+      [false; true]
+    else
+      match Cil.unrollType (Cilfacade.typeOf exp) with
+      | TPtr (t, _) -> [is_atomic_type t]
+      | _ -> [false; true]
+      | exception Cilfacade.TypeOfError _ -> [false; true]
+
   let event man e oman =
     match e with
-    | Events.Access {ad; kind; _} when !collect_local && !AnalysisState.postsolving ->
+    | Events.Access {exp; ad; kind; atomic; reach} when !collect_local && !AnalysisState.postsolving ->
+      let atomicities = atomicities ~atomic ~reach exp in
+      let add_all var_opt offs_opt es =
+        List.fold_left (fun es atomic ->
+            G.add ({var_opt; offs_opt; kind; atomic}: AccessDomain.Event.t) es
+          ) es atomicities
+      in
       let events = Queries.AD.fold (fun addr es ->
           match addr with
           | Queries.AD.Addr.Addr (var, offs) ->
             let coffs = ValueDomain.Offs.to_cil offs in
-            let access: AccessDomain.Event.t = {var_opt = (Some var); offs_opt = (Some coffs); kind} in
-            G.add access es
+            add_all (Some var) (Some coffs) es
           | UnknownPtr ->
-            let access: AccessDomain.Event.t = {var_opt = None; offs_opt = None; kind} in
-            G.add access es
+            add_all None None es
           | _ -> es
         ) ad (G.empty ())
       in

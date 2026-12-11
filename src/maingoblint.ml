@@ -141,6 +141,10 @@ let check_arguments () =
   if get_bool "ana.autotune.enabled" && get_bool "incremental.load" then (set_bool "ana.autotune.enabled" false; warn "ana.autotune.enabled implicitly disabled by incremental.load");
   if get_bool "exp.basic-blocks" && not (get_bool "justcil") && List.mem "assert" @@ get_string_list "trans.activated" then (set_bool "exp.basic-blocks" false; warn "The option exp.basic-blocks implicitly disabled by activating the \"assert\" transformation.");
   if (not @@ get_bool "witness.invariant.all-locals") && (not @@ get_bool "cil.addNestedScopeAttr") then (set_bool "cil.addNestedScopeAttr" true; warn "Disabling witness.invariant.all-locals implicitly enables cil.addNestedScopeAttr.");
+  if List.mem "x_c2rust_concurrency" (get_string_list "witness.yaml.entry-types") && not (List.mem "threadJoins" (get_string_list "ana.activated")) then (
+    set_list "ana.activated" (GobConfig.get_list "ana.activated" @ [`String "threadJoins"]);
+    warn "The concurrency witness exporter implicitly activates threadJoins analysis."
+  );
   if not (get_bool "ana.opt.hashcons") then (
     if MCPRegistry.any_activated_uses_apron () then
       fail "Disabling ana.opt.hashcons is not supported when using Apron domains";

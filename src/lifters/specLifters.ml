@@ -598,7 +598,9 @@ struct
     lift_fun man liftmap S.paths_as_set (Fun.id) [D.bot ()] (* One dead path instead of none, such that combine_env gets called for functions with dead normal return (and thus longjmpy returns can be correctly handled by lifter). *)
 
   let query man (type a) (q: a Queries.t): a Queries.result =
-    lift_fun man identity S.query (fun (x) -> x q) (Queries.Result.bot q)
+    (* bot is computed lazily: it is unsupported for some results, e.g., the must thread set of MustJoinedThreads *)
+    try S.query (conv man) q
+    with Deadcode -> Queries.Result.bot q
   let assign man lv e = lift_fun man D.lift   S.assign ((|>) e % (|>) lv) `Bot
   let vdecl man v     = lift_fun man D.lift   S.vdecl  ((|>) v)            `Bot
   let branch man e tv = lift_fun man D.lift   S.branch ((|>) tv % (|>) e) `Bot
@@ -726,7 +728,10 @@ struct
       (* TODO: handle Invariant path like PathSensitive3? *)
       (* join results so that they are sound for all paths *)
       let module Result = (val Queries.Result.lattice q) in
-      fold' man Spec.query identity (fun x f -> Result.join x (f q)) (Result.bot ())
+      (* bot only for no live paths: it is unsupported for some results, e.g., the must thread set of MustJoinedThreads *)
+      match fold' man Spec.query identity (fun x f -> let r = f q in Some (match x with Some x -> Result.join x r | None -> r)) None with
+      | Some r -> r
+      | None -> Result.bot ()
 
   let enter man l f a =
     let g xs ys = (List.map (fun (x,y) -> D.singleton x, D.singleton y) ys) @ xs in

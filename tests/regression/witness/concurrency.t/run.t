@@ -1,4 +1,5 @@
   $ goblint --enable witness.yaml.enabled --set 'witness.yaml.entry-types[*]' x_c2rust_concurrency concurrency.c
+  [Warning] The concurrency witness exporter implicitly activates threadJoins analysis.
   [Info][Deadcode] Logical lines of code (LLoC) summary:
     live: 12
     dead: 0
@@ -25,7 +26,47 @@
         main:
           kind: main
           entry: main
-      points: {}
+        main_worker_15_3:
+          kind: spawn
+          entry: worker
+          parent: main
+          site:
+            offset: 260
+            text: pthread_create(&thread, 0, worker, 0)
+          instance: 0
+      points:
+        main_at_17_3:
+          thread: main
+          side: before
+          location:
+            file_name: concurrency.c
+            line: 17
+            column: 3
+            function: main
+        main_at_18_3:
+          thread: main
+          side: before
+          location:
+            file_name: concurrency.c
+            line: 18
+            column: 3
+            function: main
+        main_worker_15_3_at_7_3:
+          thread: main_worker_15_3
+          side: before
+          location:
+            file_name: concurrency.c
+            line: 7
+            column: 3
+            function: worker
+        main_worker_15_3_at_8_3:
+          thread: main_worker_15_3
+          side: before
+          location:
+            file_name: concurrency.c
+            line: 8
+            column: 3
+            function: worker
       objects:
         object_shared:
           kind: global
@@ -61,3 +102,222 @@
         during: whole
         lock: lock_lock
         region: region_shared
+      - id: accesses_1
+        predicate: accesses
+        during: whole
+        thread: main_worker_15_3
+        region: region_shared
+        kinds:
+        - read
+        - write
+      - id: must_joined_1
+        predicate: must_joined
+        during: whole
+        at: main_at_17_3
+        thread: main_worker_15_3
+      - id: not_mhp_1
+        predicate: not_mhp
+        during: whole
+        left: main_worker_15_3_at_7_3
+        right: main_at_17_3
+      - id: not_mhp_2
+        predicate: not_mhp
+        during: whole
+        left: main_worker_15_3_at_8_3
+        right: main_at_18_3
+
+Thread selectors, points, joins and accesses. The join inside the CHECK macro gets no point, because
+the macro expands to several statements on its line: the first point after it is used instead.
+Only the first instance of the threads created in the loop is unique. Accesses to the _Atomic counter are atomic.
+
+  $ goblint --enable witness.yaml.enabled --set 'witness.yaml.entry-types[*]' x_c2rust_concurrency --set witness.yaml.path threads.yml threads.c > /dev/null
+  [Warning] The concurrency witness exporter implicitly activates threadJoins analysis.
+
+  $ sed -n '/  content:/,$p' threads.yml
+    content:
+      extension_version: "0.2"
+      compilation:
+        target: x86_64-linux-gnu
+        flags: []
+      threads:
+        main:
+          kind: main
+          entry: main
+        main_producer_25_13:
+          kind: spawn
+          entry: producer
+          parent: main
+          site:
+            offset: 445
+            text: pthread_create(&p, NULL, producer, NULL)
+          instance: 0
+        main_reader_29_5:
+          kind: spawn
+          entry: reader
+          parent: main
+          site:
+            offset: 632
+            text: pthread_create(&r[i], NULL, reader, &results[i])
+          instance: 0
+      points:
+        main_at_27_3:
+          thread: main
+          side: before
+          location:
+            file_name: threads.c
+            line: 27
+            column: 3
+            function: main
+        main_producer_25_13_at_12_3:
+          thread: main_producer_25_13
+          side: before
+          location:
+            file_name: threads.c
+            line: 12
+            column: 3
+            function: producer
+        main_reader_29_5_at_18_3:
+          thread: main_reader_29_5
+          side: before
+          location:
+            file_name: threads.c
+            line: 18
+            column: 3
+            function: reader
+      objects:
+        object_data:
+          kind: global
+          name: data
+          site:
+            offset: 157
+            text: static int data;
+          instances: one
+          bytes: 4
+        object_results:
+          kind: global
+          name: results
+          site:
+            offset: 174
+            text: static int results[2];
+          instances: one
+          bytes: 8
+        object_counter:
+          kind: global
+          name: counter
+          site:
+            offset: 129
+            text: static _Atomic int counter;
+          instances: one
+          bytes: 4
+      regions:
+        region_data:
+          object: object_data
+          offset: 0
+          length:
+        region_results:
+          object: object_results
+          offset: 0
+          length:
+        region_counter:
+          object: object_counter
+          offset: 0
+          length:
+      locks: {}
+      epochs:
+        whole:
+          kind: whole
+      facts:
+      - id: accesses_1
+        predicate: accesses
+        during: whole
+        thread: main_producer_25_13
+        region: region_counter
+        kinds:
+        - atomic_read
+        - atomic_write
+      - id: accesses_2
+        predicate: accesses
+        during: whole
+        thread: main_producer_25_13
+        region: region_data
+        kinds:
+        - write
+      - id: accesses_3
+        predicate: accesses
+        during: whole
+        thread: main_reader_29_5
+        region: region_counter
+        kinds:
+        - atomic_read
+      - id: accesses_4
+        predicate: accesses
+        during: whole
+        thread: main_reader_29_5
+        region: region_results
+        kinds:
+        - write
+      - id: must_joined_1
+        predicate: must_joined
+        during: whole
+        at: main_at_27_3
+        thread: main_producer_25_13
+      - id: must_joined_2
+        predicate: must_joined
+        during: whole
+        at: main_reader_29_5_at_18_3
+        thread: main_producer_25_13
+      - id: not_mhp_1
+        predicate: not_mhp
+        during: whole
+        left: main_producer_25_13_at_12_3
+        right: main_reader_29_5_at_18_3
+      - id: not_mhp_2
+        predicate: not_mhp
+        during: whole
+        left: main_producer_25_13_at_12_3
+        right: main_at_27_3
+
+not_mhp between conflicting accesses: ordered by thread creation (config), by mutual exclusion alone (counter,
+as main never joins the worker), but not for the racing unprotected writes.
+
+  $ goblint --enable witness.yaml.enabled --set 'witness.yaml.entry-types[*]' x_c2rust_concurrency --set witness.yaml.path locks.yml locks.c > /dev/null
+  [Warning] The concurrency witness exporter implicitly activates threadJoins analysis.
+  $ sed -n '/    facts:/,$p' locks.yml
+      facts:
+      - id: protects_1
+        predicate: protects
+        during: whole
+        lock: lock_m
+        region: region_counter
+      - id: accesses_1
+        predicate: accesses
+        during: whole
+        thread: main_worker_20_3
+        region: region_config
+        kinds:
+        - read
+      - id: accesses_2
+        predicate: accesses
+        during: whole
+        thread: main_worker_20_3
+        region: region_counter
+        kinds:
+        - read
+        - write
+      - id: accesses_3
+        predicate: accesses
+        during: whole
+        thread: main_worker_20_3
+        region: region_unprotected
+        kinds:
+        - write
+      - id: not_mhp_1
+        predicate: not_mhp
+        during: whole
+        left: main_worker_20_3_at_9_3
+        right: main_at_19_3
+      - id: not_mhp_2
+        predicate: not_mhp
+        during: whole
+        left: main_worker_20_3_at_11_3
+        right: main_at_22_3

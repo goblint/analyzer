@@ -42,7 +42,7 @@ end
 
 
 (** Type to represent an abstract thread ID. *)
-module FunNode: Stateless =
+module FunNode =
 struct
   include
     Printable.Prod
@@ -91,8 +91,14 @@ struct
   let must_be_ancestor _ _ = false
 end
 
+module type ConfiguredStateful =
+sig
+  include Stateful
+  val creation_chain: t -> FunNode.t list option
+end
 
-module Unit (Base: Stateless): Stateful =
+
+module Unit (Base: Stateless) =
 struct
   include Base
 
@@ -104,7 +110,7 @@ struct
   let created _ _ = None
 end
 
-module History (Base: Stateless): Stateful =
+module History (Base: Stateless) =
 struct
   module P =
   struct
@@ -140,6 +146,8 @@ struct
 
   let is_unique (_, s) =
     S.is_empty s
+
+  let creation_chain (p, _) = List.rev p
 
   let must_be_ancestor ((p, s) as t) ((p', s') as t') =
     if not (is_unique t) then
@@ -231,7 +239,7 @@ struct
   let name () = "Thread"
 end
 
-module FlagConfiguredTID:Stateful =
+module FlagConfiguredTID:ConfiguredStateful =
 struct
   (* Thread IDs with prefix-set history *)
   module H = History(FunNode)
@@ -261,6 +269,11 @@ struct
   let is_unique = unop H.is_unique P.is_unique
   let may_be_ancestor = binop H.may_be_ancestor P.may_be_ancestor
   let must_be_ancestor = binop H.must_be_ancestor P.must_be_ancestor
+
+  let creation_chain = function
+    | Some x, None -> Some (H.creation_chain x)
+    | None, Some x -> Some [x]
+    | _ -> None
 
   let created x d =
     let lifth x' d' =
@@ -311,7 +324,13 @@ type thread =
   | UnknownThread
 [@@deriving eq, ord, hash]
 
-module Thread : Stateful with type t = thread =
+module type ThreadStateful =
+sig
+  include Stateful with type t = thread
+  val creation_chain: t -> FunNode.t list option
+end
+
+module Thread : ThreadStateful =
 struct
   include Printable.Std
   type t = thread [@@deriving eq, ord, hash]
@@ -365,6 +384,10 @@ struct
     match t1, t2 with
     | Thread tid1, Thread tid2 -> FlagConfiguredTID.must_be_ancestor tid1 tid2
     | _, _ -> false
+
+  let creation_chain = function
+    | Thread tid -> FlagConfiguredTID.creation_chain tid
+    | UnknownThread -> None
 
   module D = FlagConfiguredTID.D
 

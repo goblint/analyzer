@@ -10,11 +10,26 @@ normal SV-COMP YAML 2.1 invariant entries:
   --set 'witness.yaml.entry-types[*]' x_c2rust_concurrency program.c
 ```
 
-The initial exporter emits `protects` facts for whole global objects when the
-mutex analysis proves one concrete, zero-offset mutex protects every concurrent
-read and write. It deliberately omits unsupported predicates and imprecise or
-interior locks; omission means unknown. Existing witness output is unchanged
-unless the extension entry type is requested.
+The exporter emits whole-execution facts; omission means unknown:
+
+- `protects` for whole global objects when the mutex analysis proves one concrete,
+  zero-offset mutex protects every concurrent read and write;
+- `accesses` upper bounds of access kinds per spawned thread and global object,
+  distinguishing atomic accesses by library flag or `_Atomic` lvalue type;
+- `must_joined` at the first point where a thread is must-joined (inherited joins included);
+- `not_mhp` between points of different threads that Goblint orders, either by
+  thread creation and joins (MHP) or by a common concrete lock that both threads
+  must hold exclusively there. It is emitted for pairs of points whose statements
+  access a common global, at least one of them writing it, and between a joined
+  thread's first point and the `must_joined` point.
+
+Thread selectors are only exported for unique (history-based) thread IDs whose
+creations are direct `pthread_create` calls naming the entry function, as their
+`instance: 0`. Points are only exported at a line's first statement, and only if
+all statements on that line start there: CIL columns after macro expansions do
+not match the source. The exporter implicitly activates the `threadJoins`
+analysis. Existing witness output is unchanged unless the extension entry type
+is requested.
 Use `entry-types[+]` instead to append it to ordinary invariant entries.
 [![GitHub release status](https://img.shields.io/github/v/release/goblint/analyzer)](https://github.com/goblint/analyzer/releases)
 [![opam package status](https://badgen.net/opam/v/goblint)](https://opam.ocaml.org/packages/goblint)

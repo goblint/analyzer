@@ -158,31 +158,154 @@ struct
     | "32bit" -> "i686-linux-gnu"
     | architecture -> architecture
 
-  let source_anchor (v: varinfo) =
-    let loc = v.vdecl in
-    try
-      let source = BatFile.with_file_in loc.file BatIO.read_all in
-      let rec line_start offset remaining =
-        if remaining <= 1 then offset
+  (* Anchors must refer to the task's own source, never to headers. *)
+  let sources: (string, string option) Hashtbl.t = Hashtbl.create 3
+
+  let read_source file =
+    match Hashtbl.find_opt sources file with
+    | Some source -> source
+    | None ->
+      let source =
+        if List.mem file (GobConfig.get_string_list "files") then
+          try Some (BatFile.with_file_in file BatIO.read_all) with Sys_error _ -> None
         else
-          match String.index_from_opt source offset '\n' with
-          | Some newline -> line_start (newline + 1) (remaining - 1)
-          | None -> raise Not_found
+          None
       in
-      let first = line_start 0 loc.line in
-      let last = Option.value (String.index_from_opt source first '\n') ~default:(String.length source) in
-      let rec skip_space i =
-        if i < last && (source.[i] = ' ' || source.[i] = '\t') then skip_space (i + 1) else i
-      in
-      let first = skip_space first in
-      if first = last then None
-      else Some (`O [
-          ("offset", yaml_int first);
-          ("text", `String (String.sub source first (last - first)));
-        ])
-    with Sys_error _ | Invalid_argument _ | Not_found ->
-      M.warn_noloc ~category:Witness "cannot construct source anchor for concurrency witness object %s" v.vname;
-      None
+      Hashtbl.replace sources file source;
+      source
+
+  (** Byte offsets of the first character and of the terminating newline (or end) of a one-based line. *)
+  let line_bounds source line =
+    let rec line_start offset remaining =
+      if remaining <= 1 then Some offset
+      else
+        match String.index_from_opt source offset '\n' with
+        | Some newline -> line_start (newline + 1) (remaining - 1)
+        | None -> None
+    in
+    if line < 1 then None
+    else
+      Option.bind (line_start 0 line) (fun first ->
+          if first > String.length source then None
+          else Some (first, Option.value (String.index_from_opt source first '\n') ~default:(String.length source))
+        )
+
+  let anchor offset text = `O [("offset", yaml_int offset); ("text", `String text)]
+
+  let is_space c = c = ' ' || c = '\t' || c = '\r'
+
+  let rec trim_right source first last =
+    if last > first && is_space source.[last - 1] then trim_right source first (last - 1) else last
+
+  let source_anchor_location loc =
+    match read_source loc.file with
+    | None -> None
+    | Some source ->
+      match line_bounds source loc.line with
+      | None -> None
+      | Some (first, last) ->
+        let rec skip_space i = if i < last && is_space source.[i] then skip_space (i + 1) else i in
+        let first = skip_space first in
+        let last = trim_right source first last in
+        if first = last then None
+        else Some (anchor first (String.sub source first (last - first)))
+
+  let source_anchor (v: varinfo) = source_anchor_location v.vdecl
+
+  let is_ascii source first last =
+    let rec go i = i >= last || (Char.code source.[i] < 128 && go (i + 1)) in
+    go first
+
+  (** Columns of all CIL statements and instructions per source line. *)
+  let line_columns: (string * int, int list) Hashtbl.t Lazy.t = lazy (
+    let table = Hashtbl.create 113 in
+    let add (loc: location) =
+      if loc.line > 0 then
+        Hashtbl.replace table (loc.file, loc.line) (loc.column :: Option.value (Hashtbl.find_opt table (loc.file, loc.line)) ~default:[])
+    in
+    let visitor = object
+      inherit Cil.nopCilVisitor
+      method! vstmt s = add (CilLocation.get_stmtLoc s).loc; DoChildren (* statement, not expression, locations: as in location_location *)
+      method! vinst i = add (Cil.get_instrLoc i); SkipChildren
+    end
+    in
+    Cil.iterGlobals !Cilfacade.current_file (function
+        | GFun (fd, loc) -> add loc; ignore (Cil.visitCilFunction visitor fd)
+        | _ -> ()
+      );
+    table
+  )
+
+  (** Whether a standard location can be exported as a point: the boundary of the statement beginning there.
+      The preprocessor keeps the first token of each line in its original column, but tokens after a macro
+      expansion are shifted, so CIL columns of later statements on the line need not be original columns.
+      Hence only a location at the first token of its line is accepted, and only if all CIL statements
+      on that line share its column: then it denotes the boundary before that line's statement.
+      Lines with non-ASCII prefixes are rejected, because byte and character columns could disagree there. *)
+  let is_point_location (loc: location) =
+    match read_source loc.file with
+    | None -> false
+    | Some source ->
+      match line_bounds source loc.line with
+      | None -> false
+      | Some (first, last) ->
+        let start = first + loc.column - 1 in
+        let rec leading_space i = i >= start || (is_space source.[i] && leading_space (i + 1)) in
+        let columns = Option.value (Hashtbl.find_opt (Lazy.force line_columns) (loc.file, loc.line)) ~default:[] in
+        loc.column >= 1 && start < last && not (is_space source.[start]) && leading_space first
+        && is_ascii source first start && List.for_all (Int.equal loc.column) columns
+
+  let is_ident_char = function
+    | 'a'..'z' | 'A'..'Z' | '0'..'9' | '_' -> true
+    | _ -> false
+
+  (** Exact anchor of the unique call [fname(...)] between the location's start and end lines. *)
+  let call_anchor (loc: location) fname =
+    match read_source loc.file with
+    | None -> None
+    | Some source ->
+      let last_line = if loc.endLine >= loc.line then loc.endLine else loc.line in
+      match line_bounds source loc.line, line_bounds source last_line with
+      | Some (first, _), Some (_, last) ->
+        let n = String.length fname in
+        let rec skip_space i = if i < last && (is_space source.[i] || source.[i] = '\n') then skip_space (i + 1) else i in
+        let rec candidates i acc =
+          if i + n > last then List.rev acc
+          else
+            let acc =
+              if String.sub source i n = fname
+              && (i = 0 || not (is_ident_char source.[i - 1]))
+              && (let j = skip_space (i + n) in j < last && source.[j] = '(') then
+                i :: acc
+              else
+                acc
+            in
+            candidates (i + 1) acc
+        in
+        (* Find the parenthesis closing the one at [i], skipping string and character literals. *)
+        let rec close i depth =
+          if i >= String.length source then None
+          else
+            match source.[i] with
+            | '(' -> close (i + 1) (depth + 1)
+            | ')' when depth = 1 -> Some i
+            | ')' -> close (i + 1) (depth - 1)
+            | ('"' | '\'') as quote -> literal (i + 1) quote depth
+            | _ -> close (i + 1) depth
+        and literal i quote depth =
+          if i >= String.length source then None
+          else if source.[i] = '\\' then literal (i + 2) quote depth
+          else if source.[i] = quote then close (i + 1) depth
+          else literal (i + 1) quote depth
+        in
+        begin match candidates first [] with
+          | [start] ->
+            Option.map (fun stop ->
+                anchor start (String.sub source start (stop + 1 - start))
+              ) (close (skip_space (start + n)) 0)
+          | _ -> None
+        end
+      | _ -> None
 
   let object_bytes (v: varinfo) =
     try `Float (float_of_int (Cilfacade.bytesSizeOf v.vtype))
@@ -196,7 +319,16 @@ struct
     else if BatString.exists typ "mutex" then Some "mutex"
     else None
 
-  let entry ~task ~(ask: Queries.ask) =
+  (** Synchronization objects are not data regions: their library operations are neither plain nor atomic accesses. *)
+  let rec is_sync_type = function
+    | TNamed ({tname = "pthread_mutex_t" | "pthread_rwlock_t" | "pthread_cond_t" | "pthread_barrier_t" | "pthread_spinlock_t" | "pthread_once_t" | "sem_t"; _}, _) -> true
+    | TNamed ({ttype; _}, _) -> is_sync_type ttype
+    | TArray (t, _, _) -> is_sync_type t
+    | _ -> false
+
+  let is_sync_object (v: varinfo) = is_sync_type v.vtype
+
+  let entry ~task ~(ask: Queries.ask) ~threads ~points ~accesses ~thread_facts =
     let globals =
       List.filter_map (function
           | GVar (v, _, _) when not (Cil.isFunctionType v.vtype) -> Some v
@@ -218,6 +350,15 @@ struct
               | _ -> ()
             ) locks
       ) globals;
+    let accesses = List.filter_map (fun ((global, _, _) as access) ->
+        match Hashtbl.find_opt protected_vars global.vid, source_anchor global with
+        | Some _, _ -> Some access
+        | None, Some anchor ->
+          Hashtbl.replace protected_vars global.vid (global, anchor);
+          Some access
+        | None, None -> None
+      ) accesses
+    in
     let object_fields =
       Hashtbl.fold (fun _ (global, anchor) objects ->
           (id "object_" global, `O [
@@ -259,6 +400,15 @@ struct
             ("region", `String (id "region_" global));
           ]
         ) !protected
+      @ List.mapi (fun i (global, thread, kinds) ->
+          `O [
+            ("id", `String (Printf.sprintf "accesses_%d" (i + 1)));
+            ("predicate", `String "accesses"); ("during", `String "whole");
+            ("thread", `String thread); ("region", `String (id "region_" global));
+            ("kinds", `A (List.map (fun kind -> `String kind) kinds));
+          ]
+        ) accesses
+      @ thread_facts
     in
     let main_entry = Option.value (List.nth_opt (GobConfig.get_string_list "mainfun") 0) ~default:"main" in
     let metadata = Entry.concurrency_metadata ~task in
@@ -271,8 +421,8 @@ struct
               ("target", `String (target ()));
               ("flags", `A (List.map (fun flag -> `String flag) (GobConfig.get_string_list "pre.cppflags")));
             ]);
-          ("threads", `O [("main", `O [("kind", `String "main"); ("entry", `String main_entry)])]);
-          ("points", `O []); ("objects", `O object_fields); ("regions", `O region_fields);
+          ("threads", `O (("main", `O [("kind", `String "main"); ("entry", `String main_entry)]) :: threads));
+          ("points", `O points); ("objects", `O object_fields); ("regions", `O region_fields);
           ("locks", `O lock_fields); ("epochs", `O [("whole", `O [("kind", `String "whole")])]);
           ("facts", `A facts);
         ]);
@@ -308,6 +458,393 @@ struct
     lh
   )
 
+  let sanitize_id s =
+    String.map (function
+        | ('a'..'z' | 'A'..'Z' | '0'..'9' | '_') as c -> c
+        | _ -> '_'
+      ) s
+
+  module TH = Hashtbl.Make (ThreadIdDomain.Thread)
+
+  (** Source position of a point, as it appears in a standard location. *)
+  module Position =
+  struct
+    type t = string * int * int (* file, line, column *)
+    let of_loc (loc: location): t = (loc.file, loc.line, loc.column)
+  end
+
+  (** MHP information and must-held locks of each live context of each node.
+      The locks are globally unique (concrete) and exclusively held: read locks are excluded. *)
+  let node_states: (MHP.t * LockDomain.MustLockset.t) list NH.t Lazy.t = lazy (
+    let table = NH.create 113 in
+    LHT.iter (fun ((n, _) as lvar) local ->
+        if not (Spec.D.is_bot local) then (
+          let mhp: MHP.t = {
+            tid = R.ask_local lvar ~local CurrentThreadId;
+            created = R.ask_local lvar ~local CreatedThreads;
+            must_joined = R.ask_local lvar ~local MustJoinedThreads;
+          }
+          in
+          let locks = R.ask_local lvar ~local MustLockset in
+          NH.replace table n ((mhp, locks) :: Option.value (NH.find_opt table n) ~default:[])
+        )
+      ) lh;
+    table
+  )
+
+  let states_at n = Option.value (NH.find_opt (Lazy.force node_states) n) ~default:[]
+  let mhps_at n = List.map fst (states_at n)
+
+  (** Live statement nodes grouped by their statement location, for locations at which some node is exported.
+      Several nodes can share a line and column (e.g., a for loop's initialization, condition and increment):
+      a point denotes all of them, so facts must hold at all of them, including synthetic ones. *)
+  let position_nodes: (Position.t, location * Node.t list) Hashtbl.t Lazy.t = lazy (
+    let table = Hashtbl.create 113 in
+    NH.iter (fun n _ ->
+        match n with
+        | Statement s when mhps_at n <> [] ->
+          let position = Position.of_loc (CilLocation.get_stmtLoc s).loc in
+          let (loc, nodes) = Option.value (Hashtbl.find_opt table position) ~default:(None, []) in
+          let loc = match loc with
+            | Some _ -> loc
+            | None -> WitnessInvariant.location_location n
+          in
+          Hashtbl.replace table position (loc, n :: nodes)
+        | _ -> ()
+      ) (Lazy.force nh);
+    let exported = Hashtbl.create 113 in
+    Hashtbl.iter (fun position (loc, nodes) ->
+        Option.iter (fun loc ->
+            if Position.of_loc loc = position then
+              Hashtbl.replace exported position (loc, nodes)
+          ) loc
+      ) table;
+    exported
+  )
+
+  (** MHP information and must-held locks of each thread's visits to the nodes, soundly joined over the contexts
+      with that thread. Contexts with unknown thread may contain visits of any thread, so they are joined for all threads. *)
+  let thread_states nodes: (ThreadIdDomain.Thread.t * MHP.t * LockDomain.MustLockset.t) list =
+    let states = List.concat_map states_at nodes in
+    let unknown = List.exists (fun ((mhp: MHP.t), _) -> match mhp.tid with `Lifted _ -> false | _ -> true) states in
+    let tids = List.sort_uniq ThreadIdDomain.Thread.compare (List.filter_map (fun ((mhp: MHP.t), _) ->
+        match mhp.tid with `Lifted tid -> Some tid | _ -> None
+      ) states)
+    in
+    let join ((acc: MHP.t), acc_locks) ((mhp: MHP.t), locks): MHP.t * LockDomain.MustLockset.t = ({
+        tid = acc.tid;
+        created = ConcDomain.ThreadSet.join acc.created mhp.created;
+        must_joined = ConcDomain.FiniteMustThreadSet.join acc.must_joined mhp.must_joined; (* join of must set is intersection *)
+      }, LockDomain.MustLockset.join acc_locks locks) (* join of must set is intersection *)
+    in
+    List.filter_map (fun tid ->
+        let relevant = List.filter (fun ((mhp: MHP.t), _) ->
+            match mhp.tid with `Lifted tid' -> ThreadIdDomain.Thread.equal tid tid' | _ -> true
+          ) states
+        in
+        match relevant with
+        | [] -> None
+        | (mhp, locks) :: rest ->
+          let mhp_tid = if unknown then ThreadIdDomain.ThreadLifted.top () else `Lifted tid in
+          let (mhp, locks) = List.fold_left join ({mhp with tid = mhp_tid}, locks) rest in
+          Some (tid, mhp, locks)
+      ) tids
+
+  (** The unique thread create call at a thread ID's creation node, if it directly starts [entry]. *)
+  let thread_create_location (node: Node.t) (entry: varinfo) =
+    let rec is_entry = function
+      | CastE (_, _, e) -> is_entry e
+      | AddrOf (Var v, NoOffset) | Lval (Var v, NoOffset) -> CilType.Varinfo.equal v entry
+      | _ -> false
+    in
+    match node with
+    | Statement {skind = Instr instrs; _} ->
+      let creates = List.filter_map (function
+          | Call (_, Lval (Var f, NoOffset), args, loc, eloc) ->
+            begin match (LibraryFunctions.find f).special args with
+              | ThreadCreate {start_routine; multiple; _} -> Some (f, start_routine, multiple, Cilfacade.eloc_fallback ~eloc ~loc)
+              | _ -> None
+            end
+          | _ -> None
+        ) instrs
+      in
+      begin match creates with
+        | [(f, start_routine, false, loc)] when is_entry start_routine -> Some (f, loc)
+        | _ -> None
+      end
+    | _ -> None
+
+  (** An exportable position visited by an exported thread, with that thread's soundly joined
+      MHP information and must-held locks at all the position's nodes. *)
+  type candidate = {
+    loc: location;
+    nodes: Node.t list;
+    fundec: fundec;
+    thread_tid: ThreadIdDomain.Thread.t;
+    thread: string;
+    mhp: MHP.t;
+    locks: LockDomain.MustLockset.t;
+  }
+
+  let concurrency_details () =
+    let main_entry = Option.value (List.nth_opt (GobConfig.get_string_list "mainfun") 0) ~default:"main" in
+    let thread_fields = Hashtbl.create 17 in
+    let point_fields = Hashtbl.create 17 in
+
+    (* Thread selectors: a unique history thread ID whose creation chain consists of
+       direct thread create calls without creation indices denotes the first (instance 0)
+       creation at each site by its (unique) parent. Anything else is not exported. *)
+    let thread_ids: (string * varinfo) option TH.t = TH.create 17 in
+    let thread_id tid =
+      match TH.find_opt thread_ids tid with
+      | Some r -> r
+      | None ->
+        let r =
+          if not (ThreadIdDomain.Thread.is_unique tid) then None
+          else
+            match ThreadIdDomain.Thread.creation_chain tid with
+            | Some ((root, None) :: chain) when String.equal root.vname main_entry ->
+              let rec selectors parent entry acc = function
+                | [] -> Some (parent, entry, acc)
+                | (entry, Some (node, None)) :: rest ->
+                  begin match thread_create_location node entry with
+                    | None -> None
+                    | Some (create, loc) ->
+                      match Concurrency.call_anchor loc create.vname with
+                      | None -> None
+                      | Some site ->
+                        let id = sanitize_id (Printf.sprintf "%s_%s_%d_%d" parent entry.vname loc.line loc.column) in
+                        let selector = `O [
+                            ("kind", `String "spawn"); ("entry", `String entry.vname);
+                            ("parent", `String parent); ("site", site);
+                            ("instance", Concurrency.yaml_int 0);
+                          ]
+                        in
+                        selectors id entry ((id, selector) :: acc) rest
+                  end
+                | (_, Some (_, Some _)) :: _ (* creation index is a may-counter, not an ordinal *)
+                | (_, None) :: _ -> None
+              in
+              Option.map (fun (id, entry, selectors) ->
+                  List.iter (fun (id, selector) -> Hashtbl.replace thread_fields id selector) selectors;
+                  (id, entry)
+                ) (selectors "main" root [] chain)
+            | _ -> None
+        in
+        TH.replace thread_ids tid r;
+        r
+    in
+
+    (* A point at a location accepted by Concurrency.is_point_location. *)
+    let point ~thread (loc: location) nodes =
+      let id = sanitize_id (Printf.sprintf "%s_at_%d_%d" thread loc.line loc.column) in
+      let function_ = (Node.find_fundec (List.hd nodes)).svar.vname in
+      Hashtbl.replace point_fields id (`O [
+          ("thread", `String thread); ("side", `String "before");
+          ("location", `O [
+              ("file_name", `String loc.file); ("line", Concurrency.yaml_int loc.line);
+              ("column", Concurrency.yaml_int loc.column); ("function", `String function_);
+            ]);
+        ]);
+      id
+    in
+
+    (* Candidate points: exportable positions in a single function, for each exported thread visiting them,
+       with the MHP information and must-held locks of that thread's visits. *)
+    let candidates = Hashtbl.fold (fun _ (loc, nodes) acc ->
+        match List.sort_uniq CilType.Fundec.compare (List.map Node.find_fundec nodes) with
+        | [fundec] when Concurrency.is_point_location loc ->
+          List.fold_left (fun acc (tid, mhp, locks) ->
+              match thread_id tid with
+              | Some (thread, _) -> {loc; nodes; fundec; thread_tid = tid; thread; mhp; locks} :: acc
+              | None -> acc
+            ) acc (thread_states nodes)
+        | _ -> acc
+      ) (Lazy.force position_nodes) []
+    in
+    let compare_loc (a: location) (b: location) = compare (a.file, a.line, a.column) (b.file, b.line, b.column) in
+    let compare_candidate a b = match compare_loc a.loc b.loc with 0 -> String.compare a.thread b.thread | c -> c in
+    let candidates = List.sort compare_candidate candidates in
+    let candidate_point c = point ~thread:c.thread c.loc c.nodes in
+
+    (* Two candidates' visits are ordered by happens-before if Goblint's MHP information orders them
+       (thread creation and joins), or if both threads must exclusively hold a common concrete lock there. *)
+    let ordered a b =
+      let module Locks = LockDomain.MustLockset in
+      not (MHP.may_happen_in_parallel a.mhp b.mhp) ||
+      not (Locks.is_all a.locks || Locks.is_all b.locks || Locks.is_empty (Locks.join a.locks b.locks)) (* join of must sets is intersection *)
+    in
+    let not_mhp_facts = Hashtbl.create 17 in
+    let add_not_mhp a b =
+      let (a, b) = if compare_candidate a b <= 0 then (a, b) else (b, a) in
+      Hashtbl.replace not_mhp_facts (candidate_point a, candidate_point b) (a, b)
+    in
+
+    (* must_joined: the first point (in source order) of each thread at which a thread is must-joined. *)
+    let joined = Hashtbl.create 17 in
+    List.iter (fun c ->
+        ConcDomain.FiniteMustThreadSet.iter (fun ft ->
+            let target = ThreadIdDomain.Thread ft in
+            if not (ThreadIdDomain.Thread.equal target c.thread_tid) then
+              match thread_id target with
+              | Some (target_id, entry) when not (Hashtbl.mem joined (c.thread, target_id)) ->
+                Hashtbl.replace joined (c.thread, target_id) (c, target, entry)
+              | _ -> ()
+          ) c.mhp.must_joined
+      ) candidates;
+    let joined = List.sort (fun (a, _) (b, _) -> compare a b) (Hashtbl.fold (fun ids x acc -> (ids, x) :: acc) joined []) in
+    let must_joined_facts = ref [] in
+    List.iter (fun ((_, target_id), (c, target, entry)) ->
+        must_joined_facts := (candidate_point c, target_id) :: !must_joined_facts;
+        (* not_mhp: the first point of the joined thread in its entry function and the joined point. *)
+        let start = List.find_opt (fun s ->
+            ThreadIdDomain.Thread.equal s.thread_tid target && CilType.Varinfo.equal s.fundec.svar entry
+          ) candidates
+        in
+        match start with
+        | Some start when ordered start c -> add_not_mhp start c
+        | _ -> ()
+      ) joined;
+
+    (* Access events are recorded per node (target of the accessing edge), not per thread. *)
+    let event_nodes = NH.create 113 in
+    NH.iter (fun u _ ->
+        NH.replace event_nodes u ();
+        List.iter (fun (_, v) -> NH.replace event_nodes v ()) (FileCfg.Cfg.next u)
+      ) (Lazy.force node_states);
+    let node_events = NH.create 113 in
+    NH.iter (fun v () ->
+        let preds = List.map snd (FileCfg.Cfg.prev v) in
+        let local = match List.find_opt (fun n -> states_at n <> []) (v :: preds) with
+          | Some n -> R.local_node n
+          | None -> Spec.D.bot ()
+        in
+        let events = R.ask_local_node v ~local MayAccessed in
+        if not (AccessDomain.EventSet.is_empty events) then
+          NH.replace node_events v (events, preds)
+      ) event_nodes;
+    let file_globals = Hashtbl.create 17 in
+    List.iter (function
+        | GVar (v, _, _) when not (Cil.isFunctionType v.vtype) && not (Concurrency.is_sync_object v) ->
+          Hashtbl.replace file_globals v.vid ()
+        | _ -> ()
+      ) !Cilfacade.current_file.globals;
+
+    (* not_mhp: pairs of candidates of different threads whose statements may access a common global of the
+       file, at least one of them writing it, if their visits are ordered. The statements' accesses are the
+       events at the successors of their nodes: an over-approximation that only selects the pairs. *)
+    let candidate_accesses c =
+      let table = Hashtbl.create 7 in
+      List.iter (fun n ->
+          List.iter (fun (_, v) ->
+              match NH.find_opt node_events v with
+              | Some ((`Lifted _ as events), _) ->
+                AccessDomain.EventSet.iter (fun ({var_opt; kind; _}: AccessDomain.Event.t) ->
+                    match kind, var_opt with
+                    | (Read | Write | Free), Some global when Hashtbl.mem file_globals global.vid ->
+                      let write = match kind with Read -> false | _ -> true in
+                      Hashtbl.replace table global.vid (write || Option.value (Hashtbl.find_opt table global.vid) ~default:false)
+                    | _ -> ()
+                  ) events
+              | _ -> ()
+            ) (FileCfg.Cfg.next n)
+        ) c.nodes;
+      table
+    in
+    let accessing = List.filter_map (fun c ->
+        let accesses = candidate_accesses c in
+        if Hashtbl.length accesses = 0 then None else Some (c, accesses)
+      ) candidates
+    in
+    let rec add_conflicting = function
+      | [] -> ()
+      | (a, accesses_a) :: rest ->
+        List.iter (fun (b, accesses_b) ->
+            let conflicting = Hashtbl.fold (fun vid write_a conflicting ->
+                conflicting || match Hashtbl.find_opt accesses_b vid with
+                | Some write_b -> write_a || write_b
+                | None -> false
+              ) accesses_a false
+            in
+            if not (String.equal a.thread b.thread) && conflicting && ordered a b then
+              add_not_mhp a b
+          ) rest;
+        add_conflicting rest
+    in
+    add_conflicting accessing;
+
+    let not_mhp_facts = List.sort (fun (_, (a, b)) (_, (a', b')) ->
+        match compare_candidate a a' with 0 -> compare_candidate b b' | c -> c
+      ) (Hashtbl.fold (fun ids x acc -> (ids, x) :: acc) not_mhp_facts [])
+    in
+    let thread_facts =
+      List.mapi (fun i (at, thread) ->
+          `O [
+            ("id", `String (Printf.sprintf "must_joined_%d" (i + 1)));
+            ("predicate", `String "must_joined"); ("during", `String "whole");
+            ("at", `String at); ("thread", `String thread);
+          ]
+        ) (List.rev !must_joined_facts)
+      @ List.mapi (fun i ((left, right), _) ->
+          `O [
+            ("id", `String (Printf.sprintf "not_mhp_%d" (i + 1)));
+            ("predicate", `String "not_mhp"); ("during", `String "whole");
+            ("left", `String left); ("right", `String right);
+          ]
+        ) not_mhp_facts
+    in
+
+    (* accesses: may-access kinds of each exported non-main thread to each global of the file.
+       All events at a node are attributed to every thread reaching it or one of its predecessors
+       (whose edge may lead into a dead state), and events at nodes with unknown thread to all threads. *)
+    let events_of_thread = TH.create 17 in
+    let events_of_unknown = ref [] in
+    NH.iter (fun v (events, preds) ->
+        let tids = List.concat_map (fun n -> List.map (fun (mhp: MHP.t) -> mhp.tid) (mhps_at n)) (v :: preds) in
+        List.iter (function
+            | `Lifted tid -> TH.replace events_of_thread tid (events :: Option.value (TH.find_opt events_of_thread tid) ~default:[])
+            | `Top | `Bot -> events_of_unknown := events :: !events_of_unknown
+          ) tids
+      ) node_events;
+    let accesses = TH.fold (fun tid events acc ->
+        match thread_id tid with
+        | Some (thread, _) when not (ThreadIdDomain.Thread.is_main tid) ->
+          let kinds = Hashtbl.create 7 in
+          let valid = List.for_all (fun events ->
+              match events with
+              | `Top -> false
+              | `Lifted _ ->
+                AccessDomain.EventSet.for_all (fun ({var_opt; offs_opt; kind; atomic}: AccessDomain.Event.t) ->
+                    match kind, var_opt, offs_opt with
+                    | (Read | Write | Free), None, _ | (Read | Write | Free), _, None -> false (* unknown pointer may access any global *)
+                    | (Read | Write | Free), Some global, Some _ ->
+                      if Hashtbl.mem file_globals global.vid then (
+                        let access_kind = match kind, atomic with
+                          | Read, false -> "read"
+                          | Read, true -> "atomic_read"
+                          | Write, false -> "write"
+                          | Write, true -> "atomic_write"
+                          | _, _ -> "end_lifetime"
+                        in
+                        let global_kinds = Option.value (Hashtbl.find_opt kinds global.vid) ~default:(global, []) in
+                        Hashtbl.replace kinds global.vid (global, access_kind :: snd global_kinds)
+                      );
+                      true
+                    | (Call | Spawn), _, _ -> true
+                  ) events
+            ) (events @ !events_of_unknown)
+          in
+          if valid then
+            Hashtbl.fold (fun _ (global, kinds) acc -> (global, thread, List.sort_uniq String.compare kinds) :: acc) kinds acc
+          else
+            acc
+        | _ -> acc
+      ) events_of_thread []
+    in
+    let accesses = List.sort (fun (g1, t1, _) (g2, t2, _) -> compare (t1, g1.vname) (t2, g2.vname)) accesses in
+    let sorted table = List.sort (fun (a, _) (b, _) -> String.compare a b) (Hashtbl.fold (fun id value xs -> (id, value) :: xs) table []) in
+    (sorted thread_fields, sorted point_fields, accesses, thread_facts)
+
   let write () =
     let input_files = GobConfig.get_string_list "files" in
     let data_model = match GobConfig.get_string "exp.architecture" with
@@ -335,7 +872,7 @@ struct
         | (`Lifted _) as es ->
           let lvals = AccessDomain.EventSet.fold (fun e lvals ->
               match e with
-              | {var_opt = Some var; offs_opt = Some offs; kind = Write} ->
+              | {var_opt = Some var; offs_opt = Some offs; kind = Write; _} ->
                 Lval.Set.add (Var var, offs) lvals
               | _ ->
                 lvals
@@ -351,7 +888,7 @@ struct
             |> Seq.fold_left AccessDomain.EventSet.union (AccessDomain.EventSet.empty ())
             |> fun es -> AccessDomain.EventSet.fold (fun e lvals ->
                 match e with
-                | {var_opt = Some var; offs_opt = Some offs; kind = Read} ->
+                | {var_opt = Some var; offs_opt = Some offs; kind = Read; _} ->
                   Lval.Set.add (Var var, offs) lvals
                 | _ ->
                   lvals
@@ -597,7 +1134,8 @@ struct
     let yaml_entries = List.rev_map YamlWitnessType.Entry.to_yaml entries in (* reverse to make entries in file in the same order as generation messages *)
     let yaml_entries =
       if entry_type_enabled Concurrency.entry_type then
-        yaml_entries @ [Concurrency.entry ~task ~ask:{Queries.f = R.ask_global}]
+        let threads, points, accesses, thread_facts = concurrency_details () in
+        yaml_entries @ [Concurrency.entry ~task ~ask:{Queries.f = R.ask_global} ~threads ~points ~accesses ~thread_facts]
       else
         yaml_entries
     in

@@ -8,13 +8,14 @@ struct
   type t = {
     var_opt: CilType.Varinfo.t option; (** Access varinfo (unknown if None). *)
     offs_opt: CilType.Offset.t option; (** Access offset (unknown if None). *)
-    kind: AccessKind.t
+    kind: AccessKind.t;
+    atomic: bool;
   } [@@deriving eq, ord, hash]
 
   let name () = "accessevent"
 
-  let pretty () ({var_opt; offs_opt; kind}: t) =
-    dprintf "{var_opt=%a, offs_opt=%a; kind=%a}" (docOpt (CilType.Varinfo.pretty ())) var_opt (docOpt (CilType.Offset.pretty ())) offs_opt AccessKind.pretty kind
+  let pretty () ({var_opt; offs_opt; kind; atomic}: t) =
+    dprintf "{var_opt=%a, offs_opt=%a; kind=%a; atomic=%B}" (docOpt (CilType.Varinfo.pretty ())) var_opt (docOpt (CilType.Offset.pretty ())) offs_opt AccessKind.pretty kind atomic
 
   include Printable.SimplePretty (
     struct
