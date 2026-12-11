@@ -60,8 +60,7 @@ struct
   let contexts x = `Right x
 
   (* from Basetype.Variables *)
-  let var_id = show
-  let node _ = MyCFG.Function Cil.dummyFunDec
+  let var_id = show  let node _ = MyCFG.Function Cil.dummyFunDec
   let pretty_trace = pretty
   let is_write_only = function
     | `Left x -> V.is_write_only x
@@ -471,9 +470,9 @@ module type SpecSys =
 sig
   module Spec: Spec
   module EQSys: Goblint_constraint.ConstrSys.DemandGlobConstrSys with module LVar = VarF (Spec.C)
-                               and module GVar = GVarF (Spec.V)
-                               and module D = Spec.D
-                               and module G = GVarG (Spec.G) (Spec.C)
+                                                                  and module GVar = GVarF (Spec.V)
+                                                                  and module D = Spec.D
+                                                                  and module G = GVarG (Spec.G) (Spec.C)
   module LHT: BatHashtbl.S with type key = EQSys.LVar.t
   module GHT: BatHashtbl.S with type key = EQSys.GVar.t
 end
