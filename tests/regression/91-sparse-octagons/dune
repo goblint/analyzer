@@ -1,0 +1,4 @@
+(cram
+ (alias runaprontest)
+ (enabled_if %{lib-available:apron})
+ (deps 11-witness-equalities.c))
