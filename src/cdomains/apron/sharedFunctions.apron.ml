@@ -41,11 +41,6 @@ let int_of_scalar ?(scalewith=Z.one) ?round (scalar: Scalar.t) =
     | _ ->
       failwith ("int_of_scalar: unsupported: " ^ Scalar.show scalar)
 
-let int_of_coeff ?scalewith ?round (coeff: Coeff.union_5) =
-  match coeff with
-  | Scalar scalar -> int_of_scalar ?scalewith ?round scalar
-  | Interval _ -> None
-
 module type ConvertArg =
 sig
   val allow_global: bool
@@ -267,76 +262,6 @@ struct
     let texpr1' = Binop (Sub, texpr1_plus, texpr1_minus, Int, Near) in
     Tcons1.make (Texpr1.of_expr env texpr1') typ
 
-end
-
-(** Export an Apron constraint with integer coefficients by clearing denominators. *)
-module ConstraintOfApron =
-struct
-  exception Unsupported_Linexpr1
-
-  let int_of_coeff_warn ~scalewith coeff =
-    match int_of_coeff ~scalewith coeff with
-    | Some i -> i
-    | None ->
-      M.warn ~category:Analyzer "Invariant Apron: coefficient is not int: %a" Coeff.pretty coeff;
-      raise Unsupported_Linexpr1
-
-  let lcm_den linexpr1 =
-    let exception UnsupportedScalar
-    in
-    let frac_of_scalar scalar =
-      if Scalar.is_infty scalar <> 0 then (* infinity means unbounded *)
-        None
-      else match scalar with
-        | Float f -> if Stdlib.Float.is_integer f then Some (Q.of_float f) else None
-        | Mpqf f -> Some (Z_mlgmpidl.q_of_mpqf f)
-        | _ -> raise UnsupportedScalar
-    in
-    let extract_den (c:Coeff.union_5) =
-      match c with
-      | Scalar c -> BatOption.map Q.den (frac_of_scalar c)
-      | _ -> None
-    in
-    let lcm_denom = ref (BatOption.default Z.one (extract_den (Linexpr1.get_cst linexpr1))) in
-    let lcm_coeff (c:Coeff.union_5) _ =
-      match (extract_den c) with
-      | Some z -> lcm_denom := Z.lcm z !lcm_denom
-      | _      -> ()
-    in
-    try
-      Linexpr1.iter lcm_coeff linexpr1; !lcm_denom
-    with UnsupportedScalar -> Z.one
-
-  let of_lincons1 lincons1 =
-    try
-      let linexpr1 = Lincons1.get_linexpr1 lincons1 in
-      let integer = int_of_coeff_warn ~scalewith:(lcm_den linexpr1) in
-      let cst = Linexpr1.get_cst linexpr1 in
-      let constant = if Coeff.is_zero cst then Z.zero else integer cst in
-      let terms = ref [] in
-      Linexpr1.iter (fun c v ->
-          if not (Coeff.is_zero c) then terms := (integer c, v) :: !terms
-        ) linexpr1;
-      let comparison: LinearConstraint.comparison =
-        match Lincons1.get_typ lincons1 with
-        | EQ -> Eq
-        | SUPEQ -> Ge
-        | SUP -> Gt
-        | DISEQ -> Ne
-        | EQMOD _ -> raise Unsupported_Linexpr1
-      in
-      Some LinearConstraint.{terms = List.rev !terms; constant; comparison}
-    with
-      Unsupported_Linexpr1 -> None
-
-  let invariant_constraints invariant ~include_one_var ~include_equalities d =
-    (* Filter after the domain's simplifications, e.g. octagons combine opposite inequalities into an equality. *)
-    invariant d
-    |> List.to_seq
-    |> Seq.filter (fun c ->
-        (include_one_var || Lincons1.num_vars c >= 2) && (include_equalities || Lincons1.get_typ c <> EQ)
-      )
-    |> Seq.filter_map of_lincons1
 end
 
 module Convert = ApronOfCil
