@@ -2873,7 +2873,8 @@
                 "enum": [
                   "invariant_set",
                   "violation_sequence",
-                  "ghost_instrumentation"
+                  "ghost_instrumentation",
+                  "x_c2rust_concurrency"
                 ]
               },
               "default": [

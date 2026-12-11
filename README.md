@@ -1,4 +1,21 @@
 # Goblint
+
+## C-to-Rust concurrency witness extension
+
+Goblint can export the proposed `x_c2rust_concurrency` extension alongside its
+normal SV-COMP YAML 2.1 invariant entries:
+
+```sh
+./goblint --enable witness.yaml.enabled \
+  --set 'witness.yaml.entry-types[*]' x_c2rust_concurrency program.c
+```
+
+The initial exporter emits `protects` facts for whole global objects when the
+mutex analysis proves one concrete, zero-offset mutex protects every concurrent
+read and write. It deliberately omits unsupported predicates and imprecise or
+interior locks; omission means unknown. Existing witness output is unchanged
+unless the extension entry type is requested.
+Use `entry-types[+]` instead to append it to ordinary invariant entries.
 [![GitHub release status](https://img.shields.io/github/v/release/goblint/analyzer)](https://github.com/goblint/analyzer/releases)
 [![opam package status](https://badgen.net/opam/v/goblint)](https://opam.ocaml.org/packages/goblint)
 [![Zenodo DOI](https://zenodo.org/badge/2066905.svg)](https://zenodo.org/badge/latestdoi/2066905)

@@ -125,6 +125,9 @@ struct
       ghost_variables = variables;
       ghost_updates = location_updates;
     }
+
+  let concurrency_metadata ~task =
+    metadata ~format_version:YamlWitnessVersion.v2_1 ~task ()
 end
 
 let yaml_entries_to_file yaml_entries file =
@@ -142,6 +145,139 @@ let entry_type_enabled entry_type =
 
 let invariant_type_enabled invariant_type =
   List.mem invariant_type (GobConfig.get_string_list "witness.yaml.invariant-types")
+
+module Concurrency =
+struct
+  let entry_type = "x_c2rust_concurrency"
+
+  let yaml_int x = `Float (float_of_int x)
+
+  let target () =
+    match GobConfig.get_string "exp.architecture" with
+    | "64bit" -> "x86_64-linux-gnu"
+    | "32bit" -> "i686-linux-gnu"
+    | architecture -> architecture
+
+  let source_anchor (v: varinfo) =
+    let loc = v.vdecl in
+    try
+      let source = BatFile.with_file_in loc.file BatIO.read_all in
+      let rec line_start offset remaining =
+        if remaining <= 1 then offset
+        else
+          match String.index_from_opt source offset '\n' with
+          | Some newline -> line_start (newline + 1) (remaining - 1)
+          | None -> raise Not_found
+      in
+      let first = line_start 0 loc.line in
+      let last = Option.value (String.index_from_opt source first '\n') ~default:(String.length source) in
+      let rec skip_space i =
+        if i < last && (source.[i] = ' ' || source.[i] = '\t') then skip_space (i + 1) else i
+      in
+      let first = skip_space first in
+      if first = last then None
+      else Some (`O [
+          ("offset", yaml_int first);
+          ("text", `String (String.sub source first (last - first)));
+        ])
+    with Sys_error _ | Invalid_argument _ | Not_found ->
+      M.warn_noloc ~category:Witness "cannot construct source anchor for concurrency witness object %s" v.vname;
+      None
+
+  let object_bytes (v: varinfo) =
+    try `Float (float_of_int (Cilfacade.bytesSizeOf v.vtype))
+    with Cil.SizeOfError _ -> `Null
+
+  let id prefix (v: varinfo) = prefix ^ v.vname
+
+  let lock_kind (v: varinfo) =
+    let typ = CilType.Typ.show v.vtype in
+    if BatString.exists typ "rwlock" then Some "rwlock"
+    else if BatString.exists typ "mutex" then Some "mutex"
+    else None
+
+  let entry ~task ~(ask: Queries.ask) =
+    let globals =
+      List.filter_map (function
+          | GVar (v, _, _) when not (Cil.isFunctionType v.vtype) -> Some v
+          | _ -> None
+        ) !Cilfacade.current_file.globals
+    in
+    let protected = ref [] in
+    let protected_vars = Hashtbl.create 17 in
+    let lock_vars = Hashtbl.create 17 in
+    List.iter (fun global ->
+        let locks = ask.f (MustProtectingLocks {global; kind = Queries.ProtectionKind.ReadWrite}) in
+        if not (LockDomain.MustLockset.is_all locks) then
+          LockDomain.MustLockset.iter (fun (lock, offset) ->
+              match offset, source_anchor global, source_anchor lock, lock_kind lock with
+              | `NoOffset, Some global_anchor, Some lock_anchor, Some kind ->
+                Hashtbl.replace lock_vars lock.vid (lock, lock_anchor, kind);
+                Hashtbl.replace protected_vars global.vid (global, global_anchor);
+                protected := (global, global_anchor, lock) :: !protected
+              | _ -> ()
+            ) locks
+      ) globals;
+    let object_fields =
+      Hashtbl.fold (fun _ (global, anchor) objects ->
+          (id "object_" global, `O [
+              ("kind", `String "global"); ("name", `String global.vname);
+              ("site", anchor); ("instances", `String "one");
+              ("bytes", object_bytes global);
+            ]) :: objects
+        ) protected_vars []
+      @ Hashtbl.fold (fun _ (lock, anchor, _) objects ->
+          (id "lock_object_" lock, `O [
+              ("kind", `String "global"); ("name", `String lock.vname);
+              ("site", anchor); ("instances", `String "one");
+              ("bytes", object_bytes lock);
+            ]) :: objects
+        ) lock_vars []
+    in
+    let region_fields =
+      Hashtbl.fold (fun _ (global, _) regions ->
+          (id "region_" global, `O [
+              ("object", `String (id "object_" global));
+              ("offset", yaml_int 0); ("length", `Null);
+            ]) :: regions
+        ) protected_vars []
+    in
+    let lock_fields =
+      Hashtbl.fold (fun _ (lock, _, kind) locks ->
+          (id "lock_" lock, `O [
+              ("object", `String (id "lock_object_" lock));
+              ("kind", `String kind);
+            ]) :: locks
+        ) lock_vars []
+    in
+    let facts =
+      List.mapi (fun i (global, _, lock) ->
+          `O [
+            ("id", `String (Printf.sprintf "protects_%d" (i + 1)));
+            ("predicate", `String "protects"); ("during", `String "whole");
+            ("lock", `String (id "lock_" lock));
+            ("region", `String (id "region_" global));
+          ]
+        ) !protected
+    in
+    let main_entry = Option.value (List.nth_opt (GobConfig.get_string_list "mainfun") 0) ~default:"main" in
+    let metadata = Entry.concurrency_metadata ~task in
+    `O [
+      ("entry_type", `String entry_type);
+      ("metadata", YamlWitnessType.Metadata.to_yaml metadata);
+      ("content", `O [
+          ("extension_version", `String "0.2");
+          ("compilation", `O [
+              ("target", `String (target ()));
+              ("flags", `A (List.map (fun flag -> `String flag) (GobConfig.get_string_list "pre.cppflags")));
+            ]);
+          ("threads", `O [("main", `O [("kind", `String "main"); ("entry", `String main_entry)])]);
+          ("points", `O []); ("objects", `O object_fields); ("regions", `O region_fields);
+          ("locks", `O lock_fields); ("epochs", `O [("whole", `O [("kind", `String "whole")])]);
+          ("facts", `A facts);
+        ]);
+    ]
+end
 
 module Make (R: ResultQuery.SpecSysSol2) =
 struct
@@ -182,6 +318,12 @@ struct
     let specification = Option.map (fun (module Task: Svcomp.Task) ->
         Svcomp.Specification.to_string Task.specification
       ) !Svcomp.task
+    in
+    let specification =
+      match specification with
+      | None when entry_type_enabled Concurrency.entry_type ->
+        Some "CHECK( init(main()), LTL(G ! data-race) )"
+      | specification -> specification
     in
     let task = Entry.task ~input_files ~data_model ~specification in
 
@@ -440,6 +582,9 @@ struct
       |> Seq.fold_left (fun acc v -> Some (BatOption.map_default (YamlWitnessVersion.join v) v acc)) None
       |> Option.map YamlWitnessVersion.show
     in
+    let common_format_version =
+      if entry_type_enabled Concurrency.entry_type then Some "2.1" else common_format_version
+    in
     let entries =
       match common_format_version with
       | Some common_format_version ->
@@ -450,6 +595,12 @@ struct
     in
 
     let yaml_entries = List.rev_map YamlWitnessType.Entry.to_yaml entries in (* reverse to make entries in file in the same order as generation messages *)
+    let yaml_entries =
+      if entry_type_enabled Concurrency.entry_type then
+        yaml_entries @ [Concurrency.entry ~task ~ask:{Queries.f = R.ask_global}]
+      else
+        yaml_entries
+    in
 
     M.msg_group Info ~category:Witness "witness generation summary" [
       (Pretty.dprintf "location invariants: %d" !cnt_location_invariant, None);
