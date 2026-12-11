@@ -59,10 +59,10 @@ let exp_of_constraint ~to_varinfo ~pretty_var (constraint_: 'var LinearConstrain
         let negate, c = signed_constant coeff in
         negate, BinOp (Mult, c, var, longlong)
     | None ->
-      Messages.warn ~category:Analyzer "Invariant Apron: cannot convert to cil var: %a" pretty_var v;
+      Messages.warn ~category:Analyzer "Cannot export relational invariant: no C variable corresponds to %a" pretty_var v;
       raise Unrepresentable
     | Some _ ->
-      Messages.warn ~category:Analyzer "Invariant Apron: cannot convert to cil var in overflow preserving manner: %a" pretty_var v;
+      Messages.warn ~category:Analyzer "Cannot export relational invariant: not all values of %a fit in signed long long" pretty_var v;
       raise Unrepresentable
   in
   let sum = function
