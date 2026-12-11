@@ -233,7 +233,9 @@ jobs:
           ruby scripts/update_suite.rb group apron2 -s
 
       - name: Test apron octagon regression # skipped by default but CI has apron, so explicitly test group (which ignores skipping -- it's now a feature!)
-        run: ruby scripts/update_suite.rb group octagon -s
+        run: |
+          ruby scripts/update_suite.rb group octagon -s
+          ruby scripts/update_suite.rb group sparse-octagons -s
 
       - name: Test apron affeq regression # skipped by default but CI has apron, so explicitly test group (which ignores skipping -- it's now a feature!)
         run: ruby scripts/update_suite.rb group affeq -s
