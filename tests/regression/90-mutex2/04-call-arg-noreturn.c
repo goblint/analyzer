@@ -14,7 +14,6 @@ void *t_fun(void *arg) {
 int main(void) {
   pthread_t id;
   pthread_create(&id, NULL, t_fun, NULL);
-  int *p = &g;
-  spin(*p); // RACE!
+  spin(g); // RACE!
   return 0;
 }
