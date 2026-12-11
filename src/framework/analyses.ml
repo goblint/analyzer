@@ -256,12 +256,15 @@ sig
   val special : (D.t, G.t, C.t, V.t) man -> lval option -> varinfo -> exp list -> D.t
 
   (** For a function call "lval = f(args)" or "f(args)",
-      [enter] returns a caller state, and the initial state of the callee.
+      [enter] returns pairs of a caller state and the initial state of the callee.
       In [enter], the caller state can usually be returned unchanged, as [combine_env] and [combine_assign] (below)
       will compute the caller state after the function call, given the return state of the callee
 
+      Events emitted in [enter] are applied to each returned caller state,
+      in the caller context. The function expression is passed before the callee fundec.
+
       Should {e not} raise {!Deadcode}. *)
-  val enter   : (D.t, G.t, C.t, V.t) man -> lval option -> fundec -> exp list -> (D.t * D.t) list
+  val enter   : (D.t, G.t, C.t, V.t) man -> lval option -> exp -> fundec -> exp list -> (D.t * D.t) list
 
   (* Combine is split into two steps: *)
 
@@ -438,7 +441,7 @@ struct
   let return man (exp:exp option) (f:fundec) =
     man.local
 
-  let enter man (lval: lval option) (f:fundec) (args:exp list) =
+  let enter man (lval: lval option) fexp (f:fundec) (args:exp list) =
     [man.local, man.local]
 
   let combine_env man (lval:lval option) fexp (f:fundec) (args:exp list) fc au (f_ask: Queries.ask) =

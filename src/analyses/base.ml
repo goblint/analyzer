@@ -2229,7 +2229,7 @@ struct
     let new_weak = WeakUpdates.join st.weak (WeakUpdates.of_list reachable_other_copies) in
     {st' with cpa = new_cpa; weak = new_weak}
 
-  let enter man lval fn args : (D.t * D.t) list =
+  let enter man lval fexp fn args : (D.t * D.t) list =
     [man.local, make_entry man fn args]
 
 

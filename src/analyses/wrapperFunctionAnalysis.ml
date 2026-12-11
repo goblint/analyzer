@@ -64,7 +64,7 @@ struct
 
   (* transfer functions *)
 
-  let enter man (lval: lval option) (f:fundec) (args:exp list) : (D.t * D.t) list =
+  let enter man (lval: lval option) fexp (f:fundec) (args:exp list) : (D.t * D.t) list =
     let wrapper_node, counter = man.local in
     let new_wrapper_node =
       if Hashtbl.mem wrappers f.svar.vname then

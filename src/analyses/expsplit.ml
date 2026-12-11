@@ -39,7 +39,7 @@ struct
   let branch man (exp:exp) (tv:bool) =
     emit_splits_man man
 
-  let enter man (lval: lval option) (f:fundec) (args:exp list) =
+  let enter man (lval: lval option) fexp (f:fundec) (args:exp list) =
     [man.local, man.local]
 
   let body man (f:fundec) =

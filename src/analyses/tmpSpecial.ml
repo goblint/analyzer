@@ -26,7 +26,7 @@ struct
     (* Invalidate all entrys from the map that are possibly written by the assignment *)
     invalidate (Analyses.ask_of_man man) (mkAddrOf lval) man.local
 
-  let enter man (lval: lval option) (f:fundec) (args:exp list) : (D.t * D.t) list =
+  let enter man (lval: lval option) fexp (f:fundec) (args:exp list) : (D.t * D.t) list =
     (* For now we only track relationships intraprocedurally. *)
     [man.local, D.bot ()]
 

@@ -105,7 +105,7 @@ struct
     reg
 
 
-  let enter man (lval: lval option) (fundec:fundec) (args:exp list) : (D.t * D.t) list =
+  let enter man (lval: lval option) fexp (fundec:fundec) (args:exp list) : (D.t * D.t) list =
     let rec fold_right2 f xs ys r =
       match xs, ys with
       | x::xs, y::ys -> f x y (fold_right2 f xs ys r)

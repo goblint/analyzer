@@ -528,21 +528,27 @@ struct
     let d = do_emits man !emits d q in
     if q then raise Deadcode else d
 
-  let enter (man:(D.t, G.t, C.t, V.t) man) r f a =
+  let enter (man:(D.t, G.t, C.t, V.t) man) r fexp f a =
     let spawns = ref [] in
     let sides  = ref [] in
-    let man'' = outer_man "enter" ~spawns ~sides man in
+    let emits = ref [] in
+    let man'' = outer_man "enter" ~spawns ~sides ~emits man in
     let f (n,(module S:MCPSpec),d) =
       let man' : (S.D.t, S.G.t, S.C.t, S.V.t) man = inner_man "enter" man'' n d in
       try
-        map (fun (c,d) -> ((n, Obj.repr c), (n, Obj.repr d))) @@ S.enter man' r f a
+        map (fun (c,d) -> ((n, Obj.repr c), (n, Obj.repr d))) @@ S.enter man' r fexp f a
       with Deadcode ->
         failwith (Printf.sprintf "Deadcode in %s enter" (S.name ()))
     in
     let css = map f @@ spec_list man.local in
     do_sideg man !sides;
     do_spawns man !spawns;
-    map (fun xs -> (topo_sort_an @@ map fst xs, topo_sort_an @@ map snd xs)) @@ n_cartesian_product css
+    map (fun xs ->
+        let caller = topo_sort_an @@ map fst xs in
+        let callee = topo_sort_an @@ map snd xs in
+        (* Enter events concern evaluation of the call in the caller context. *)
+        (do_emits man !emits caller false, callee)
+      ) @@ n_cartesian_product css
 
   let combine_env (man:(D.t, G.t, C.t, V.t) man) r fe f a fc fd f_ask =
     let spawns = ref [] in

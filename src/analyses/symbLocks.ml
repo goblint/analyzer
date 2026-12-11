@@ -45,7 +45,7 @@ struct
     let rm list acc = List.fold_left (Fun.flip D.remove_var) acc list in
     rm fundec.slocals (rm fundec.sformals man.local)
 
-  let enter man lval f args = [(man.local,man.local)]
+  let enter man lval fexp f args = [(man.local,man.local)]
   let combine_env man lval fexp f args fc au f_ask = au
   let combine_assign man lval fexp f args fc st2 f_ask = man.local
 

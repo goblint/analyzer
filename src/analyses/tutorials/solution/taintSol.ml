@@ -126,7 +126,7 @@ struct
       [enter] returns a caller state, and the initial state of the callee.
       In [enter], the caller state can usually be returned unchanged, as [combine_env] and [combine_assign] (below)
       will compute the caller state after the function call, given the return state of the callee. *)
-  let enter man (caller_state: D.t) (lval: lval option) (f:fundec) (args:exp list) : D.t =
+  let enter man (caller_state: D.t) (lval: lval option) fexp (f:fundec) (args:exp list) : D.t =
     (* Create list of (formal, actual_exp)*)
     let zipped = List.combine f.sformals args in
     (* TODO: For the initial callee_state, collect formal parameters where the actual is tainted. *)
