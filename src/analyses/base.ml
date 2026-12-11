@@ -2377,10 +2377,10 @@ struct
     |> Seq.fold_left SizeDomain.join (SizeDomain.bot ())
 
   let special man (lv:lval option) (f: varinfo) (args: exp list) =
-    let invalidate_ret_lv st =
+    let assign_unknown_ret_lv st =
       Option.map_default (fun lv ->
-        if M.tracing then M.tracel "invalidate" "Invalidating lhs %a for function call %s" d_plainlval lv f.vname;
-        invalidate ~must:true ~deep:false ~man st [Cil.mkAddrOrStartOf lv]
+          set_savetop ~man st (eval_lv ~man st lv)
+            (Cilfacade.typeOfLval lv) (VD.top ())
         ) st lv
     in
     let addr_type_of_exp exp =
@@ -2712,7 +2712,7 @@ struct
       Option.map_default (fun lv -> set ~man st (eval_lv ~man st lv) (Cilfacade.typeOfLval lv) result) st lv
     (* handling thread creations *)
     | ThreadCreate _, _ ->
-      invalidate_ret_lv man.local (* actual results joined via threadspawn *)
+      assign_unknown_ret_lv man.local (* actual results joined via threadspawn *)
     (* handling thread joins... sort of *)
     | ThreadJoin { thread = id; ret_var }, _ ->
       let st' =
@@ -2730,7 +2730,7 @@ struct
           end
         | _      -> invalidate ~must:true ~man st [ret_var]
       in
-      let st' = invalidate_ret_lv st' in
+      let st' = assign_unknown_ret_lv st' in
       Priv.thread_join (Analyses.ask_of_man man) (priv_getg man.global) id st'
     | Unknown, "__goblint_assume_join" ->
       let id = List.hd args in
@@ -2740,7 +2740,7 @@ struct
         | Some lv, `Lifted tid ->
           set ~man st (eval_lv ~man st lv) (Cilfacade.typeOfLval lv) (Thread (ValueDomain.Threads.singleton tid))
         | Some lv, _ ->
-          invalidate_ret_lv st
+          assign_unknown_ret_lv st
         | None, _ ->
           st
       end
@@ -2856,10 +2856,7 @@ struct
           *)
       in
       (* assign an unknown value to lhs in case of assign *)
-      Option.map_default (fun lval ->
-          set_savetop ~man st (eval_lv ~man st lval)
-            (Cilfacade.typeOfLval lval) (VD.top ())
-        ) st lv
+      assign_unknown_ret_lv st
     in
     if get_bool "sem.noreturn.dead_code" && Cil.hasAttribute "noreturn" f.vattr then raise Deadcode else st
 
