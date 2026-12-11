@@ -6,8 +6,8 @@
     live: 12
     dead: 0
     total lines: 12
-  [Warning][Analyzer] Invariant Apron: cannot convert to cil var in overflow preserving manner: $TERM
-  [Warning][Analyzer] Invariant Apron: cannot convert to cil var in overflow preserving manner: $TERM_ANYPREV
+  [Warning][Analyzer] Cannot export relational invariant: not all values of $TERM fit in signed long long
+  [Warning][Analyzer] Cannot export relational invariant: not all values of $TERM_ANYPREV fit in signed long long
   [Info][Witness] witness generation summary:
     location invariants: 0
     loop invariants: 10
