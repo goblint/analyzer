@@ -1,4 +1,4 @@
-With side widening disabled, the independent invalidations of e and f must not imply a relation between them.
+Check that the invariant (long long )f + 2147483648LL >= (long long )e is not confirmed, as it presumes information about f and e which are supposed to be invalidated. The two equality invariants check each invalidation independently.
   $ goblint --set solvers.td3.side_widen never --set dbg.level warning --disable warn.imprecise --disable warn.race --set ana.activated[+] apron --enable witness.invariant.after-lock --disable witness.invariant.other --disable witness.invariant.loop-head --disable sem.unknown_function.invalidate.globals --set ana.path_sens[+] threadflag --set ana.relation.privatization mutex-meet-tid-cluster12 --set witness.yaml.entry-types[*] invariant_set --set witness.yaml.validate 94-weird.yml 94-weird.c
   [Error][Imprecise][Unsound] Function definition missing for b (94-weird.c:10:3-10:35)
   [Error][Imprecise][Unsound] Created a thread from unknown function b (94-weird.c:10:3-10:35)
