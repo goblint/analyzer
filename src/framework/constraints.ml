@@ -100,6 +100,7 @@ struct
             in
             let d = S.special special_man None f args in
             M.error ~category:Imprecise ~tags:[Category Unsound] "Created a thread from unknown function %s" f.vname;
+            (* must still sync for side effects, e.g., old sync-based none privatization soundness in 02-base/51-spawn-special *)
             let rec sync_man =
               { special_man with
                 ask = (fun (type a) (q: a Queries.t) -> S.query sync_man q);
@@ -141,13 +142,13 @@ struct
         Option.map_default (fun lval ->
             (* [threadspawn] has processed [EnterMultiThreaded], so this is an
                ordinary creator assignment in multithreaded mode. *)
-            let rec event_man =
+            let rec assign_man =
               { man' with
-                ask = (fun (type a) (q: a Queries.t) -> S.query event_man q);
+                ask = (fun (type a) (q: a Queries.t) -> S.query assign_man q);
                 local = d;
               }
             in
-            S.event event_man (Events.Assign {lval; exp = MyCFG.unknown_exp}) event_man
+            S.assign assign_man lval MyCFG.unknown_exp
           ) d result_lval
       in
       bigsqcup (List.map one_spawn spawns)
