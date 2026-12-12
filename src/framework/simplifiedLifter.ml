@@ -51,6 +51,9 @@ struct
 
   let sync man _ = man.local
 
+  let pure man _ =
+    man.local
+
   let query man =
     S.query (conv man) man.local
 

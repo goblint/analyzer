@@ -30,6 +30,7 @@ struct
   let threadspawn man ~multiple lval f args fman = man.local
   let exitstate  v = D.top ()
 
+  let pure man exp = man.local
   let branch man exp tv = man.local
   let body   man f = man.local
 
