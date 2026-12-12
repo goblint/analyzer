@@ -69,7 +69,7 @@ struct
     (* Do nothing, as we are not interested in return values for now. *)
     state
 
-  let enter man caller_state (lval: lval option) (f:fundec) (args: exp list) : D.t =
+  let enter man caller_state (lval: lval option) fexp (f:fundec) (args: exp list) : D.t =
     (* Set the formal int arguments to top *)
     List.fold_left (fun m l -> D.add l (I.top ()) m) (D.bot ()) f.sformals
 

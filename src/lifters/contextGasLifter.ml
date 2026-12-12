@@ -73,9 +73,9 @@ struct
     else
       Some (S.context (conv man) fd d)
 
-  let enter man r f args =
+  let enter man r fexp f args =
     let liftmap_tup = List.map (fun (x,y) -> (x, cg_val man), (y, Gas.callee_gas f (cg_val man))) in
-    liftmap_tup (S.enter (conv man) r f args)
+    liftmap_tup (S.enter (conv man) r fexp f args)
 
   let threadenter man ~multiple lval f args =
     let liftmap d = List.map (fun (x) -> (x, Gas.thread_gas f (cg_val man))) d in

@@ -34,7 +34,7 @@ struct
   include CommonSpec
   let name () = "branchSetFull"
 
-  let enter man (lval: lval option) (f:fundec) (args:exp list) : (D.t * D.t) list =
+  let enter man (lval: lval option) fexp (f:fundec) (args:exp list) : (D.t * D.t) list =
     [man.local,man.local]
 
   let combine_env man lval fexp f args fc au f_ask =
@@ -50,7 +50,7 @@ struct
   include CommonSpec
   let name () = "branchSet"
 
-  let enter man (lval: lval option) (f:fundec) (args:exp list) : (D.t * D.t) list =
+  let enter man (lval: lval option) fexp (f:fundec) (args:exp list) : (D.t * D.t) list =
     [man.local, D.empty ()]
 
   let combine_env man lval fexp f args fc au f_ask =
@@ -66,7 +66,7 @@ struct
   include CommonSpec
   let name () = "branchSetLocal"
 
-  let enter man (lval: lval option) (f:fundec) (args:exp list) : (D.t * D.t) list =
+  let enter man (lval: lval option) fexp (f:fundec) (args:exp list) : (D.t * D.t) list =
     [man.local, D.empty ()]
 
   let combine_env man lval fexp f args fc au f_ask =

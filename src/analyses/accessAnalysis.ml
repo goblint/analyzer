@@ -100,13 +100,12 @@ struct
       List.iter (access_one_top man Read false) arglist; (* always read all argument expressions without dereferencing *)
       man.local
 
-  let enter man lv f args : (D.t * D.t) list =
+  let enter man lv fexp f args : (D.t * D.t) list =
+    access_one_top man Read false fexp;
+    List.iter (access_one_top man Read false) args;
     [(man.local,man.local)]
 
   let combine_env man lval fexp f args fc au f_ask =
-    (* These should be in enter, but enter cannot emit events, nor has fexp argument *)
-    access_one_top man Read false fexp;
-    List.iter (access_one_top man Read false) args;
     au
 
   let combine_assign man lv fexp f args fc al f_ask =

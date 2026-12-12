@@ -48,11 +48,11 @@ struct
     else
       special ctx var_opt v exprs
 
-  let enter ctx var_opt f args =
+  let enter ctx var_opt fexp f args =
     if is_multithreaded (ask_of_man ctx) then
       [D.top (),D.top ()]
     else
-      enter ctx var_opt f args
+      enter ctx var_opt fexp f args
 
   let combine_env ctx var_opt expr f exprs t_context_opt t (ask: Queries.ask) =
     if is_multithreaded (ask_of_man ctx) then

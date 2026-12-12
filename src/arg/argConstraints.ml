@@ -280,7 +280,7 @@ struct
     (* TODO: don't inline __VERIFIER functions for CPAchecker, but inlining needed for WP *)
     true
 
-  let enter man l f a =
+  let enter man l fexp f a =
     let g xs x' ys =
       let ys' = List.map (fun (x,y) ->
           (* R.bot () isn't right here? doesn't actually matter? *)
@@ -304,7 +304,7 @@ struct
       in
       ys' @ xs
     in
-    fold' man Spec.enter (fun h -> h l f a) g []
+    fold' man Spec.enter (fun h -> h l fexp f a) g []
 
   let combine_env man l fe f a fc d  f_ask =
     (* Don't yet consider call edge done before assign. *)
