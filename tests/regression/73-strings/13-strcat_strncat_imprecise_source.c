@@ -12,12 +12,11 @@ int main(void) {
 
     // Source length is 1 or 3; the destination has sufficient space.
     char dst[16] = "abcd";
-    strcat(dst, src); // TODO NOWARN due to fortified calls on macOS
+    strcat(dst, src); // NOWARN
 
     // Appends exactly one character and a terminator, fitting in 6 bytes.
-    // Using the original source length incorrectly allows length 3.
     char bounded_dst[6] = "abcd";
-    strncat(bounded_dst, src, 1); // TODO NOWARN due to fortified calls on macOS
+    strncat(bounded_dst, src, 1); // NOWARN
 
     return 0;
 }
