@@ -41,7 +41,7 @@ end
 
 (** Render a linear constraint in signed long long arithmetic, moving negative
     terms to the right when their negation is representable. *)
-let exp_of_constraint ~to_varinfo ~pretty_var (constraint_: 'var LinearConstraint.t) =
+let exp_of_constraint ~to_varinfo ~pretty_var (linear_constraint: 'var LinearConstraint.t) =
   let exception Unrepresentable in
   let longlong = TInt (ILongLong, []) in
   let signed_constant i =
@@ -70,14 +70,14 @@ let exp_of_constraint ~to_varinfo ~pretty_var (constraint_: 'var LinearConstrain
     | (_, first) :: rest -> List.fold_left (fun acc (_, term) -> BinOp (PlusA, acc, term, longlong)) first rest
   in
   try
-    let constant = if Z.equal constraint_.constant Z.zero then [] else [signed_constant constraint_.constant] in
-    let terms = List.fold_left (fun acc term -> signed_term term :: acc) constant constraint_.terms in
+    let constant = if Z.equal linear_constraint.constant Z.zero then [] else [signed_constant linear_constraint.constant] in
+    let terms = List.fold_left (fun acc term -> signed_term term :: acc) constant linear_constraint.terms in
     let negative, positive = List.partition fst terms in
-    let op = match constraint_.comparison with
-      | Eq -> Eq
-      | Ge -> Ge
-      | Gt -> Gt
-      | Ne -> Ne
+    let op = match linear_constraint.comparison with
+      | LinearConstraint.Eq -> Cil.Eq
+      | LinearConstraint.Ge -> Cil.Ge
+      | LinearConstraint.Gt -> Cil.Gt
+      | LinearConstraint.Ne -> Cil.Ne
     in
     Some (BinOp (op, sum positive, sum negative, intType))
   with Unrepresentable -> None

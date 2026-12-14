@@ -138,7 +138,9 @@ module type S3 =
 sig
   include S2
   val invariant_constraints: include_one_var:bool -> include_equalities:bool -> t -> var LinearConstraint.t Seq.t
-  (** When [include_one_var] is false, only include constraints involving at least two variables. *)
+  (** Return the state's linear invariant constraints.
+      When [include_one_var] is false, only include constraints involving at least two variables.
+      When [include_equalities] is false, exclude equality constraints. *)
 end
 
 type ('a, 'b) relcomponents_t = {
