@@ -88,7 +88,7 @@ struct
   let is_unique man =
     man.ask Queries.MustBeUniqueThread
 
-  let enter man lval f args =
+  let enter man lval fexp f args =
     let (n, current, (td, _)) = man.local in
     [man.local, (n, current, (td,TD.bot ()))]
 

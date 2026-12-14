@@ -61,10 +61,8 @@ class GoblintRunner:
         process.wait()
         print(flush=True) # flush output from this run before logging about starting of the next run
         # handle the returncode:
-        if process.returncode != 0 and not continue_portfolio:
-            if process.returncode== -11:
-                print("Segmentation fault (core dumped)")
-                continue_portfolio = True
+        if process.returncode != 0:
+            continue_portfolio = False
             self.logger.error(f"goblint exited with code {process.returncode}")
         return verdict,continue_portfolio
 

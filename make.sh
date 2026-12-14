@@ -138,14 +138,6 @@ rule() {
       cp _opam/share/apron/lib/libboxD.so $PREFIX/share/apron/lib/
       cp _opam/share/apron/lib/libpolkaMPQ.so $PREFIX/share/apron/lib/
 
-    # tests
-    ;; test)
-      eval $(opam env)
-      dune runtest
-
-    ;; sanitytest)
-      ./scripts/update_suite.rb
-
     ;; *)
       echo "Unknown action '$1'. Try clean, native, byte, profile or doc.";;
   esac;
