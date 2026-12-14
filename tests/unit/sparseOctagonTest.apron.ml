@@ -169,6 +169,31 @@ let independent_widening _ =
   assert_equal (Some Z.zero) (unary first j);
   assert_equal None (unary second j)
 
+let independent_narrowing _ =
+  let size = 8 in
+  let x = pos size and y = pos (size + 1) in
+  let upper x n o = assume_int o (Unary x) n in
+  (* Widening from the centre of the cube loses the entire dense component.
+     Only the independent bound x <= 10 survives. *)
+  let centre = List.fold_left (fun o v -> point o v 1) (empty ()) (List.init size Fun.id) in
+  let incoming = upper x 10 (dense_differences size) in
+  let widened = widen (upper x 10 centre) incoming in
+  let restored = narrow widened incoming in
+  assert_bool "restore the component and discard stale widening history" (equal restored incoming);
+  assert_bool "share the restored pairs and neighbour index"
+    (restored.binary == incoming.binary && restored.neighbours == incoming.neighbours);
+  assert_bool "narrowing from top does not import the incoming widening basis"
+    (equal (narrow (empty ()) widened) (upper x 10 (empty ())));
+
+  (* In the overlapping component x <= 10 stays finite. Adding y <= 3
+     makes x+y <= 13 implicit, but x+y was unbounded before narrowing. *)
+  let mixed = assume_int (incoming |> upper x 3 |> upper y 3) (Binary (x,y)) 5 in
+  let result = narrow widened mixed in
+  assert_equal (Some (Z.of_int 10)) (unary result x);
+  assert_equal (Some (Z.of_int 3)) (unary result y);
+  assert_equal (Some (Z.of_int 5)) (bound result x y);
+  assert_bool "reuse unrelated neighbours" (adjacent result (pos 0) == adjacent mixed (pos 0))
+
 let large_bounds _ =
   (* The old machine-int addition could turn two positive bounds negative. *)
   let c = Z.shift_left Z.one 100 in
@@ -447,6 +472,7 @@ let tests = "sparse octagons" >::: [
     "widening retains stable relations" >:: relational_widening;
     "widening does not re-seed derived counter bounds" >:: counter_widening;
     "widening reuses independent components" >:: independent_widening;
+    "narrowing reuses independent components" >:: independent_narrowing;
     "arbitrary precision closure" >:: large_bounds;
     "fractional-only intersection" >:: tight_integer;
     "affine guard projections" >:: affine_guards;

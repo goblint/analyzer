@@ -242,19 +242,21 @@ module Oct = struct
     PairMap.fold (fun (x,y) -> f (Binary (x,y))) o.binary
       (IntMap.fold (fun x -> f (Unary x)) o.unary acc)
 
-  (** Intersect by adding constraints from [b] to [a]. Reuse whole components
-      of [b] whose variables are unconstrained in [a]: they are already tightly
-      closed, and cross-component bounds are implicit sums of unary maxima. *)
-  let meet a b =
-    if a == b || is_top b then a
-    else if is_top a then b
+  (** Meet and narrowing both take every bound of a component of [b] whose
+      variables are unconstrained in [a]. Reuse such components directly:
+      they are tightly closed and cross-component bounds are implicit sums
+      of unary maxima. Use [add] for bounds that need individual processing. *)
+  let refine_components a b ~add =
+    (* Shared pairs already hold in [a], even if the intervals differ. *)
+    if a.binary == b.binary then
+      IntMap.fold (fun x c o -> add o (Unary x) c) b.unary a
     else
       let occurs x = IntMap.mem x a.unary || IntMap.mem x a.neighbours in
       let constrained_in_a x = occurs x || occurs (neg x) in
       (* Skip the component search if every endpoint is constrained in [a],
          including the case where [b] has no pairs. *)
       if IntMap.for_all (fun x _ -> constrained_in_a x) b.neighbours then
-        fold (fun k c o -> assume o k c) b a
+        fold (fun k c o -> add o k c) b a
       else
         let seed x _ vars = if constrained_in_a x then var x :: vars else vars in
         let shared_vars = IntMap.fold seed b.neighbours [] in
@@ -265,7 +267,7 @@ module Oct = struct
            have no neighbours, so check their variables directly as well. *)
         let add_unary x c ((o,remaining) as acc) =
           if constrained_in_a x || in_overlap x then
-            assume o (Unary x) c, IntMap.remove x remaining
+            add o (Unary x) c, IntMap.remove x remaining
           else acc
         in
         let result,independent_unary = IntMap.fold add_unary b.unary (a,b.unary) in
@@ -284,12 +286,17 @@ module Oct = struct
         else
           (* Both endpoints of a pair belong to the same component. *)
           let add_pair (x,y) c o =
-            if in_overlap x then assume o (Binary (x,y)) c else o
+            if in_overlap x then add o (Binary (x,y)) c else o
           in
           let result = PairMap.fold add_pair b.binary result in
           let binary = PairMap.filter (fun (x,_) _ -> not (in_overlap x)) b.binary in
           let neighbours = IntMap.filter (fun x _ -> not (in_overlap x)) b.neighbours in
           merge_independent result binary neighbours
+
+  let meet a b =
+    if a == b || is_top b then a
+    else if is_top a then b
+    else refine_components a b ~add:assume
 
   (* b's explicit constraints are a conjunction defining b. Checking only
      these is sufficient; a may imply one of them via two unary bounds. *)
@@ -385,7 +392,14 @@ module Oct = struct
       retains [x+y <= 5]. Tightening [x <= 3] to [x <= 2] makes the pair
       implicit in [b]. Only [y <= 3] is then added to [a], giving [x+y <= 13]. *)
   let narrow a b =
-    fold (fun lhs c r -> if get a lhs = None then assume r lhs c else r) b a
+    if a == b || is_top b then a
+    (* A strict refinement clears widening history, even when reusing all of [b]. *)
+    else if is_top a then {b with widening_basis=None}
+    else
+      (* Test the original [a]: adding unary bounds can make a later pair
+         finite without implying the tighter bound in [b]. *)
+      let add o lhs c = if get a lhs = None then assume o lhs c else o in
+      refine_components a b ~add
 
   (* Remap only the closed bounds, producing an octagon without widening history.
      Projection is deletion in a tightly closed octagon; implicit pairs remain implicit.
