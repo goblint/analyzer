@@ -430,7 +430,7 @@ struct
         }
       in
       let args = List.map (fun x -> MyCFG.unknown_exp) fd.sformals in
-      let ents = Spec.enter man None fd args in
+      let ents = Spec.enter man None (Lval (Var fd.svar, NoOffset)) fd args in
       List.map (fun (_,s) -> fd, s) ents
     in
 

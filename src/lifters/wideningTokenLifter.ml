@@ -169,9 +169,9 @@ struct
 
   let sync man reason = lift_fun man lift'   S.sync   ((|>) reason)
 
-  let enter man r f args =
+  let enter man r fexp f args =
     let liftmap l ts = List.map (fun (x,y) -> (x, ts), (y, ts)) l in
-    lift_fun man liftmap S.enter ((|>) args % (|>) f % (|>) r)
+    lift_fun man liftmap S.enter ((|>) args % (|>) f % (|>) fexp % (|>) r)
 
   let query man (type a) (q: a Queries.t): a Queries.result =
     lift_fun man Fun.const S.query (fun (x) -> x q)
