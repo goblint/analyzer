@@ -80,6 +80,11 @@ module Oct = struct
       | None -> plus (unary o x) (unary o y)
 
   let adjacent o x = Option.value ~default:IntSet.empty (IntMap.find_opt x o.neighbours)
+
+  let add_constraint_vars lhs vars = match lhs with
+    | Unary x -> var x :: vars
+    | Binary (x,y) -> var x :: var y :: vars
+
   (* Follow explicit binary bounds through both signs of each variable. *)
   let connected_vars o seeds =
     let rec visit seen = function
@@ -127,9 +132,8 @@ module Oct = struct
 
     let load_component o lhs =
       (* A binary inequality may connect two previously separate components. *)
-      let seeds = match lhs with Unary x -> [var x] | Binary (x,y) -> [var x; var y] in
       let literal_of_row =
-        IntSet.elements (connected_vars o seeds)
+        IntSet.elements (connected_vars o (add_constraint_vars lhs []))
         |> List.concat_map (fun v -> let x = pos v in [x; neg x])
         |> Array.of_list
       in
@@ -272,6 +276,25 @@ module Oct = struct
     let closed = List.fold_left (fun o (lhs,c) -> assume o lhs c) (empty ()) basis in
     {closed with widening_basis=Some basis}
 
+  (* Dropping an inequality can invalidate bounds derived from it. Rebuild
+     its entire component and reuse the closed bounds of all other components.
+
+     Every retained binary inequality was strictly tighter than the sum of
+     its unary bounds in the initial hull. Widening can only weaken those
+     unary bounds, so the inequality stays explicit in the neighbour index. *)
+  let rebuild_affected_components source (rev_basis,dropped_vars) =
+    let affected = connected_vars source dropped_vars in
+    let unaffected = IntSet.fold (fun v o -> forget o v) affected source in
+    let restore_constraint o (lhs,c) =
+      (* Both endpoints of a binary inequality are in the same component,
+         so checking the first is sufficient. *)
+      let x = match lhs with Unary x | Binary (x,_) -> x in
+      if IntSet.mem (var x) affected then assume o lhs c else o
+    in
+    let basis = List.rev rev_basis in
+    let closed = List.fold_left restore_constraint unaffected basis in
+    {closed with widening_basis=Some basis}
+
   (** Use the closed octagon for transfer and queries, but widen the original
       inequalities. For example, dropping a growing counter bound can leave
       i+counter <= 100 and i >= 5, which still imply counter <= 95. That
@@ -280,14 +303,21 @@ module Oct = struct
       from the finite initial basis. *)
   let widen a b =
     if leq b a then a else
-      let basis = match a.widening_basis with
-        | Some basis -> List.filter (fun (lhs,c) -> implies (get b lhs) c) basis
-        | None ->
-          (* A stable pair may be implicit in a but explicit in the hull. *)
-          List.rev (fold (fun lhs c acc ->
-              if get a lhs = Some c then (lhs,c)::acc else acc) (join a b) [])
+      let select lhs c ~stable (kept,dropped_vars) =
+        if stable then (lhs,c)::kept, dropped_vars
+        else kept, add_constraint_vars lhs dropped_vars
       in
-      of_widening_basis basis
+      match a.widening_basis with
+      | None ->
+        (* A stable pair may be implicit in a but explicit in the hull. *)
+        let hull = join a b in
+        fold (fun lhs c -> select lhs c ~stable:(get a lhs = Some c)) hull ([],[])
+        |> rebuild_affected_components hull
+      | Some basis ->
+        (* Only retain premises that the incoming state still implies. *)
+        List.fold_left (fun acc (lhs,c) ->
+            select lhs c ~stable:(implies (get b lhs) c) acc) ([],[]) basis
+        |> rebuild_affected_components a
 
   (** Fill only previously infinite bounds. Tight closure may also tighten
       finite bounds, but every strict narrowing step fills at least one

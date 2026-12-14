@@ -119,6 +119,31 @@ let counter_widening _ =
   assert_bool "distinct widening operands" (not (equal w stable));
   assert_equal (Some (Z.of_int 95)) (unary (widen stable next) counter)
 
+let independent_widening _ =
+  (* Joining two shifted boxes gives a dense component of difference bounds.
+     The two counters are independent of this component and of each other. *)
+  let size = 8 in
+  let i = pos size and j = pos (size + 1) in
+  let box lo =
+    List.fold_left (fun o v ->
+        assume_range o (Unary (pos v)) (Some (Z.of_int lo), Some (Z.of_int (lo+1))))
+      (empty ()) (List.init size Fun.id)
+  in
+  let dense = join (box 0) (box 1) in
+  let upper x n o = assume_int o (Unary x) n in
+  (* Drop i's bound when selecting the initial basis, then j's when filtering it. *)
+  let old = dense |> upper i 0 |> upper j 0 in
+  let first = widen old (dense |> upper i 1 |> upper j 0) in
+  let second = widen first (dense |> upper j 1) in
+  List.iter (fun w ->
+      (* Physical equality distinguishes sharing from rebuilding an equal map. *)
+      assert_bool "unrelated pairs were not rebuilt" (w.binary == dense.binary);
+      assert_bool "same closure as replaying all retained constraints"
+        (equal w (of_widening_basis (Option.get w.widening_basis)))) [first; second];
+  assert_equal None (unary first i);
+  assert_equal (Some Z.zero) (unary first j);
+  assert_equal None (unary second j)
+
 let large_bounds _ =
   (* The old machine-int addition could turn two positive bounds negative. *)
   let c = Z.shift_left Z.one 100 in
@@ -395,6 +420,7 @@ let tests = "sparse octagons" >::: [
     "join creates only necessary relations" >:: sparse_join;
     "widening retains stable relations" >:: relational_widening;
     "widening does not re-seed derived counter bounds" >:: counter_widening;
+    "widening reuses independent components" >:: independent_widening;
     "arbitrary precision closure" >:: large_bounds;
     "fractional-only intersection" >:: tight_integer;
     "affine guard projections" >:: affine_guards;
