@@ -317,7 +317,7 @@ struct
        check_count man f.vname dest count;)
     | _ -> man.local
 
-  let enter man (lval: lval option) (f:fundec) (args:exp list) : (D.t * D.t) list =
+  let enter man (lval: lval option) fexp (f:fundec) (args:exp list) : (D.t * D.t) list =
     List.iter (fun arg -> check_exp_for_oob_access man arg) args;
     [man.local, man.local]
 

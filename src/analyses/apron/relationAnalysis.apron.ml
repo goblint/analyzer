@@ -337,7 +337,7 @@ struct
     if M.tracing then M.tracel "combine" "relation enter newd: %a" RD.pretty new_rel;
     new_rel
 
-  let enter man r f args =
+  let enter man r fexp f args =
     let calle_rel = make_callee_rel ~thread:false man f args in
     [man.local, {man.local with rel = calle_rel}]
 

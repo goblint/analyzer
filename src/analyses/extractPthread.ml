@@ -1004,7 +1004,7 @@ module Spec : Analyses.MCPSpec = struct
 
   let return man (exp : exp option) (f : fundec) : D.t = man.local
 
-  let enter man (lval : lval option) (f : fundec) (args : exp list) :
+  let enter man (lval : lval option) fexp (f : fundec) (args : exp list) :
     (D.t * D.t) list =
     (* on function calls (also for main); not called for spawned threads *)
     let d_caller = man.local in

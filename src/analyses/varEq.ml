@@ -473,7 +473,7 @@ struct
 
   (* First assign arguments to parameters. Then join it with reachables, to get
      rid of equalities that are not reachable. *)
-  let enter man lval f args =
+  let enter man lval fexp f args =
     let rec fold_left2 f r xs ys =
       match xs, ys with
       | x::xs, y::ys -> fold_left2 f (f r x y) xs ys
