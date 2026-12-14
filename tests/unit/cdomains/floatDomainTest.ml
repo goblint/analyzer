@@ -24,6 +24,17 @@ struct
   let fi_zero = FI.of_const 0.
   let fi_one = FI.of_const 1.
   let fi_neg_one = FI.of_const (-.1.)
+  let fi_two = FI.of_const 2.
+  let fi_neg_two = FI.of_const (-2.)
+
+  let fi_inf = FI.of_const Float.infinity
+  let fi_neg_inf = FI.of_const Float.neg_infinity
+
+  let pos_interval = FI.of_interval (1., 3.)
+  let neg_interval = FI.of_interval (-3., -1.)
+  let mixed_interval = FI.of_interval (-1., 1.)
+  let non_neg_interval = FI.of_interval (0., 2.)
+  let non_pos_interval = FI.of_interval (-2., 0.)
 
   let assert_equal v1 v2 =
     assert_equal ~cmp:FI.equal ~printer:FI.show v1 v2
@@ -37,7 +48,7 @@ struct
 
   (**interval tests *)
   let test_FI_nan _ =
-    assert_equal (FI.top ()) (FI.of_const Float.nan)
+    assert_equal (FI.nan ()) (FI.of_const Float.nan)
 
   let test_FI_nan_unequal_to_itself _ =
     let nan = FI.nan () in
@@ -259,6 +270,315 @@ struct
       assert_raises (FloatDomain.ArithmeticOnFloatBot ("unop "^(FI.show (FI.bot ())))) (fun() -> (FI.acos (FI.bot ())));
     end
 
+  let test_FI_infinity_add _ =
+    List.iter (fun (a, b, expected) -> assert_equal expected (FI.add a b)) [
+      fi_inf, fi_neg_inf, FI.nan ();
+      fi_inf, fi_inf, fi_inf;
+      fi_inf, fi_two, fi_inf;
+      fi_two, fi_inf, fi_inf;
+      fi_two, fi_neg_inf, fi_neg_inf;
+      fi_neg_inf, fi_neg_inf, fi_neg_inf;
+      fi_neg_inf, fi_two, fi_neg_inf;
+      fi_neg_inf, fi_inf, FI.nan ();
+    ]
+
+  let test_FI_infinity_sub _ =
+    List.iter (fun (a, b, expected) -> assert_equal expected (FI.sub a b)) [
+      fi_inf, fi_inf, FI.nan ();
+      fi_inf, fi_neg_inf, fi_inf;
+      fi_neg_inf, fi_inf, fi_neg_inf;
+      fi_neg_inf, fi_neg_inf, FI.nan ();
+      fi_inf, fi_two, fi_inf;
+      fi_neg_inf, fi_two, fi_neg_inf;
+      fi_two, fi_inf, fi_neg_inf;
+      fi_two, fi_neg_inf, fi_inf;
+    ]
+
+  let test_FI_infinity_mul _ =
+    List.iter (fun (a, b, expected) ->
+        assert_equal expected (FI.mul a b);
+        assert_equal expected (FI.mul b a)
+      ) [
+      fi_neg_inf, fi_neg_inf, fi_inf;
+      fi_neg_inf, fi_two, fi_neg_inf;
+      fi_neg_inf, fi_neg_two, fi_inf;
+      fi_inf, fi_inf, fi_inf;
+      fi_inf, fi_neg_inf, fi_neg_inf;
+      fi_inf, fi_two, fi_inf;
+      fi_inf, fi_neg_two, fi_neg_inf;
+      fi_inf, fi_zero, FI.nan ();
+      fi_neg_inf, fi_zero, FI.nan ();
+    ]
+
+  let test_FI_infinity_intervals_mul _ =
+    List.iter (fun (a, b, expected) ->
+        assert_equal expected (FI.mul a b);
+        assert_equal expected (FI.mul b a)
+      ) [
+      pos_interval, fi_inf, fi_inf;
+      pos_interval, fi_neg_inf, fi_neg_inf;
+      neg_interval, fi_inf, fi_neg_inf;
+      neg_interval, fi_neg_inf, fi_inf;
+
+      mixed_interval, fi_inf, FI.top ();
+      mixed_interval, fi_neg_inf, FI.top ();
+
+      non_neg_interval, fi_inf, FI.top ();
+      non_neg_interval, fi_neg_inf, FI.top ();
+      non_pos_interval, fi_inf, FI.top ();
+      non_pos_interval, fi_neg_inf, FI.top ();
+    ]
+
+  let test_FI_infinity_div _ =
+    List.iter (fun (a, b, expected) -> assert_equal expected (FI.div a b)) [
+      fi_neg_inf, fi_two, fi_neg_inf;
+      fi_neg_inf, fi_neg_two, fi_inf;
+      fi_inf, fi_two, fi_inf;
+      fi_inf, fi_neg_two, fi_neg_inf;
+      fi_two, fi_inf, fi_zero;
+      fi_two, fi_neg_inf, fi_zero;
+      fi_neg_two, fi_inf, fi_zero;
+      fi_neg_two, fi_neg_inf, fi_zero;
+      fi_inf, fi_inf, FI.nan ();
+      fi_inf, fi_neg_inf, FI.nan ();
+      fi_neg_inf, fi_inf, FI.nan ();
+      fi_neg_inf, fi_neg_inf, FI.nan ();
+      fi_inf, fi_zero, FI.top ();
+      fi_neg_inf, fi_zero, FI.top ();
+      fi_zero, fi_inf, fi_zero;
+      fi_zero, fi_neg_inf, fi_zero;
+    ]
+
+  let test_FI_infinity_intervals_div _ =
+    List.iter (fun (x, expected_pos, expected_neg) ->
+        assert_equal expected_pos (FI.div fi_inf x);
+        assert_equal expected_neg (FI.div fi_neg_inf x);
+        assert_equal fi_zero (FI.div x fi_inf);
+        assert_equal fi_zero (FI.div x fi_neg_inf)
+      ) [
+      pos_interval, fi_inf, fi_neg_inf;
+      neg_interval, fi_neg_inf, fi_inf;
+      mixed_interval, FI.top (), FI.top ();
+      non_neg_interval, FI.top (), FI.top ();
+      non_pos_interval, FI.top (), FI.top ();
+    ]
+
+  let test_FI_infinity_comparisons _ =
+    List.iter (fun (a, b, order) ->
+        OUnit2.assert_equal (Some (order = 0)) (FI.eq a b);
+        OUnit2.assert_equal (Some (order <> 0)) (FI.ne a b);
+        OUnit2.assert_equal (Some (order < 0)) (FI.lt a b);
+        OUnit2.assert_equal (Some (order > 0)) (FI.gt a b);
+        OUnit2.assert_equal (Some (order <= 0)) (FI.le a b);
+        OUnit2.assert_equal (Some (order >= 0)) (FI.ge a b)
+      ) [
+      fi_inf, fi_inf, 0;
+      fi_neg_inf, fi_neg_inf, 0;
+      fi_inf, fi_neg_inf, 1;
+      fi_neg_inf, fi_inf, -1;
+      fi_neg_inf, fi_two, -1;
+      fi_two, fi_neg_inf, 1;
+      fi_inf, fi_two, 1;
+      fi_two, fi_inf, -1;
+    ]
+
+  let test_FI_infinity_minmax _ =
+    List.iter (fun (a, b, expected_min, expected_max) ->
+        assert_equal expected_min (FI.fmin a b);
+        assert_equal expected_max (FI.fmax a b)
+      ) [
+      fi_inf, fi_two, fi_two, fi_inf;
+      fi_two, fi_inf, fi_two, fi_inf;
+      fi_neg_inf, fi_two, fi_neg_inf, fi_two;
+      fi_two, fi_neg_inf, fi_neg_inf, fi_two;
+      fi_inf, fi_neg_inf, fi_neg_inf, fi_inf;
+      fi_neg_inf, fi_inf, fi_neg_inf, fi_inf;
+      fi_inf, fi_inf, fi_inf, fi_inf;
+      fi_neg_inf, fi_neg_inf, fi_neg_inf, fi_neg_inf;
+    ]
+
+  let test_FI_infinity_neg _ =
+    assert_equal fi_inf (FI.neg fi_neg_inf);
+    assert_equal fi_neg_inf (FI.neg fi_inf)
+
+  let test_FI_minmax_specific _ =
+    List.iter (fun (a, b, expected_min, expected_max) ->
+        assert_equal expected_min (FI.fmin a b);
+        assert_equal expected_min (FI.fmin b a);
+        assert_equal expected_max (FI.fmax a b);
+        assert_equal expected_max (FI.fmax b a)
+      ) [
+      (* Disjoint intervals *)
+      FI.of_interval (1., 2.), FI.of_interval (3., 4.),
+      FI.of_interval (1., 2.), FI.of_interval (3., 4.);
+
+      (* Overlapping intervals *)
+      FI.of_interval (-2., 3.), FI.of_interval (1., 5.),
+      FI.of_interval (-2., 3.), FI.of_interval (1., 5.);
+
+      (* Nested intervals *)
+      FI.of_interval (1., 5.), FI.of_interval (2., 3.),
+      FI.of_interval (1., 3.), FI.of_interval (2., 5.);
+
+      (* Identical operands *)
+      FI.of_interval (1., 3.), FI.of_interval (1., 3.),
+      FI.of_interval (1., 3.), FI.of_interval (1., 3.);
+
+      (* Special values *)
+      FI.nan (), fi_one, fi_one, fi_one;
+      FI.nan (), FI.nan (), FI.nan (), FI.nan ();
+      FI.top (), fi_one, FI.top (), FI.top ();
+      FI.top (), FI.top (), FI.top (), FI.top ();
+      FI.top (), FI.nan (), FI.top (), FI.top ();
+    ]
+
+  let test_FI_classification _ =
+    List.iter (fun (x, finite, infinite, nan, normal, sign) ->
+        let check name expected actual =
+          OUnit2.assert_equal
+            ~msg:(Printf.sprintf "%s (%s)" name (FI.show x))
+            expected actual
+        in
+        check "isfinite" finite (FI.isfinite x);
+        check "isinf" infinite (FI.isinf x);
+        check "isnan" nan (FI.isnan x);
+        check "isnormal" normal (FI.isnormal x);
+        check "signbit" sign (FI.signbit x)
+      ) [
+      (* Finite singletons *)
+      fi_zero, Some true, Some false, Some false, Some false, None;
+      fi_one, Some true, Some false, Some false, Some true, Some false;
+      fi_neg_one, Some true, Some false, Some false, Some true, Some true;
+      (* Special values *)
+      fi_inf, Some false, Some true, Some false, Some false, Some false;
+      fi_neg_inf, Some false, Some true, Some false, Some false, Some true;
+      FI.nan (), Some false, Some false, Some true, Some false, None;
+      FI.top (), None, None, None, None, None;
+      (* Finite intervals *)
+      pos_interval, Some true, Some false, Some false, Some true, Some false;
+      neg_interval, Some true, Some false, Some false, Some true, Some true;
+      mixed_interval, Some true, Some false, Some false, None, None;
+      non_neg_interval, Some true, Some false, Some false, None, None;
+      non_pos_interval, Some true, Some false, Some false, None, None;
+      (* Normal/subnormal boundaries *)
+      FI.of_const fsmall, Some true, Some false, Some false, Some true, Some false;
+      FI.of_const (-. fsmall), Some true, Some false, Some false, Some true, Some true;
+      FI.of_const (pred fsmall), Some true, Some false, Some false, Some false, Some false;
+      FI.of_const (-. (pred fsmall)), Some true, Some false, Some false, Some false, Some true;
+      FI.of_interval (pred fsmall, fsmall), Some true, Some false, Some false, None, Some false;
+      FI.of_interval (-. fsmall, -. (pred fsmall)), Some true, Some false, Some false, None, Some true;
+    ]
+
+  let test_FI_interval_constructors _ =
+    List.iter (fun x ->
+        assert_equal (FI.of_interval (x, fmax)) (FI.starting x);
+        assert_equal (FI.of_interval (succ x, fmax)) (FI.starting_after x);
+        assert_equal (FI.of_interval (fmin, x)) (FI.ending x);
+        assert_equal (FI.of_interval (fmin, pred x)) (FI.ending_before x)
+      ) [-1.; 0.; 1.;];
+    assert_equal (FI.of_interval (fmin, fmax)) FI.finite
+
+  let test_FI_rounding_specific _ =
+    List.iter (fun (x, expected_floor, expected_ceil) ->
+        assert_equal expected_floor (FI.floor x);
+        assert_equal expected_ceil (FI.ceil x)
+      ) [
+      fi_zero, fi_zero, fi_zero;
+      fi_one, fi_one, fi_one;
+      fi_neg_one, fi_neg_one, fi_neg_one;
+
+      FI.of_interval (1.25, 3.75), FI.of_interval (1., 3.), FI.of_interval (2., 4.);
+      FI.of_interval (-3.75, -1.25), FI.of_interval (-4., -2.), FI.of_interval (-3., -1.);
+      FI.of_interval (-1.25, 2.75), FI.of_interval (-2., 2.), FI.of_interval (-1., 3.);
+      FI.of_interval (-2., 4.), FI.of_interval (-2., 4.), FI.of_interval (-2., 4.);
+
+      FI.of_const (-. fsmall), FI.top (), fi_zero;
+      FI.of_const fsmall, fi_zero, FI.top ();
+    ]
+
+  let test_FI_rounding_special _ =
+    List.iter (fun x ->
+        assert_equal x (FI.floor x);
+        assert_equal x (FI.ceil x)
+      ) [
+      fi_inf;
+      fi_neg_inf;
+      FI.nan ();
+      FI.top ();
+    ]
+
+  let test_FI_inverse_rounding _ =
+    List.iter (fun (l, h) ->
+        let x = FI.of_interval (l, h) in
+        assert_equal (FI.of_interval (l -. 1., h)) (FI.inv_ceil x);
+        assert_equal (FI.of_interval (succ (l -. 1.), h)) (FI.inv_ceil ~asPreciseAsConcrete:true x);
+        assert_equal (FI.of_interval (l, h +. 1.)) (FI.inv_floor x);
+        assert_equal (FI.of_interval (l, pred (h +. 1.))) (FI.inv_floor ~asPreciseAsConcrete:true x)
+      ) [2., 4.; -4., -2.; -2., 4.; 0., 0.; 1., 1.];
+
+    (* At this magnitude, consecutive integers are no longer representable in either F32 or F64. *)
+    let large = 2. ** 55. in
+    let x = FI.of_const large in
+    assert_equal (FI.of_interval (pred large, large)) (FI.inv_ceil x);
+    assert_equal x (FI.inv_ceil ~asPreciseAsConcrete:true x);
+    assert_equal (FI.of_interval (large, succ large)) (FI.inv_floor x);
+    assert_equal x (FI.inv_floor ~asPreciseAsConcrete:true x)
+
+  let test_FI_inverse_rounding_special _ =
+    (* TODO: Inverse rounding currently overapproximates all non-bottom special values with Top. *)
+    List.iter (fun x ->
+        assert_equal (FI.top ()) (FI.inv_floor x);
+        assert_equal (FI.top ()) (FI.inv_ceil x)
+      ) [
+      fi_inf;
+      fi_neg_inf;
+      FI.nan ();
+      FI.top ();
+    ]
+
+  let test_FI_fabs _ =
+    List.iter (fun (x, expected) ->
+        assert_equal expected (FI.fabs x)
+      ) [
+      fi_zero, fi_zero;
+      fi_one, fi_one;
+      fi_neg_one, fi_one;
+
+      pos_interval, pos_interval;
+      neg_interval, FI.neg neg_interval;
+      mixed_interval, FI.of_interval (0., 1.);
+
+      FI.of_interval (-4., 2.), FI.of_interval (0., 4.);
+      FI.of_interval (-2., 4.), FI.of_interval (0., 4.);
+      FI.of_interval (-4., 0.), FI.of_interval (0., 4.);
+      FI.of_interval (0., 4.), FI.of_interval (0., 4.);
+
+      fi_inf, fi_inf;
+      fi_neg_inf, fi_inf;
+      FI.nan (), FI.nan ();
+      FI.top (), FI.top ();
+    ]
+
+  let test_FI_inv_fabs _ =
+    List.iter (fun (x, expected) ->
+        assert_equal expected (FI.inv_fabs x)
+      ) [
+      fi_zero, fi_zero;
+      fi_one, FI.of_interval (-1., 1.);
+      fi_neg_one, FI.bot ();
+
+      FI.of_interval (2., 4.), FI.of_interval (-4., 4.);
+      FI.of_interval (-4., -2.), FI.bot ();
+      FI.of_interval (-4., 2.), FI.of_interval (-2., 2.);
+      FI.of_interval (-4., 0.), fi_zero;
+      FI.of_interval (0., 4.), FI.of_interval (-4., 4.);
+
+      fi_inf, FI.top ();
+      fi_neg_inf, FI.bot ();
+      FI.nan (), FI.nan ();
+      FI.top (), FI.top ();
+    ]
+
   (**interval tests using QCheck arbitraries *)
   let test_FI_not_bot =
     QCheck.Test.make ~name:"test_FI_not_bot" (FI.arbitrary ()) (fun arg ->
@@ -333,12 +653,33 @@ struct
     "test_FI_casti2f_specific" >:: test_FI_casti2f_specific;
     "test_FI_castf2i_specific" >:: test_FI_castf2i_specific;
     (* "test_FI_castf2f_specific" >::  *)
-    "test_FI_join_specific" >:: test_FI_meet_specific;
-    "test_FI_meet_specific" >:: test_FI_join_specific;
-    "test_FI_meet_specific" >:: test_FI_leq_specific;
+    "test_FI_meet_specific" >:: test_FI_meet_specific;
+    "test_FI_join_specific" >:: test_FI_join_specific;
+    "test_FI_leq_specific" >:: test_FI_leq_specific;
     "test_FI_widen_specific" >:: test_FI_widen_specific;
     "test_FI_narrow_specific" >:: test_FI_narrow_specific;
     "test_FI_ArithmeticOnFloatBot" >:: test_FI_ArithmeticOnFloatBot;
+
+    "test_FI_infinity_add" >:: test_FI_infinity_add;
+    "test_FI_infinity_sub" >:: test_FI_infinity_sub;
+    "test_FI_infinity_mul" >:: test_FI_infinity_mul;
+    "test_FI_infinity_intervals_mul" >:: test_FI_infinity_intervals_mul;
+    "test_FI_infinity_div" >:: test_FI_infinity_div;
+    "test_FI_infinity_intervals_div" >:: test_FI_infinity_intervals_div;
+    "test_FI_infinity_comparisons" >:: test_FI_infinity_comparisons;
+    "test_FI_infinity_minmax" >:: test_FI_infinity_minmax;
+    "test_FI_infinity_neg" >:: test_FI_infinity_neg;
+
+    "test_FI_minmax_specific" >:: test_FI_minmax_specific;
+    "test_FI_classification" >:: test_FI_classification;
+    "test_FI_interval_constructors" >:: test_FI_interval_constructors;
+
+    "test_FI_rounding_specific" >:: test_FI_rounding_specific;
+    "test_FI_rounding_special" >:: test_FI_rounding_special;
+    "test_FI_inverse_rounding" >:: test_FI_inverse_rounding;
+    "test_FI_inverse_rounding_special" >:: test_FI_inverse_rounding_special;
+    "test_FI_fabs" >:: test_FI_fabs;
+    "test_FI_inv_fabs" >:: test_FI_inv_fabs;
   ]
 
   let test_qcheck () = QCheck_ounit.to_ounit2_test_list [

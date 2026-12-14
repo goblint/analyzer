@@ -180,6 +180,7 @@ module LoopfreeCallstring = LoopfreeCallstring
 module Uninit = Uninit
 module Expsplit = Expsplit
 module BranchSet = BranchSet
+module BranchSeq = BranchSeq
 
 (** {2 Helper}
 
@@ -204,6 +205,7 @@ module SpecLifters = SpecLifters
 module LongjmpLifter = LongjmpLifter
 module RecursionTermLifter = RecursionTermLifter
 module ContextGasLifter = ContextGasLifter
+module NarrowingDelay = NarrowingDelay
 module WideningDelay = WideningDelay
 module WideningToken = WideningToken
 module WideningTokenLifter = WideningTokenLifter
@@ -372,6 +374,7 @@ module SvcompSpec = SvcompSpec
 
 module Invariant = Invariant
 module InvariantCil = InvariantCil
+module TransitionInvariant = TransitionInvariant
 module WitnessUtil = WitnessUtil
 
 (** {3 YAML}

@@ -314,6 +314,13 @@ struct
     | Lt | Gt | Le | Ge | Eq | Ne -> true
     | _ -> false
 
+  let address_is_multiple ~man addr =
+    match Addr.to_var addr with
+    | Some v when man.ask (Q.IsMultiple v) ->
+      if M.tracing then M.tracel "addr" "IsMultiple %a" CilType.Varinfo.pretty v;
+      true
+    | _ -> false
+
   (* Evaluate binop for two abstract values: *)
   let evalbinop_base ~man (op: binop) (a1:value) (a2:value) (t:typ) :value =
     if M.tracing then M.tracel "eval" "evalbinop %a %a %a" d_binop op VD.pretty a1 VD.pretty a2;
@@ -437,18 +444,10 @@ struct
           if AD.is_definite x && AD.is_definite y then
             let ax = AD.choose x in
             let ay = AD.choose y in
-            let handle_address_is_multiple addr = begin match Addr.to_var addr with
-              | Some v when man.ask (Q.IsMultiple v) ->
-                if M.tracing then M.tracel "addr" "IsMultiple %a" CilType.Varinfo.pretty v;
-                None
-              | _ ->
-                Some true
-            end
-            in
             match Addr.semantic_equal ax ay with
             | Some true ->
               if M.tracing then M.tracel "addr" "semantic_equal %a %a" AD.pretty x AD.pretty y;
-              handle_address_is_multiple ax
+              if address_is_multiple ~man ax then None else Some true
             | Some false -> Some false
             | None -> None
           else
@@ -785,6 +784,14 @@ struct
     done;
     !collected
 
+  (** Does casting a pointer to [it] and (back) to [t] have to give the original pointer?
+
+      Implementation-defined by C11 6.3.2.3p5-6.
+      Well-behaved under GCC: https://gcc.gnu.org/onlinedocs/gcc/Arrays-and-pointers-implementation.html. *)
+  let is_pointer_integer_roundtrip (t: typ) (it: typ): bool =
+    isPointerType t && isIntegralType it
+    && (try bitsSizeOf it >= bitsSizeOf t with SizeOfError _ -> false)
+
   (* The evaluation function as mutually recursive eval_lv & eval_rv *)
   let rec eval_rv ~(man: _ man) (st: store) (exp:exp): value =
     if M.tracing then M.traceli "evalint" "base eval_rv %a" d_exp exp;
@@ -882,7 +889,7 @@ struct
         eval_rv_base_lval ~eval_lv ~man st exp lv
       (* Binary operators *)
       (* Eq/Ne when both values are equal and casted to the same type *)
-      | BinOp ((Eq | Ne) as op, (CastE (_, t1, e1) as c1), (CastE (_, t2, e2) as c2), typ) when typeSig t1 = typeSig t2 ->
+      | BinOp ((Eq | Ne) as op, (CastE (_, t1, e1) as c1), (CastE (_, t2, e2) as c2), typ) when typeSig t1 = typeSig t2 -> (* TODO: use Cilfacade.remove_binop_pointer_conversions? this seems more general *)
         let a1 = eval_rv ~man st e1 in
         let a2 = eval_rv ~man st e2 in
         let extra_is_safe =
@@ -899,7 +906,7 @@ struct
         (* split nested LOr Eqs to equality pairs, if possible *)
         let rec split = function
           (* copied from above to support pointer equalities with implicit casts inserted *)
-          | BinOp (Eq, (CastE (_, t1, e1) as c1), (CastE (_, t2, e2) as c2), typ) when typeSig t1 = typeSig t2 ->
+          | BinOp (Eq, (CastE (_, t1, e1) as c1), (CastE (_, t2, e2) as c2), typ) when typeSig t1 = typeSig t2 -> (* TODO: use Cilfacade.remove_binop_pointer_conversions? this seems more general *)
             Some [binop_remove_same_casts ~extra_is_safe:false ~e1 ~e2 ~t1 ~t2 ~c1 ~c2]
           | BinOp (Eq, arg1, arg2, _) ->
             Some [(arg1, arg2)]
@@ -934,7 +941,8 @@ struct
             (* get definite addrs from vs *)
             let rec to_definite_ad: value list -> AD.t = function
               | [] -> AD.empty ()
-              | Address a :: vs when AD.is_definite a ->
+              | (* Each alternative must cover one concrete address, not an entire summary. *)
+                Address a :: vs when AD.is_definite a && not (address_is_multiple ~man (AD.choose a)) ->
                 AD.union a (to_definite_ad vs)
               | _ :: vs ->
                 to_definite_ad vs
@@ -985,6 +993,13 @@ struct
         let array_start = add_offset_varinfo array_ofs in
         Address (ad_concat_map array_start (eval_lv ~man st lval))
       | CastE (_, t, Const (CStr (x,e))) -> (* VD.top () *) eval_rv ~man st (Const (CStr (x,e))) (* TODO safe? *)
+      (* [(T * )(uintptr_t )p] preserves the pointer when the intermediate integer type can represent it.
+         Evaluating the casts separately would turn non-null addresses into unknown integers and pointers. *)
+      | CastE (kind, t, CastE (int_kind, it, inner)) when is_pointer_integer_roundtrip t it ->
+        begin match eval_rv ~man st inner with
+          | Address _ as v -> VD.cast ~kind t v
+          | v -> VD.cast ~kind t (VD.cast ~kind:int_kind it v)
+        end
       | CastE (kind, t, exp) ->
         let v = eval_rv ~man st exp in
         VD.cast ~kind t v
@@ -2198,11 +2213,11 @@ struct
     (* Assign parameters to arguments *)
     let pa = GobList.combine_short fundec.sformals vals in (* TODO: is it right to ignore missing formals/args? *)
     add_to_array_map fundec pa;
-    let new_cpa = CPA.add_list pa st'.cpa in
+    let new_cpa = CPA.add_seq (List.to_seq pa) st'.cpa in
     (* List of reachable variables *)
     let reachable = AD.to_var_may (reachable_vars ~man st (get_ptrs vals)) in
     let reachable = List.filter (fun v -> CPA.mem v st.cpa) reachable in
-    let new_cpa = CPA.add_list_fun reachable (fun v -> CPA.find v st.cpa) new_cpa in
+    let new_cpa = CPA.add_seq (List.to_seq reachable |> Seq.map (fun v -> (v, CPA.find v st.cpa))) new_cpa in (* TODO: is this some kind of Map merge? *)
 
     (* Projection to Precision of the Callee *)
     let p = PU.int_precision_from_fundec fundec in
@@ -2214,7 +2229,7 @@ struct
     let new_weak = WeakUpdates.join st.weak (WeakUpdates.of_list reachable_other_copies) in
     {st' with cpa = new_cpa; weak = new_weak}
 
-  let enter man lval fn args : (D.t * D.t) list =
+  let enter man lval fexp fn args : (D.t * D.t) list =
     [man.local, make_entry man fn args]
 
 
@@ -2256,8 +2271,8 @@ struct
         List.filter_map (create_thread ~multiple (Some (Mem id, NoOffset)) (Some ptc_arg)) start_funvars_with_unknown
       end
     | _, _ ->
-      let shallow_args = LibraryDesc.Accesses.find desc.accs { kind = Spawn; deep = false } args in
-      let deep_args = LibraryDesc.Accesses.find desc.accs { kind = Spawn; deep = true } args in
+      let shallow_args = LibraryDesc.Accesses.find desc.accs ~kind:Spawn ~deep:false args in
+      let deep_args = LibraryDesc.Accesses.find desc.accs ~kind:Spawn ~deep:true args in
       let shallow_flist = collect_invalidate ~deep:false ~man man.local shallow_args in
       let deep_flist = collect_invalidate ~deep:true ~man man.local deep_args in
       let flist = AD.join shallow_flist deep_flist in
@@ -2279,8 +2294,8 @@ struct
         M.warn ~category:Imprecise ~tags:[Category Call] "Unknown function ptr called";
       ));
     let desc = LF.find f in
-    let shallow_addrs = LibraryDesc.Accesses.find desc.accs { kind = Write; deep = false } args in
-    let deep_addrs = LibraryDesc.Accesses.find desc.accs { kind = Write; deep = true } args in
+    let shallow_addrs = LibraryDesc.Accesses.find desc.accs ~kind:Write ~deep:false args in
+    let deep_addrs = LibraryDesc.Accesses.find desc.accs ~kind:Write ~deep:true args in
     let deep_addrs =
       if List.mem LibraryDesc.InvalidateGlobals desc.attrs then (
         M.info ~category:Imprecise "INVALIDATING ALL GLOBALS!";
@@ -2545,7 +2560,7 @@ struct
       let dest_a, dest_typ = addr_type_of_exp dest in
       let value = VD.zero_init_value dest_typ in
       set ~man st dest_a dest_typ value
-    | Memcpy { dest = dst; src; n; }, _ -> (* TODO: use n *)
+    | Memcpy { dest = dst; src; n; }, _ ->
       memory_copying dst src (Some n)
     | Strcpy { dest = dst; src; n }, _ -> string_manipulation dst src None false None (fun ar1 ar2 -> Array (CArrays.string_copy ar1 ar2 (eval_n n)))
     | Strcat { dest = dst; src; n }, _ -> string_manipulation dst src None false None (fun ar1 ar2 -> Array (CArrays.string_concat ar1 ar2 (eval_n n)))
@@ -2600,7 +2615,7 @@ struct
             publish_all man `Return; (* like normal return *)
             let ask = Analyses.ask_of_man man in
             match ThreadId.get_current ask with
-            | `Lifted tid when ThreadReturn.is_current ask ->
+            | `Lifted tid ->
               ignore @@ Priv.thread_return ask (priv_getg man.global) (priv_sideg man.sideg) tid st
             | _ -> ())
         | _ -> ()

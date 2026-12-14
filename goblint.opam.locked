@@ -73,7 +73,7 @@ depends: [
   "fmt" {= "0.9.0"}
   "fpath" {= "0.7.3"}
   "fs-io" {= "3.21.1"}
-  "goblint-cil" {= "2.1.0"}
+  "goblint-cil" {= "2.2.1"}
   "hex" {= "1.5.0"}
   "integers" {= "0.7.0"}
   "json-data-encoding" {= "1.0.1"}
@@ -164,8 +164,8 @@ post-messages: [
 ]
 pin-depends: [
   [
-    "goblint-cil.2.1.0"
-    "git+https://github.com/goblint/cil.git#6585315fe8528f0afe17b35a5689d519ea351fa8"
+    "goblint-cil.2.2.1"
+    "git+https://github.com/goblint/cil.git#7c18f59eb0da72313c5191984398828cdc7c405c"
   ]
   [
     "batteries.3.11.0"
