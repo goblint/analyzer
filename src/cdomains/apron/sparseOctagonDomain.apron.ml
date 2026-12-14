@@ -233,10 +233,56 @@ module Oct = struct
   let fold f o acc =
     PairMap.fold (fun (x,y) -> f (Binary (x,y))) o.binary
       (IntMap.fold (fun x -> f (Unary x)) o.unary acc)
+
+  (** Intersect by adding constraints from [b] to [a]. Reuse whole components
+      of [b] whose variables are unconstrained in [a]: they are already tightly
+      closed, and cross-component bounds are implicit sums of unary maxima. *)
   let meet a b =
     if a == b || is_top b then a
     else if is_top a then b
-    else fold (fun k c o -> assume o k c) b a
+    else
+      let occurs x = IntMap.mem x a.unary || IntMap.mem x a.neighbours in
+      let constrained_in_a x = occurs x || occurs (neg x) in
+      (* Skip the component search if every endpoint is constrained in [a],
+         including the case where [b] has no pairs. *)
+      if IntMap.for_all (fun x _ -> constrained_in_a x) b.neighbours then
+        fold (fun k c o -> assume o k c) b a
+      else
+        let seed x _ vars = if constrained_in_a x then var x :: vars else vars in
+        let shared_vars = IntMap.fold seed b.neighbours [] in
+        let overlap = connected_vars b shared_vars in
+        let in_overlap x = IntSet.mem (var x) overlap in
+
+        (* [overlap] covers entire relational components. Isolated intervals
+           have no neighbours, so check their variables directly as well. *)
+        let add_unary x c ((o,remaining) as acc) =
+          if constrained_in_a x || in_overlap x then
+            assume o (Unary x) c, IntMap.remove x remaining
+          else acc
+        in
+        let result,independent_unary = IntMap.fold add_unary b.unary (a,b.unary) in
+
+        (* The remaining components share no variables with [o]. At least one
+           variable was unconstrained in [a], so [a]'s widening basis is stale. *)
+        let merge_independent o binary neighbours =
+          let unexpected_overlap _ _ _ = assert false in
+          {unary=IntMap.union unexpected_overlap o.unary independent_unary;
+           binary=PairMap.union unexpected_overlap o.binary binary;
+           neighbours=IntMap.union unexpected_overlap o.neighbours neighbours;
+           widening_basis=None}
+        in
+        if IntSet.is_empty overlap then
+          merge_independent result b.binary b.neighbours
+        else
+          (* Both endpoints of a pair belong to the same component. *)
+          let add_pair (x,y) c o =
+            if in_overlap x then assume o (Binary (x,y)) c else o
+          in
+          let result = PairMap.fold add_pair b.binary result in
+          let binary = PairMap.filter (fun (x,_) _ -> not (in_overlap x)) b.binary in
+          let neighbours = IntMap.filter (fun x _ -> not (in_overlap x)) b.neighbours in
+          merge_independent result binary neighbours
+
   (* b's explicit constraints are a conjunction defining b. Checking only
      these is sufficient; a may imply one of them via two unary bounds. *)
   let leq a b =

@@ -119,17 +119,42 @@ let counter_widening _ =
   assert_bool "distinct widening operands" (not (equal w stable));
   assert_equal (Some (Z.of_int 95)) (unary (widen stable next) counter)
 
-let independent_widening _ =
-  (* Joining two shifted boxes gives a dense component of difference bounds.
-     The two counters are independent of this component and of each other. *)
-  let size = 8 in
-  let i = pos size and j = pos (size + 1) in
+(* Joining [0,1]^size and [1,2]^size yields |x_i - x_j| <= 1 for every pair. *)
+let dense_differences size =
   let box lo =
     List.fold_left (fun o v ->
         assume_range o (Unary (pos v)) (Some (Z.of_int lo), Some (Z.of_int (lo+1))))
       (empty ()) (List.init size Fun.id)
   in
-  let dense = join (box 0) (box 1) in
+  join (box 0) (box 1)
+
+let independent_meet _ =
+  let size = 8 in
+  let dense = dense_differences size in
+  let x = pos size and y = pos (size + 1) and z = pos (size + 2) in
+  let z_lower = assume_int (empty ()) (Unary (neg z)) (-1) in
+  let disjoint = meet z_lower dense in
+  assert_bool "share the dense component's maps"
+    (disjoint.binary == dense.binary && disjoint.neighbours == dense.neighbours);
+  assert_bool "same as adding the isolated bound" (equal disjoint (meet dense z_lower));
+  (* The dense component is independent, but z >= 1 contradicts z <= 0. *)
+  assert_raises Inconsistent (fun () -> meet z_lower (assume_int dense (Unary z) 0));
+
+  (* x-y <= 2 and y+z <= 4 imply x+z <= 6. Adding z >= 1 gives x <= 5.
+     In both meets the shared variable occurs with opposite signs. *)
+  let xy = assume_int (empty ()) (Binary (x,neg y)) 2 in
+  let yz = assume_int dense (Binary (y,z)) 4 in
+  let combined = meet xy yz in
+  assert_equal (Some (Z.of_int 6)) (bound combined x z);
+  let refined = meet z_lower combined in
+  assert_equal (Some (Z.of_int 5)) (unary refined x);
+  assert_bool "same as refining the existing component" (equal refined (meet combined z_lower));
+  assert_bool "reuse unrelated neighbours" (adjacent refined (pos 0) == adjacent yz (pos 0))
+
+let independent_widening _ =
+  let size = 8 in
+  let i = pos size and j = pos (size + 1) in
+  let dense = dense_differences size in
   let upper x n o = assume_int o (Unary x) n in
   (* Drop i's bound when selecting the initial basis, then j's when filtering it. *)
   let old = dense |> upper i 0 |> upper j 0 in
@@ -418,6 +443,7 @@ let tests = "sparse octagons" >::: [
     "exact finite cube oracle" >:: concrete;
     "self-updates preserve relations with non-operands" >:: self_update_relations;
     "join creates only necessary relations" >:: sparse_join;
+    "meet reuses independent components" >:: independent_meet;
     "widening retains stable relations" >:: relational_widening;
     "widening does not re-seed derived counter bounds" >:: counter_widening;
     "widening reuses independent components" >:: independent_widening;
