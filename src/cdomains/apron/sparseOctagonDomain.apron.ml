@@ -26,6 +26,7 @@ module Oct = struct
   let pos x = 2 * x
   let neg x = x lxor 1
   let var x = x asr 1
+  let is_negative x = x land 1 = 1
   let relabel_literal x v = pos v + (x land 1)
   let pair x y = if x < y then x,y else y,x
 
@@ -38,18 +39,24 @@ module Oct = struct
       An absent unary bound means positive infinity; an absent binary entry
       need not mean infinity.
 
-      Binary keys are sorted literal pairs. Neighbours index exactly the
-      explicit binary entries, in both directions, and are derived data for
-      equality and hashing. The maps are persistent, so copying is identity.
+      Binary keys are sorted literal pairs. The [neighbours] index is derived
+      from the explicit pairs and records both directions. The maps are
+      persistent, so copying is identity.
+
+      [leq] compares only the closed bounds. [equal], [compare] and [hash]
+      also include [widening_basis]. Otherwise hashconsing could merge states
+      with identical bounds but different results on the next widening.
+      When the bounds coincide, the order of arguments to [join] or [meet]
+      can determine which basis survives.
+
       Bottom is represented outside [Oct]; inconsistent refinements raise
       [Inconsistent]. *)
   type t = {
     unary: Z.t IntMap.t;
     binary: Z.t PairMap.t;
     neighbours: IntSet.t IntMap.t;
-    (* The constraints retained by the last widening, before tight closure.
-       None for ordinary states. Hashconsing must distinguish the two views:
-       equal closed bounds alone need not give the same next widening. *)
+    (* Constraints retained by the last widening, before tight closure.
+       None for ordinary states. *)
     widening_basis: widening_basis;
   }
   let empty () = {unary=IntMap.empty; binary=PairMap.empty; neighbours=IntMap.empty; widening_basis=None}
@@ -70,6 +77,7 @@ module Oct = struct
      temporary dense matrices used by closure. *)
   let plus a b = Option.bind a (fun x -> Option.map (Z.add x) b)
   let implies bound c = Option.fold ~none:false ~some:(fun b -> Z.leq b c) bound
+
   (** Maximum of the sum of two signed literals, including the degenerate
       cases x+(-x)=0 and x+x=2x. *)
   let bound o x y =
@@ -341,12 +349,15 @@ module Oct = struct
     let closed = List.fold_left restore_constraint unaffected basis in
     {closed with widening_basis=Some basis}
 
-  (** Use the closed octagon for transfer and queries, but widen the original
-      inequalities. For example, dropping a growing counter bound can leave
-      i+counter <= 100 and i >= 5, which still imply counter <= 95. That
-      consequence must not become an independent constraint in the next
-      widening. At fixed dimensions every strict step removes an inequality
-      from the finite initial basis. *)
+  (** The first strict widening keeps the explicit bounds of [join a b] that
+      are unchanged from [a]. Subsequent widenings retain only the premises
+      that [b] still implies. At fixed dimensions each further strict step
+      removes at least one premise from this finite basis.
+
+      Transfer and queries use the tight closure of the basis. For example,
+      dropping a growing counter bound can leave [i+counter <= 100] and
+      [i >= 5], which still imply [counter <= 95]. That consequence must
+      not become an independent premise in the next widening. *)
   let widen a b =
     if leq b a then a else
       let select lhs c ~stable (kept,dropped_vars) =
@@ -365,9 +376,14 @@ module Oct = struct
             select lhs c ~stable:(implies (get b lhs) c) acc) ([],[]) basis
         |> rebuild_affected_components a
 
-  (** Fill only previously infinite bounds. Tight closure may also tighten
-      finite bounds, but every strict narrowing step fills at least one
-      infinity in the finite family of templates. *)
+  (** [narrow a b] adds explicit bounds of [b] that were infinite in [a].
+      Closure may also tighten finite bounds, but every strict step reduces
+      the number of unbounded templates.
+
+      Skipping implicit pairs saves a quadratic scan but can cost precision.
+      If [a] contains only [x <= 10], narrowing with [x <= 3, y <= 3, x+y <= 5]
+      retains [x+y <= 5]. Tightening [x <= 3] to [x <= 2] makes the pair
+      implicit in [b]. Only [y <= 3] is then added to [a], giving [x+y <= 13]. *)
   let narrow a b =
     fold (fun lhs c r -> if get a lhs = None then assume r lhs c else r) b a
 
@@ -406,10 +422,11 @@ module Oct = struct
     in
     remap project_dim o
 
-  (** Octagonal image of dst := src + [lo,hi], for a signed source literal.
-      An upper bound on src+y shifts by hi; one on -src+y shifts by -lo.
+  (** Octagonal image of [dst := src + [lo,hi]], where [dst] is a variable
+      dimension and [src] a signed literal. An upper bound on [src+y] shifts
+      by [hi]; one on [-src+y] shifts by [-lo].
       Implicit pairs follow from the shifted unary bounds. Read both sides
-      from the pre-state, even when src is a literal of dst. *)
+      from the pre-state, even when [src] is a literal of [dst]. *)
   let assign_offset_range o dst src (lo,hi) =
     let shift r x s = function
       | None -> r
@@ -436,6 +453,7 @@ module VM = SharedFunctions.VarManagementOps (Oct)
     in tests such as x+1 <= x. Unsupported arithmetic gives no refinement. *)
 module Form = struct
   module M = Oct.IntMap
+
   (** Sum of coefficient * variable plus [c], with zero coefficients removed.
       Term keys are variable dimensions, rather than [Oct]'s signed literals. *)
   type t = {terms: Z.t M.t; c: Z.t}
@@ -452,7 +470,7 @@ module Form = struct
   let of_lhs lhs =
     let signed_variable x =
       let v = Oct.var x in
-      if x = Oct.pos v then variable v else minus (variable v)
+      if Oct.is_negative x then minus (variable v) else variable v
     in
     match lhs with
     | Oct.Unary x -> signed_variable x
@@ -465,6 +483,7 @@ module Form = struct
     | [v,k; w,h] when Z.equal (Z.abs k) (Z.abs h) ->
       Some (Oct.Binary (lit v k,lit w h), Z.abs k)
     | _ -> None
+
   (** A sound upper bound, not a general affine optimizer. Use a relational
       bound for two-variable forms and interval arithmetic for larger forms. *)
   let upper o f =
@@ -483,6 +502,7 @@ module Form = struct
     | _ -> M.fold (fun v k acc ->
         Oct.plus acc (weighted (Z.abs k) (Oct.unary o (lit v k)))) f.terms (Some f.c)
   let interval o f = Option.map Z.neg (upper o (minus f)), upper o f
+
   (** Assume f <= limit, rounding toward minus infinity for integer division.
       For non-octagonal forms, retain necessary unary and binary consequences
       by bounding the remainder after extracting a positive template multiple. *)
@@ -531,6 +551,8 @@ module Range = struct
   let point z = Some z, Some z
   let neg (lo,hi) = Option.map Z.neg hi, Option.map Z.neg lo
   let add (lo,hi) (lo',hi') = Oct.plus lo lo', Oct.plus hi hi'
+  let excludes_zero (lo,hi) =
+    GobOption.exists (fun l -> Z.sign l > 0) lo || GobOption.exists (fun h -> Z.sign h < 0) hi
 
   let mul a b =
     (* Any finite product extremum is attained at finite endpoints.
@@ -575,33 +597,44 @@ module Expr = struct
        | _ -> None)
     | _ -> None
 
-  (** For each operand v, [splits] encloses this subtree by A*v + B with
-      interval coefficients (A,B). Assignments and nonlinear equalities use
-      these maps; ordinary range queries need just the shared subtree ranges. *)
-  type bounds = {range: Range.t; splits: (Range.t * Range.t) M.t Lazy.t}
+  (** For each valuation, the expression equals [a*v + b] for some [a] in
+      [coefficient] and [b] in [offset]. Both may depend on the valuation. *)
+  type split = {coefficient: Range.t; offset: Range.t}
+
+  (** Assignments and nonlinear equalities use one split per operand [v].
+      Ordinary range queries need only the subtree ranges. *)
+  type bounds = {range: Range.t; splits: split M.t Lazy.t}
+
   let rec bounds pre = function
     | Affine f ->
       let split v k =
-        Range.point k, Form.interval pre {f with terms=M.remove v f.terms}
+        {coefficient=Range.point k;
+         offset=Form.interval pre {f with terms=M.remove v f.terms}}
       in
       {range=Form.interval pre f; splits=lazy (M.mapi split f.terms)}
     | Negative e ->
       let e = bounds pre e in
-      let negate (a,b) = Range.neg a, Range.neg b in
+      let negate {coefficient; offset} =
+        {coefficient=Range.neg coefficient; offset=Range.neg offset}
+      in
       {range=Range.neg e.range; splits=lazy (M.map negate (Lazy.force e.splits))}
     | Sum (l,r) ->
       let l = bounds pre l and r = bounds pre r in
       let sum _ left right = match left,right with
-        | Some (a,b),Some (c,d) -> Some (Range.add a c, Range.add b d)
-        | Some (a,b),None -> Some (a, Range.add b r.range)
-        | None,Some (c,d) -> Some (c, Range.add l.range d)
+        | Some a,Some b ->
+          Some {coefficient=Range.add a.coefficient b.coefficient;
+                offset=Range.add a.offset b.offset}
+        | Some a,None -> Some {a with offset=Range.add a.offset r.range}
+        | None,Some b -> Some {b with offset=Range.add l.range b.offset}
         | None,None -> None
       in
       {range=Range.add l.range r.range;
        splits=lazy (M.merge sum (Lazy.force l.splits) (Lazy.force r.splits))}
     | Product (l,r) ->
       let l = bounds pre l and r = bounds pre r in
-      let scale k (a,b) = Range.mul k a, Range.mul k b in
+      let scale k {coefficient; offset} =
+        {coefficient=Range.mul k coefficient; offset=Range.mul k offset}
+      in
       let product _ left right = match left with
         (* If v occurs on both sides, keeping just its left occurrence
            symbolic is sound: r.range encloses r even when it depends on v. *)
@@ -656,35 +689,31 @@ end = struct
       end
     | e ->
       let bounds = Expr.bounds pre e in
-      let project v (coeff,offset) =
+      let project v {Expr.coefficient; offset} =
         let operand = Form.interval pre (Form.variable v) in
         (* For RHS in A*v+B, bound RHS +/- v as (A +/- 1)*v+B. *)
         let shifted k =
-          let coeff = Range.add coeff (Range.point k) in
-          Range.add (Range.mul coeff operand) offset
+          let coefficient = Range.add coefficient (Range.point k) in
+          Range.add (Range.mul coefficient operand) offset
         in
         {rhs_plus_operand=shifted Z.one; rhs_minus_operand=shifted Z.minus_one}
       in
       apply_projections pre ~dst bounds.range (Lazy.force bounds.splits) ~project
 
   let assume pre relation e = match relation,e with
-    | Tcons1.EQ, _ -> 
-      let assume_equality pre = function
-        | Expr.Affine f -> Form.assume_range pre f (Range.point Z.zero)
-        | e ->
-          let bounds = Expr.bounds pre e in
-          let lo,hi = bounds.range in
-          if Option.fold ~none:false ~some:(fun l -> Z.sign l > 0) lo || Oct.implies hi Z.minus_one then
-            raise Oct.Inconsistent;
-          (* Each split k*v + B = 0 with exact k gives an affine guard k*v in -B.
-             All remainder intervals are evaluated in the same pre-state. *)
-          Form.M.fold (fun v (coefficient,offset) refined ->
-              match coefficient with
-              | Some k, Some k' when Z.equal k k' && not (Z.equal k Z.zero) ->
-                Form.assume_range refined (Form.scale k (Form.variable v)) (Range.neg offset)
-              | _ -> refined) (Lazy.force bounds.splits) pre
-      in      
-      assume_equality pre e
+    | Tcons1.EQ, Expr.Affine f -> Form.assume_range pre f (Range.point Z.zero)
+    | EQ, e ->
+      let bounds = Expr.bounds pre e in
+      if Range.excludes_zero bounds.range then raise Oct.Inconsistent;
+      (* Each split k*v + B = 0 with exact k gives an affine guard k*v in -B.
+         All remainder intervals are evaluated in the same pre-state. *)
+      let refine v {Expr.coefficient; offset} refined =
+        match coefficient with
+        | Some k, Some k' when Z.equal k k' && not (Z.equal k Z.zero) ->
+          Form.assume_range refined (Form.scale k (Form.variable v)) (Range.neg offset)
+        | _ -> refined
+      in
+      Form.M.fold refine (Lazy.force bounds.splits) pre
     | SUPEQ, Expr.Affine f -> Form.assume_le pre (Form.minus f) Z.zero
     | SUP, Expr.Affine f -> Form.assume_le pre (Form.minus f) Z.minus_one
     | DISEQ, Expr.Affine f ->
@@ -706,8 +735,15 @@ module Bounds = struct
       | Some e -> (Expr.bounds o e).range) t.d
 end
 
-(** Lift numerical operations to named environments. [d=None] denotes bottom;
-    membership in the environment alone imposes no numerical restriction. *)
+(** Lift numerical operations to named environments. [d=None] denotes bottom.
+    Tracking a variable imposes no numerical restriction. [is_top] holds
+    for an unconstrained state in any environment, whereas [top ()] returns
+    the unconstrained state over the empty environment.
+
+    [meet] implements [unify]: it intersects constraints over the union of
+    the two environments. For non-bottom [a], [leq a b] requires every
+    variable in [a] to occur in [b] before checking numerical inclusion.
+    Thus [meet a b] need not be below [a] when [b] introduces a variable. *)
 module D = struct
   include Printable.Std
   include VM
@@ -732,7 +768,7 @@ module D = struct
     | _,None -> 1
   let invariant t =
     let term x =
-      Coeff.s_of_int (if x land 1 = 0 then -1 else 1), Environment.var_of_dim t.env (Oct.var x)
+      Coeff.s_of_int (if Oct.is_negative x then 1 else -1), Environment.var_of_dim t.env (Oct.var x)
     in
     let constraint_ lhs c typ =
       (* Apron expects a nonnegative expression: lhs <= c becomes c-lhs >= 0. *)
@@ -751,14 +787,13 @@ module D = struct
           in
           if opposite <> Some (Z.neg c) then constraint_ lhs c Lincons1.SUPEQ :: cs
           (* Emit an equality only once, with its first variable on the left. *)
-          else if first land 1 = 1 then constraint_ lhs c Lincons1.EQ :: cs
+          else if Oct.is_negative first then constraint_ lhs c Lincons1.EQ :: cs
           else cs) o []
     in
     Option.fold ~none:[] ~some:collect t.d
   let show t = if is_bot t then "⊥" else if is_top t then "⊤" else
       String.concat " ∧ " (List.map Lincons1.show (invariant t))
   let pretty () t = Pretty.text (show t)
-  let pretty_diff () (a,b) = Pretty.dprintf "%a ≰ %a" pretty a pretty b
   let to_yojson t = `String (show t)
   let printXml f t = BatPrintf.fprintf f "<value><data>%s</data></value>" (XmlUtil.escape (show t))
   let map t f =
@@ -782,6 +817,41 @@ module D = struct
      (cmp = 0 || cmp = -1) &&
      match (dimchange2_add a b.env).d,b.d with
      | Some a,Some b -> Oct.leq a b | _ -> false)
+
+  let pretty_diff () (a,b) =
+    let name x = Var.to_string (Environment.var_of_dim b.env (Oct.var x)) in
+    let explain lhs actual required =
+      (* Put the first variable on the left with positive sign:
+         -x+y <= c becomes x-y >= -c. *)
+      let first,expr = match lhs with
+        | Oct.Unary x -> x, name x
+        | Binary (x,y) ->
+          let op = if Oct.is_negative x = Oct.is_negative y then " + " else " - " in
+          x, name x ^ op ^ name y
+      in
+      let op,normalize = if Oct.is_negative first then ">=", Z.neg else "<=", Fun.id in
+      let bound () c = Pretty.dprintf "%s %s %s" expr op (Z.to_string (normalize c)) in
+      match actual with
+      | None -> Pretty.dprintf "missing bound: %a" bound required
+      | Some c -> Pretty.dprintf "%a does not imply %a" bound c bound required
+    in
+    let diff left right =
+      let exception Difference of Pretty.doc in
+      let check lhs required () =
+        let actual = Oct.get left lhs in
+        if not (Oct.implies actual required) then
+          raise_notrace (Difference (explain lhs actual required))
+      in
+      try Oct.fold check right (); Pretty.nil with Difference doc -> doc
+    in
+    if is_bot a then Pretty.nil
+    else if is_bot b then Pretty.text "expected bottom, got a feasible state"
+    else match List.find_opt (fun v -> not (mem_var b v)) (vars a) with
+      | Some v -> Pretty.dprintf "%a is missing from the target environment" Var.pretty v
+      | None ->
+        let left = dimchange2_add a b.env in
+        Option.value ~default:Pretty.nil (both diff left.d b.d)
+
   let forget_vars t vs = map t (fun o -> List.fold_left (fun o v ->
       if mem_var t v then Oct.forget o (Environment.dim_of_var t.env v) else o) o vs)
   let convert ask t e no_ov =
@@ -852,6 +922,7 @@ module D = struct
     | _ -> assert_atom ask t e negate no_ov
   let env t = t.env
   let eval_interval _ = Bounds.bound_texpr
+
   (** Render inequalities and equalities without introducing C signed overflow.
       For example, comparing two long longs directly is safe even if their
       difference could overflow. Try placing the constant on either side. Omit
