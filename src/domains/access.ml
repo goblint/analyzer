@@ -143,7 +143,7 @@ let init (f:file) =
       if not (Hashtbl.mem visited_vars v.vid) then begin
         (* TODO: is_ignorable? *)
         add typeVar v.vtype v;
-        (* ignore (printf "init adding %s : %a" v.vname d_typsig ((typeSig v.vtype))); *)
+        (* printf "init adding %s : %a" v.vname d_typsig ((typeSig v.vtype)); *)
         Hashtbl.replace visited_vars v.vid true
       end
     | _ -> ()
@@ -585,7 +585,7 @@ let is_all_safe = ref true
 
 (* Commenting your code is for the WEAK! *)
 let incr_summary ~safe ~vulnerable ~unsafe grouped_accs =
-  (* ignore(printf "Checking safety of %a:\n" d_memo (ty,lv)); *)
+  (* printf "Checking safety of %a:\n" d_memo (ty,lv); *)
   let safety =
     grouped_accs
     |> List.filter_map race_conf

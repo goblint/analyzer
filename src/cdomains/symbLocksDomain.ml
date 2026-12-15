@@ -239,7 +239,7 @@ struct
   let from_exps a l : t option =
     if M.tracing then M.tracel "symb_locks" "from_exps %a (%s) %a (%s)" d_plainexp a (ees_to_str (toEl a)) d_plainexp l (ees_to_str (toEl l));
     let a, l = toEl a, toEl l in
-    (* ignore (printf "from_exps:\n %s\n %s\n" (ees_to_str a) (ees_to_str l)); *)
+    (* printf "from_exps:\n %s\n %s\n" (ees_to_str a) (ees_to_str l); *)
     (*let rec fold_left2 f a xs ys =
       match xs, ys with
         | x::xs, y::ys -> fold_left2 f (f a x y) xs ys
@@ -268,7 +268,7 @@ struct
       | `Todo ([],_,_) -> None
       | `Todo (zs,xs,ys)
       | `Done (zs,xs,ys) when is_concrete xs && is_concrete ys ->
-        (* ignore (printf " found: %s\n\n" (ees_to_str zs)); *)
+        (* printf " found: %s\n\n" (ees_to_str zs); *)
         let elem = fromEl (List.rev (EAddr::zs)) dummy in
         Some (elem, fromEl a dummy, fromEl l dummy)
       | _ -> None

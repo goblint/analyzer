@@ -44,8 +44,8 @@ struct
     let file = FileCfg.file in
     let out = !Messages.out in
     match get_string "result" with
-    | "pretty" -> ignore (fprintf out "%a\n" pretty (Lazy.force table))
-    | "pretty-deterministic" -> ignore (fprintf out "%a\n" pretty_deterministic (Lazy.force table))
+    | "pretty" -> fprintf out "%a\n" pretty (Lazy.force table)
+    | "pretty-deterministic" -> fprintf out "%a\n" pretty_deterministic (Lazy.force table)
     | "fast_xml"
     | "g2html" ->
       let module Output = XsltResultOutput.Make (Result) in
