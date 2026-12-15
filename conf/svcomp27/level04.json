@@ -32,7 +32,11 @@
       "threadJoins",
       "abortUnless",
       "mutexGhosts",
-      "pthreadMutexType"
+      "pthreadMutexType",
+      "threadDescendants",
+      "mustlockHistory",
+      "descendantLockset",
+      "creationLockset"
     ],
     "path_sens": [
       "mutex",
@@ -73,7 +77,8 @@
     }
   },
   "exp": {
-    "unrolling-factor": 4
+    "unrolling-factor": 4,
+    "fast_global_inits" : false
   },
   "witness": {
     "yaml": {

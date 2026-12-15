@@ -262,6 +262,13 @@ struct
       (* let (d, _) = List.at (S.elements s) i in *)
       let (d, _) = List.find (fun (x, _) -> I.to_int x = i) (Dom.bindings (fst man.local)) in
       Spec.query (conv man d) (Invariant c)
+    | InvariantTransition _
+    | EvalTransitionInt _ ->
+      (* Join over all paths to generate a sound transition invariant.
+         Required because transitions can (and do) go from one path to another and
+         just disjuncting their transition invariants doesn't account for transitions between them. *)
+      let d = Dom.fold_keys Spec.D.join (fst man.local) (Spec.D.bot ()) in
+      Spec.query (conv man d) q
     | _ ->
       (* join results so that they are sound for all paths *)
       let module Result = (val Queries.Result.lattice q) in
@@ -273,7 +280,7 @@ struct
     (* TODO: don't inline __VERIFIER functions for CPAchecker, but inlining needed for WP *)
     true
 
-  let enter man l f a =
+  let enter man l fexp f a =
     let g xs x' ys =
       let ys' = List.map (fun (x,y) ->
           (* R.bot () isn't right here? doesn't actually matter? *)
@@ -297,7 +304,7 @@ struct
       in
       ys' @ xs
     in
-    fold' man Spec.enter (fun h -> h l f a) g []
+    fold' man Spec.enter (fun h -> h l fexp f a) g []
 
   let combine_env man l fe f a fc d  f_ask =
     (* Don't yet consider call edge done before assign. *)

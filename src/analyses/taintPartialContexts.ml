@@ -40,7 +40,7 @@ struct
     d_return
 
 
-  let enter man (lval: lval option) (f:fundec) (args:exp list) : (D.t * D.t) list =
+  let enter man (lval: lval option) fexp (f:fundec) (args:exp list) : (D.t * D.t) list =
     (* Entering a function, all globals count as untainted *)
     [man.local, (D.bot ())]
 
@@ -61,8 +61,8 @@ struct
       | None -> man.local
     in
     let desc = LibraryFunctions.find f in
-    let shallow_addrs = LibraryDesc.Accesses.find desc.accs { kind = Write; deep = false } arglist in
-    let deep_addrs = LibraryDesc.Accesses.find desc.accs { kind = Write; deep = true } arglist in
+    let shallow_addrs = LibraryDesc.Accesses.find desc.accs ~kind:Write ~deep:false arglist in
+    let deep_addrs = LibraryDesc.Accesses.find desc.accs ~kind:Write ~deep:true arglist in
     let deep_addrs =
       if List.mem LibraryDesc.InvalidateGlobals desc.attrs then (
         foldGlobals !Cilfacade.current_file (fun acc global ->
