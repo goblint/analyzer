@@ -7,7 +7,7 @@ open OUnit2
 open SparseVector
 open ListMatrix
 
-module D = SharedFunctions.Q
+module D = RatOps.Q
 module Vector = SparseVector (D)
 module Matrix = ListMatrix (D) (SparseVector)
 include RatOps.ConvenienceOps(D)

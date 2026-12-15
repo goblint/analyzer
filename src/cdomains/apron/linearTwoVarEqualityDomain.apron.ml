@@ -13,7 +13,7 @@ open Pretty
 module M = Messages
 open GobApron
 
-module Q = SharedFunctions.Q
+module Q = RatOps.Q
 
 module Rhs = struct
   (* Rhs represents coefficient*var_i + offset / divisor

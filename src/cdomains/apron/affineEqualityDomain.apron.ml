@@ -20,7 +20,7 @@ open ListMatrix
 
 open Batteries
 
-module Q = SharedFunctions.Q
+module Q = RatOps.Q
 
 module AffineEqualityMatrix (Vec: SparseVectorFunctor) (Mx: SparseMatrixFunctor) =
 struct

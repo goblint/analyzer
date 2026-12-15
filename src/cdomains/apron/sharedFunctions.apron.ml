@@ -609,19 +609,3 @@ struct
         | None -> ID.bot_of ik
 
 end
-
-
-(** {!Mpqf}-compatible interface for {!Q} for drop-in replacement.
-    Used by {!AffineEqualityDomain} and {!LinearTwoVarEqualityDomain}. *)
-module Q = struct
-  include Q
-  include GobQ
-
-  let mone = minus_one
-
-  let of_frac num den = make (Z.of_int num) (Z.of_int den)
-
-  let get_den x = x.den
-
-  let get_num x = x.num
-end

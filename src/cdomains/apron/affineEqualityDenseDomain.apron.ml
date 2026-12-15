@@ -19,7 +19,7 @@ open ArrayMatrix
 
 open Batteries
 
-module Q = SharedFunctions.Q
+module Q = RatOps.Q
 
 module AffineEqualityMatrix (Vec: ArrayVectorFunctor) (Mx: ArrayMatrixFunctor) =
 struct
