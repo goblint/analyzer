@@ -625,6 +625,8 @@ module Q = struct
   let one = of_int 1
   let mone = of_int (-1)
 
+  let of_frac num den = make (Z.of_int num) (Z.of_int den)
+
   let get_den x = x.den
 
   let get_num x = x.num
