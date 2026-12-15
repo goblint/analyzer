@@ -610,24 +610,9 @@ struct
 
 end
 
-(* Multi-precision rational numbers, defined by Apron.
-   Used by affineEqualityDomain and linearTwoVarEqualityDomain *)
-module Mpqf = struct
-  include Mpqf
-  let compare = cmp
-  let zero = of_int 0
-  let one = of_int 1
-  let mone = of_int (-1)
 
-  let get_den x = Z_mlgmpidl.z_of_mpzf @@ Mpqf.get_den x
-
-  let get_num x = Z_mlgmpidl.z_of_mpzf @@ Mpqf.get_num x
-  let hash x = 31 * (Z.hash (get_den x)) + Z.hash (get_num x)
-
-  let pretty () x = GoblintCil.Pretty.text (to_string x)
-end
-
-(** {!Mpqf}-compatible interface for {!Q} for drop-in replacement. *)
+(** {!Mpqf}-compatible interface for {!Q} for drop-in replacement.
+    Used by {!AffineEqualityDomain} and {!LinearTwoVarEqualityDomain}. *)
 module Q = struct
   include Q
   include GobQ
