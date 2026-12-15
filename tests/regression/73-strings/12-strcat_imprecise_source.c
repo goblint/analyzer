@@ -13,6 +13,8 @@ int main(void) {
 
     strcat(dst, src); // NOWARN
 
+    // Implicitly zero-initialized trailing bytes are not tracked precisely,
+    // so no definite null byte is known after the imprecise concatenation.
     size_t len = strlen(dst); // TODO NOWARN
 
     __goblint_check(len >= 5); // SUCCESS
