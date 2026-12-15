@@ -617,3 +617,18 @@ module Mpqf = struct
 
   let pretty () x = GoblintCil.Pretty.text (to_string x)
 end
+
+(** {!Mpqf}-compatible interface for {!Q} for drop-in replacement. *)
+module Q = struct
+  include Q
+  let zero = of_int 0
+  let one = of_int 1
+  let mone = of_int (-1)
+
+  let get_den x = x.den
+
+  let get_num x = x.num
+  let hash x = Stdlib.(31 * (Z.hash (get_den x)) + Z.hash (get_num x)) (* "unopen" operators from Q *)
+
+  let pretty () x = GoblintCil.Pretty.text (to_string x)
+end
