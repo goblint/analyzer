@@ -57,8 +57,7 @@ sig
   val arg: varinfo -> t
   val return: t
   val global: varinfo -> t
-  val pretty: unit -> t -> Pretty.doc
-  val to_cil_varinfo: t -> varinfo Option.t
+  include RelationCil.RV with type t := t
 end
 
 module V: RV =

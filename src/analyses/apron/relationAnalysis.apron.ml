@@ -608,7 +608,7 @@ struct
       (apr, Fun.id)
     )
 
-  let invariant_exps = RelationCil.invariant_exps ~to_varinfo:RV.to_cil_varinfo ~pretty_var:RV.pretty RD.invariant_constraints
+  let invariant_exps = RelationCil.invariant_exps (module RV) RD.invariant_constraints
 
   let query_invariant man context =
     let scope = Node.find_fundec man.node in

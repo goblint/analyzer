@@ -39,9 +39,16 @@ struct
   let varinfo_tracked vi = type_tracked vi.vtype && not (isGoblintStub vi) (* must not check for goblint_relation_track because the autotuner wants to add them based on this *)
 end
 
+module type RV =
+sig
+  type t
+  val pretty: unit -> t -> Pretty.doc
+  val to_cil_varinfo: t -> varinfo option
+end
+
 (** Render a linear constraint in signed long long arithmetic, moving negative
     terms to the right when their negation is representable. *)
-let exp_of_constraint ~to_varinfo ~pretty_var (linear_constraint: 'var LinearConstraint.t) =
+let exp_of_constraint (type var) (module RV: RV with type t = var) (linear_constraint: var LinearConstraint.t) =
   let exception Unrepresentable in
   let longlong = TInt (ILongLong, []) in
   let signed_constant i =
@@ -50,7 +57,7 @@ let exp_of_constraint ~to_varinfo ~pretty_var (linear_constraint: 'var LinearCon
     negate, Const (CInt ((if negate then Z.neg i else i), ILongLong, None))
   in
   let signed_term (coeff, v) =
-    match to_varinfo v with
+    match RV.to_cil_varinfo v with
     | Some vi when IntDomain.Size.is_cast_injective ~from_type:vi.vtype ~to_type:longlong ->
       let var = Cilfacade.mkCast ~kind:Explicit ~e:(Lval (Cil.var vi)) ~newt:longlong in
       if Z.equal coeff Z.one then false, var
@@ -59,10 +66,10 @@ let exp_of_constraint ~to_varinfo ~pretty_var (linear_constraint: 'var LinearCon
         let negate, c = signed_constant coeff in
         negate, BinOp (Mult, c, var, longlong)
     | None ->
-      Messages.warn ~category:Analyzer "Cannot export relational invariant: no C variable corresponds to %a" pretty_var v;
+      Messages.warn ~category:Analyzer "Cannot export relational invariant: no C variable corresponds to %a" RV.pretty v;
       raise Unrepresentable
     | Some _ ->
-      Messages.warn ~category:Analyzer "Cannot export relational invariant: not all values of %a fit in signed long long" pretty_var v;
+      Messages.warn ~category:Analyzer "Cannot export relational invariant: not all values of %a fit in signed long long" RV.pretty v;
       raise Unrepresentable
   in
   let sum = function
@@ -82,8 +89,8 @@ let exp_of_constraint ~to_varinfo ~pretty_var (linear_constraint: 'var LinearCon
     Some (BinOp (op, sum positive, sum negative, intType))
   with Unrepresentable -> None
 
-let invariant_exps ~to_varinfo ~pretty_var invariant_constraints state =
+let invariant_exps rv invariant_constraints state =
   let include_one_var = GobConfig.get_bool "ana.relation.invariant.one-var" in
   let include_equalities = GobConfig.get_bool "witness.invariant.exact" in
   invariant_constraints ~include_one_var ~include_equalities state
-  |> Seq.filter_map (exp_of_constraint ~to_varinfo ~pretty_var)
+  |> Seq.filter_map (exp_of_constraint rv)

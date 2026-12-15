@@ -722,7 +722,7 @@ struct
       if atomic || ask.f (GhostVarAvailable (Locked m')) then (
         let rel = keep_only_protected_globals ask m' (get_m_with_mutex_inits ask getg m') in (* Could be more precise if mutex_inits invariant is added by disjunction instead of joining abstract values. *)
         let inv =
-          RelationCil.invariant_exps ~to_varinfo:AV.to_cil_varinfo ~pretty_var:AV.pretty RD.invariant_constraints rel
+          RelationCil.invariant_exps (module AV) RD.invariant_constraints rel
           |> Seq.filter (InvariantCil.exp_is_suitable ?scope:None)
           |> Seq.fold_left (fun acc x -> Invariant.(acc && of_exp x)) Invariant.none
         in
