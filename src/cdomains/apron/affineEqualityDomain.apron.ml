@@ -533,8 +533,8 @@ struct
     let invariant m =
       let one_constraint i =
         let row = Matrix.get_row m i in
-        let coeff_vars = List.map (fun x ->  Coeff.s_of_mpqf @@ Z_mlgmpidl.mpqf_of_q @@ Vector.nth row (Environment.dim_of_var t.env x), x) (vars t) in
-        let cst = Coeff.s_of_mpqf @@ Z_mlgmpidl.mpqf_of_q @@ Vector.nth row (Vector.length row - 1) in
+        let coeff_vars = List.map (fun x -> Coeff.s_of_q @@ Vector.nth row (Environment.dim_of_var t.env x), x) (vars t) in
+        let cst = Coeff.s_of_q @@ Vector.nth row (Vector.length row - 1) in
         let e1 = Linexpr1.make t.env in
         Linexpr1.set_list e1 coeff_vars (Some cst);
         Lincons1.make e1 EQ
