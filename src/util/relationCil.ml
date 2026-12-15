@@ -50,21 +50,39 @@ end
     terms to the right when their negation is representable. *)
 let exp_of_constraint (type var) (module RV: RV with type t = var) (linear_constraint: var LinearConstraint.t) =
   let exception Unrepresentable in
-  let longlong = TInt (ILongLong, []) in
-  let signed_constant i =
-    if snd (truncateCilint ILongLong i) <> NoTruncation then raise Unrepresentable;
-    let negate = Z.sign i < 0 && snd (truncateCilint ILongLong (Z.neg i)) = NoTruncation in
-    negate, Const (CInt ((if negate then Z.neg i else i), ILongLong, None))
-  in
-  let signed_term (coeff, v) =
-    match RV.to_cil_varinfo v with
-    | Some vi when IntDomain.Size.is_cast_injective ~from_type:vi.vtype ~to_type:longlong ->
-      let var = Cilfacade.mkCast ~kind:Explicit ~e:(Lval (Cil.var vi)) ~newt:longlong in
-      if Z.equal coeff Z.one then false, var
-      else if Z.equal coeff Z.minus_one then true, var
+  let longlong = TInt(ILongLong,[]) in
+
+  (* Returned boolean indicates whether returned expression should be negated. *)
+  let cil_exp_of_int i =
+    let _, truncation = truncateCilint ILongLong i in
+    if truncation = NoTruncation then
+      if Z.compare i Z.zero >= 0 then
+        false, Const (CInt(i,ILongLong,None))
       else
-        let negate, c = signed_constant coeff in
-        negate, BinOp (Mult, c, var, longlong)
+        (* attempt to negate if that does not cause an overflow *)
+        let cneg, truncation = truncateCilint ILongLong (Z.neg i) in
+        if truncation = NoTruncation then
+          true, Const (CInt(cneg,ILongLong,None))
+        else
+          false, Const (CInt(i,ILongLong,None))
+    else
+      raise Unrepresentable
+  in
+
+  (* Returned boolean indicates whether returned expression should be negated. *)
+  let cil_exp_of_linexpr_term i v =
+    match RV.to_cil_varinfo v with
+    | Some vinfo when IntDomain.Size.is_cast_injective ~from_type:vinfo.vtype ~to_type:longlong ->
+      let var = Cilfacade.mkCast ~kind:Explicit ~e:(Lval(Var vinfo,NoOffset)) ~newt:longlong in
+      if Z.equal i Z.one then
+        false, var
+      else if Z.equal i Z.minus_one then
+        true, var
+      else (
+        let flip, coeff = cil_exp_of_int i in
+        let prod = BinOp(Mult, coeff, var, longlong) in
+        flip, prod
+      )
     | None ->
       Messages.warn ~category:Analyzer "Cannot export relational invariant: no C variable corresponds to %a" RV.pretty v;
       raise Unrepresentable
@@ -72,22 +90,46 @@ let exp_of_constraint (type var) (module RV: RV with type t = var) (linear_const
       Messages.warn ~category:Analyzer "Cannot export relational invariant: not all values of %a fit in signed long long" RV.pretty v;
       raise Unrepresentable
   in
-  let sum = function
-    | [] -> Cil.kinteger ILongLong 0
-    | (_, first) :: rest -> List.fold_left (fun acc (_, term) -> BinOp (PlusA, acc, term, longlong)) first rest
+
+  (* Returned booleans indicate whether returned expressions should be negated. *)
+  let cil_exp_of_linexpr (linexpr: var LinearConstraint.t) =
+    let terms =
+      let c = linexpr.constant in
+      if Z.equal c Z.zero then
+        []
+      else
+        [cil_exp_of_int c]
+    in
+    let append_summand terms (i, v) =
+      cil_exp_of_linexpr_term i v :: terms
+    in
+    List.fold_left append_summand terms linexpr.terms
   in
+
+  let zero = Cil.kinteger ILongLong 0 in
   try
-    let constant = if Z.equal linear_constraint.constant Z.zero then [] else [signed_constant linear_constraint.constant] in
-    let terms = List.fold_left (fun acc term -> signed_term term :: acc) constant linear_constraint.terms in
-    let negative, positive = List.partition fst terms in
-    let op = match linear_constraint.comparison with
+    let terms = cil_exp_of_linexpr linear_constraint in
+    let (nterms, pterms) = BatTuple.Tuple2.mapn (List.map snd) (List.partition fst terms) in (* partition terms into negative (nterms) and positive (pterms) *)
+    let fold_terms terms =
+      List.fold_left (fun acc term ->
+          match acc with
+          | None -> Some term
+          | Some exp -> Some (BinOp (PlusA, exp, term, longlong))
+        ) None terms
+      |> BatOption.default zero
+    in
+    let lhs = fold_terms pterms in
+    let rhs = fold_terms nterms in (* negative terms are moved from the constraint's lhs to our rhs, so they all become positive there *)
+    let binop =
+      match linear_constraint.comparison with
       | LinearConstraint.Eq -> Cil.Eq
       | LinearConstraint.Ge -> Cil.Ge
       | LinearConstraint.Gt -> Cil.Gt
       | LinearConstraint.Ne -> Cil.Ne
     in
-    Some (BinOp (op, sum positive, sum negative, intType))
-  with Unrepresentable -> None
+    Some (BinOp(binop, lhs, rhs, intType))
+  with
+    Unrepresentable -> None
 
 let invariant_exps rv invariant_constraints state =
   let include_one_var = GobConfig.get_bool "ana.relation.invariant.one-var" in
