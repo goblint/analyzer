@@ -822,13 +822,8 @@ module ConstraintOfApron =
 struct
   exception Unsupported_Linexpr1
 
-  let int_of_coeff ?scalewith ?round (coeff: Coeff.union_5) =
-    match coeff with
-    | Scalar scalar -> SharedFunctions.int_of_scalar ?scalewith ?round scalar
-    | Interval _ -> None
-
   let int_of_coeff_warn ~scalewith coeff =
-    match int_of_coeff ~scalewith coeff with
+    match SharedFunctions.int_of_coeff ~scalewith coeff with
     | Some i -> i
     | None ->
       M.warn ~category:Analyzer "Invariant Apron: coefficient is not int: %a" Coeff.pretty coeff;
