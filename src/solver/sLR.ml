@@ -486,18 +486,18 @@ module PrintInfluence =
       let f k _ =
         let q = if HM.mem S1.wpoint k then " shape=box style=rounded" else "" in
         let s = GobPretty.sprintf "%a %d" S.Var.pretty_trace k (try HM.find S1.X.keys k with Not_found -> 0) in
-        ignore (Pretty.fprintf ch "%d [label=\"%s\"%s];\n" (S.Var.hash k) (XmlUtil.escape s) q);
+        Pretty.fprintf ch "%d [label=\"%s\"%s];\n" (S.Var.hash k) (XmlUtil.escape s) q;
         let f y =
           if try HM.find S1.X.keys k > HM.find S1.X.keys y with Not_found -> false then
-            ignore (Pretty.fprintf ch "%d -> %d [arrowhead=box style=dashed];\n" (S.Var.hash k) (S.Var.hash y))
+            Pretty.fprintf ch "%d -> %d [arrowhead=box style=dashed];\n" (S.Var.hash k) (S.Var.hash y)
           else
-            ignore (Pretty.fprintf ch "%d -> %d ;\n" (S.Var.hash k) (S.Var.hash y))
+            Pretty.fprintf ch "%d -> %d ;\n" (S.Var.hash k) (S.Var.hash y)
         in
         List.iter f (try HM.find S1.infl k with Not_found -> [])
       in
-      ignore (Pretty.fprintf ch "digraph G {\nedge [arrowhead=vee];\n");
+      Pretty.fprintf ch "digraph G {\nedge [arrowhead=vee];\n";
       HM.iter f r;
-      ignore (Pretty.fprintf ch "}\n");
+      Pretty.fprintf ch "}\n";
       r
   end
 
