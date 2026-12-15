@@ -58,7 +58,7 @@ struct
   let apply_invariant ~old_val ~new_val =
     try
       VD.meet old_val new_val
-    with Lattice.Uncomparable -> old_val
+    with Lattice.BotValue -> old_val
 
   let refine_lv_fallback man st lval value tv =
     if M.tracing then M.tracec "invariant" "Restricting %a with %a" d_lval lval VD.pretty value;

@@ -55,16 +55,16 @@ struct
 
 
   let leq (x,o) (y,u) = CilType.Varinfo.equal x y && Offs.leq o u
-  let merge op (x,o) (y,u) =
+  let merge exn op (x,o) (y,u) =
     if CilType.Varinfo.equal x y then
       (x, op o u)
     else
-      raise Lattice.Uncomparable
+      raise exn
 
-  let join = merge Offs.join
-  let meet = merge Offs.meet
-  let widen = merge Offs.widen
-  let narrow = merge Offs.narrow
+  let join = merge Lattice.TopValue Offs.join
+  let meet = merge Lattice.BotValue Offs.meet
+  let widen = merge Lattice.TopValue Offs.widen
+  let narrow = merge Lattice.BotValue Offs.narrow
 
   include Lattice.NoBotTop
 

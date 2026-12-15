@@ -26,17 +26,17 @@ struct
     (* join element e with bucket using op *)
     let rec join op e = function
       | [] -> [e]
-      | x::xs -> try op e x :: xs with Lattice.Uncomparable -> x :: join op e xs
+      | x::xs -> try op e x :: xs with Lattice.TopValue -> x :: join op e xs
 
     (* widen new(!) element e with old(!) bucket using op *)
     let rec widen op e = function
       | [] -> []
-      | x::xs -> try if E.leq x e then [op x e] else widen op e xs with Lattice.Uncomparable -> widen op e xs (* only widen if valid *) (* TODO: still need leq? *)
+      | x::xs -> try if E.leq x e then [op x e] else widen op e xs with Lattice.TopValue -> widen op e xs (* only widen if valid *) (* TODO: still need leq? *)
 
     (* meet element e with bucket using op *)
     let rec meet op e = function
       | [] -> []
-      | x::xs -> try [op e x] with Lattice.Uncomparable -> meet op e xs
+      | x::xs -> try [op e x] with Lattice.BotValue -> meet op e xs
 
     (* merge element e into its bucket in m using f, discard bucket if empty *)
     let merge_element f e m =

@@ -24,7 +24,7 @@ module Field = struct
 
   let meet f g =
     match meet f g with
-    | `Bot -> raise Lattice.Uncomparable
+    | `Bot -> raise Lattice.BotValue
     | m -> m
 end
 

@@ -1738,7 +1738,7 @@ struct
         (* without this, invariant for ambiguous pointer might worsen precision for each individual address to their join *)
         try
           VD.meet old_value new_value
-        with Lattice.Uncomparable ->
+        with Lattice.BotValue ->
           new_value
       )
       else
