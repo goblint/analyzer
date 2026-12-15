@@ -74,13 +74,7 @@ struct
     let rec convert_texpr = function
       (*If x is a constant, replace it with its const. val. immediately*)
       | Cst x ->
-        let of_union = function
-          | Coeff.Interval _ -> failwith "Not a constant"
-          | Scalar Float x -> Q.of_float x
-          | Scalar Mpqf x -> Z_mlgmpidl.q_of_mpqf x
-          | Scalar Mpfrf x -> Z_mlgmpidl.q_of_mpq @@ Mpfr.to_mpq x
-        in
-        Vector.set_nth zero_vec ((Vector.length zero_vec) - 1) (of_union x)
+        Vector.set_nth zero_vec ((Vector.length zero_vec) - 1) (SharedFunctions.frac_of_coeff x)
       | Var x ->
         let entry_only v = Vector.set_nth v (Environment.dim_of_var t.env x) Q.one in
         begin match t.d with

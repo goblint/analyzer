@@ -46,6 +46,15 @@ let int_of_coeff ?scalewith ?round (coeff: Coeff.union_5) =
   | Scalar scalar -> int_of_scalar ?scalewith ?round scalar
   | Interval _ -> None
 
+let frac_of_scalar = function
+  | Scalar.Float x -> Q.of_float x
+  | Mpqf x -> Z_mlgmpidl.q_of_mpqf x
+  | Mpfrf x -> Z_mlgmpidl.q_of_mpq @@ Mpfr.to_mpq x
+
+let frac_of_coeff = function
+  | Coeff.Scalar scalar -> frac_of_scalar scalar
+  | Interval _ -> failwith "frac_of_coeff: interval"
+
 module type ConvertArg =
 sig
   val allow_global: bool
