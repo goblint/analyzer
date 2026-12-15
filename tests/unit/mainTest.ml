@@ -9,6 +9,7 @@ let all_tests =
     LvalTest.test ();
     ApronDomainTest.test ();
     SparseMatrixImplementationTest.test () ;
+    SparseOctagonTest.tests;
     CompilationDatabaseTest.tests;
     LibraryDslTest.tests;
     CilfacadeTest.tests;
