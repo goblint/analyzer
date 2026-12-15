@@ -2383,6 +2383,18 @@ struct
         invalidate ~must:true ~deep:false ~man st [Cil.mkAddrOrStartOf lv]
         ) st lv
     in
+    (* Unless thread creations and joins may fail, they return zero. *)
+    let thread_success st =
+      if get_bool "sem.thread.fail" then
+        st
+      else
+        Option.map_default (fun lv ->
+            let t = Cilfacade.typeOfLval lv in
+            match Cil.unrollType t with
+            | TInt (ik, _) -> set ~man st (eval_lv ~man st lv) t (Int (ID.of_int ik Z.zero))
+            | _ -> st
+          ) st lv
+    in
     let addr_type_of_exp exp =
       let lval = mkMem ~addr:(Cil.stripCasts exp) ~off:NoOffset in
       let addr = eval_lv ~man man.local lval in
@@ -2712,7 +2724,7 @@ struct
       Option.map_default (fun lv -> set ~man st (eval_lv ~man st lv) (Cilfacade.typeOfLval lv) result) st lv
     (* handling thread creations *)
     | ThreadCreate _, _ ->
-      invalidate_ret_lv man.local (* actual results joined via threadspawn *)
+      thread_success (invalidate_ret_lv man.local) (* actual results joined via threadspawn *)
     (* handling thread joins... sort of *)
     | ThreadJoin { thread = id; ret_var }, _ ->
       let st' =
@@ -2730,7 +2742,7 @@ struct
           end
         | _      -> invalidate ~must:true ~man st [ret_var]
       in
-      let st' = invalidate_ret_lv st' in
+      let st' = thread_success (invalidate_ret_lv st') in
       Priv.thread_join (Analyses.ask_of_man man) (priv_getg man.global) id st'
     | Unknown, "__goblint_assume_join" ->
       let id = List.hd args in

@@ -1,5 +1,7 @@
   $ goblint --enable witness.yaml.enabled --set 'witness.yaml.entry-types[*]' x_c2rust_concurrency concurrency.c
   [Warning] The concurrency witness exporter implicitly activates threadJoins analysis.
+  [Warning] The concurrency witness exporter implicitly activates thread analysis.
+  [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
   [Info][Deadcode] Logical lines of code (LLoC) summary:
     live: 12
     dead: 0
@@ -132,6 +134,8 @@ Only the first instance of the threads created in the loop is unique. Accesses t
 
   $ goblint --enable witness.yaml.enabled --set 'witness.yaml.entry-types[*]' x_c2rust_concurrency --set witness.yaml.path threads.yml threads.c > /dev/null
   [Warning] The concurrency witness exporter implicitly activates threadJoins analysis.
+  [Warning] The concurrency witness exporter implicitly activates thread analysis.
+  [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
 
   $ sed -n '/  content:/,$p' threads.yml
     content:
@@ -282,6 +286,8 @@ as main never joins the worker), but not for the racing unprotected writes.
 
   $ goblint --enable witness.yaml.enabled --set 'witness.yaml.entry-types[*]' x_c2rust_concurrency --set witness.yaml.path locks.yml locks.c > /dev/null
   [Warning] The concurrency witness exporter implicitly activates threadJoins analysis.
+  [Warning] The concurrency witness exporter implicitly activates thread analysis.
+  [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
   $ sed -n '/    facts:/,$p' locks.yml
       facts:
       - id: protects_1
@@ -321,3 +327,45 @@ as main never joins the worker), but not for the racing unprotected writes.
         during: whole
         left: main_worker_20_3_at_11_3
         right: main_at_22_3
+
+The multi-threaded phase of main is an interval epoch from before the line of its thread creations to before the
+first line after the joins, where main is single-threaded again. Markers on macro lines denote the boundary before
+the macro expansion. Goblint's weak protection ignores main's single-threaded accesses, so counter is protected
+in the epoch, but late is not: main writes it single-threaded after the last join, before the epoch's exit.
+
+  $ goblint --enable witness.yaml.enabled --set 'witness.yaml.entry-types[*]' x_c2rust_concurrency --set witness.yaml.path epoch.yml epoch.c > /dev/null
+  [Warning] The concurrency witness exporter implicitly activates threadJoins analysis.
+  [Warning] The concurrency witness exporter implicitly activates thread analysis.
+  [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
+  $ sed -n '/main_at_2[15]_3:$/,/function:/p;/    epochs:/,/- id: accesses_1/{/- id: accesses_1/!p}' epoch.yml
+        main_at_21_3:
+          thread: main
+          side: before
+          location:
+            file_name: epoch.c
+            line: 21
+            column: 3
+            function: main
+        main_at_25_3:
+          thread: main
+          side: before
+          location:
+            file_name: epoch.c
+            line: 25
+            column: 3
+            function: main
+      epochs:
+        whole:
+          kind: whole
+        shared:
+          kind: interval
+          thread: main
+          entry: main_at_21_3
+          exit: main_at_25_3
+          bindings: []
+      facts:
+      - id: protects_1
+        predicate: protects
+        during: shared
+        lock: lock_m
+        region: region_counter

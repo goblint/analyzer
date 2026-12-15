@@ -236,24 +236,26 @@ struct
     table
   )
 
-  (** Whether a standard location can be exported as a point: the boundary of the statement beginning there.
-      The preprocessor keeps the first token of each line in its original column, but tokens after a macro
-      expansion are shifted, so CIL columns of later statements on the line need not be original columns.
-      Hence only a location at the first token of its line is accepted, and only if all CIL statements
-      on that line share its column: then it denotes the boundary before that line's statement.
-      Lines with non-ASCII prefixes are rejected, because byte and character columns could disagree there. *)
-  let is_point_location (loc: location) =
-    match read_source loc.file with
-    | None -> false
+  (** Column of the first token of a line of the task's source.
+      Lines with non-ASCII prefixes have none, because byte and character columns could disagree there. *)
+  let line_start_column file line =
+    match read_source file with
+    | None -> None
     | Some source ->
-      match line_bounds source loc.line with
-      | None -> false
-      | Some (first, last) ->
-        let start = first + loc.column - 1 in
-        let rec leading_space i = i >= start || (is_space source.[i] && leading_space (i + 1)) in
-        let columns = Option.value (Hashtbl.find_opt (Lazy.force line_columns) (loc.file, loc.line)) ~default:[] in
-        loc.column >= 1 && start < last && not (is_space source.[start]) && leading_space first
-        && is_ascii source first start && List.for_all (Int.equal loc.column) columns
+      Option.bind (line_bounds source line) (fun (first, last) ->
+          let rec skip_space i = if i < last && is_space source.[i] then skip_space (i + 1) else i in
+          let start = skip_space first in
+          if start < last && is_ascii source first start then Some (start - first + 1) else None
+        )
+
+  (** Whether a standard location can be exported as a point at which facts hold: the boundary of the statement
+      beginning there. The preprocessor keeps the first token of each line in its original column, but tokens
+      after a macro expansion are shifted, so CIL columns of later statements on the line need not be original
+      columns. Hence only a location at the first token of its line is accepted, and only if all CIL statements
+      on that line share its column: then it denotes the boundary before that line's statement. *)
+  let is_point_location (loc: location) =
+    let columns = Option.value (Hashtbl.find_opt (Lazy.force line_columns) (loc.file, loc.line)) ~default:[] in
+    line_start_column loc.file loc.line = Some loc.column && List.for_all (Int.equal loc.column) columns
 
   let is_ident_char = function
     | 'a'..'z' | 'A'..'Z' | '0'..'9' | '_' -> true
@@ -328,28 +330,49 @@ struct
 
   let is_sync_object (v: varinfo) = is_sync_type v.vtype
 
-  let entry ~task ~(ask: Queries.ask) ~threads ~points ~accesses ~thread_facts =
-    let globals =
-      List.filter_map (function
-          | GVar (v, _, _) when not (Cil.isFunctionType v.vtype) -> Some v
-          | _ -> None
-        ) !Cilfacade.current_file.globals
-    in
+  let globals () =
+    List.filter_map (function
+        | GVar (v, _, _) when not (Cil.isFunctionType v.vtype) -> Some v
+        | _ -> None
+      ) !Cilfacade.current_file.globals
+
+  (** The concrete, zero-offset locks with which Goblint proves that a global object is protected:
+      for all of its accesses with [Strong] protection, and for those in multi-threaded mode with [Weak] protection. *)
+  let protecting_locks ~(ask: Queries.ask) protection global =
+    let locks = ask.f (MustProtectingLocks {global; kind = Queries.ProtectionKind.ReadWrite; protection}) in
+    if LockDomain.MustLockset.is_all locks then []
+    else
+      match source_anchor global with
+      | None -> []
+      | Some global_anchor ->
+        let protecting = ref [] in
+        LockDomain.MustLockset.iter (fun (lock, offset) ->
+            match offset, source_anchor lock, lock_kind lock with
+            | `NoOffset, Some lock_anchor, Some kind -> protecting := (global, global_anchor, lock, lock_anchor, kind) :: !protecting
+            | _ -> ()
+          ) locks;
+        List.rev !protecting
+
+  (** [shared] is the multi-threaded phase epoch, if exported, with the protected globals that it scopes. *)
+  let entry ~task ~(ask: Queries.ask) ~threads ~points ~accesses ~thread_facts ~shared =
     let protected = ref [] in
     let protected_vars = Hashtbl.create 17 in
     let lock_vars = Hashtbl.create 17 in
-    List.iter (fun global ->
-        let locks = ask.f (MustProtectingLocks {global; kind = Queries.ProtectionKind.ReadWrite}) in
-        if not (LockDomain.MustLockset.is_all locks) then
-          LockDomain.MustLockset.iter (fun (lock, offset) ->
-              match offset, source_anchor global, source_anchor lock, lock_kind lock with
-              | `NoOffset, Some global_anchor, Some lock_anchor, Some kind ->
-                Hashtbl.replace lock_vars lock.vid (lock, lock_anchor, kind);
-                Hashtbl.replace protected_vars global.vid (global, global_anchor);
-                protected := (global, global_anchor, lock) :: !protected
-              | _ -> ()
-            ) locks
-      ) globals;
+    let add_protected during (global, global_anchor, (lock: varinfo), lock_anchor, kind) =
+      Hashtbl.replace lock_vars lock.vid (lock, lock_anchor, kind);
+      Hashtbl.replace protected_vars global.vid (global, global_anchor);
+      protected := (global, global_anchor, lock, during) :: !protected
+    in
+    List.iter (fun global -> List.iter (add_protected "whole") (protecting_locks ~ask Queries.Protection.Strong global)) (globals ());
+    let shared_epoch = match shared with
+      | Some (epoch, shared_protected) ->
+        let whole = !protected in
+        protected := [];
+        List.iter (add_protected "shared") shared_protected;
+        protected := whole @ List.rev !protected;
+        [("shared", epoch)]
+      | None -> []
+    in
     let accesses = List.filter_map (fun ((global, _, _) as access) ->
         match Hashtbl.find_opt protected_vars global.vid, source_anchor global with
         | Some _, _ -> Some access
@@ -392,10 +415,10 @@ struct
         ) lock_vars []
     in
     let facts =
-      List.mapi (fun i (global, _, lock) ->
+      List.mapi (fun i (global, _, lock, during) ->
           `O [
             ("id", `String (Printf.sprintf "protects_%d" (i + 1)));
-            ("predicate", `String "protects"); ("during", `String "whole");
+            ("predicate", `String "protects"); ("during", `String during);
             ("lock", `String (id "lock_" lock));
             ("region", `String (id "region_" global));
           ]
@@ -423,7 +446,7 @@ struct
             ]);
           ("threads", `O (("main", `O [("kind", `String "main"); ("entry", `String main_entry)]) :: threads));
           ("points", `O points); ("objects", `O object_fields); ("regions", `O region_fields);
-          ("locks", `O lock_fields); ("epochs", `O [("whole", `O [("kind", `String "whole")])]);
+          ("locks", `O lock_fields); ("epochs", `O (("whole", `O [("kind", `String "whole")]) :: shared_epoch));
           ("facts", `A facts);
         ]);
     ]
@@ -488,6 +511,16 @@ struct
           let locks = R.ask_local lvar ~local MustLockset in
           NH.replace table n ((mhp, locks) :: Option.value (NH.find_opt table n) ~default:[])
         )
+      ) lh;
+    table
+  )
+
+  (** The live contexts of each node. *)
+  let node_contexts: (EQSys.LVar.t * Spec.D.t) list NH.t Lazy.t = lazy (
+    let table = NH.create 113 in
+    LHT.iter (fun ((n, _) as lvar) local ->
+        if not (Spec.D.is_bot local) then
+          NH.replace table n ((lvar, local) :: Option.value (NH.find_opt table n) ~default:[])
       ) lh;
     table
   )
@@ -842,8 +875,196 @@ struct
       ) events_of_thread []
     in
     let accesses = List.sort (fun (g1, t1, _) (g2, t2, _) -> compare (t1, g1.vname) (t2, g2.vname)) accesses in
+
+    (* shared: the multi-threaded phase of main, as an interval epoch of main from before the line on which main
+       starts its threads to before the first line on which it is single-threaded again after joining them.
+       A marker at a line denotes the boundary before the statement at its first token. That statement, even a
+       macro expansion, is entered by edges from outside the line, so its visits are the feasible edges entering
+       the line from elsewhere, which must all target the same node. Feasibility excludes, e.g., the back edge
+       of a do-while(0) loop from a CHECK-style macro, which is inside the line anyway. On all paths of main's
+       function, markers must alternate, starting with the entry marker.
+       The window contains the events of other threads and those of main after an entry and before the next exit
+       marker visit. Goblint's weak protection covers all accesses in multi-threaded mode, which includes all
+       accesses of other threads, but not main's accesses in single-threaded mode in the window: after the entry
+       marker and before the spawn, and after the last join and before the exit marker. These are checked here. *)
+    let shared =
+      let contexts n = Option.value (NH.find_opt (Lazy.force node_contexts) n) ~default:[] in
+      let mode n =
+        match contexts n with
+        | [] -> `Dead
+        | contexts ->
+          let modes = List.map (fun (lvar, local) ->
+              match R.ask_local lvar ~local CurrentThreadId with
+              | `Lifted tid when ThreadIdDomain.Thread.is_main tid ->
+                if R.ask_local lvar ~local (MustBeSingleThreaded {since_start = false}) then `Single else `Multi
+              | _ -> `Mixed
+            ) contexts
+          in
+          if List.for_all ((=) `Single) modes then `Single
+          else if List.for_all ((=) `Multi) modes then `Multi
+          else `Mixed
+      in
+      let in_main n = String.equal (Node.find_fundec n).svar.vname main_entry in
+      let main_nodes = NH.fold (fun n _ acc -> if in_main n then n :: acc else acc) (Lazy.force node_contexts) [] in
+      let modes = NH.create 64 in
+      List.iter (fun n -> NH.replace modes n (mode n)) main_nodes;
+      let mode n = Option.value (NH.find_opt modes n) ~default:`Dead in
+      (* Feasible edges to live nodes: a branch is infeasible if its condition has the other truth value in all contexts. *)
+      let successors u =
+        List.filter (fun (edges, v) ->
+            mode v <> `Dead && List.for_all (fun (_, (edge: Edge.t)) ->
+                match edge with
+                | Test (exp, branch) ->
+                  List.exists (fun (lvar, local) ->
+                      match Queries.ID.to_bool (R.ask_local lvar ~local (EvalInt exp)) with
+                      | Some value -> value = branch
+                      | None -> true
+                    ) (contexts u)
+                | _ -> true
+              ) edges
+          ) (FileCfg.Cfg.next u)
+      in
+      let line_of = function
+        | Node.Statement s -> let loc = (CilLocation.get_stmtLoc s).loc in Some (loc.file, loc.line)
+        | _ -> None
+      in
+      let on_line line n = line_of n = Some line in
+      (* A marker at a line: its location at the line's first token and the node that all edges entering the line target. *)
+      let marker ((file, line_number) as line) =
+        let entries = List.concat_map (fun u ->
+            if on_line line u then [] else List.filter_map (fun (_, v) -> if on_line line v then Some v else None) (successors u)
+          ) main_nodes
+        in
+        match Concurrency.line_start_column file line_number, entries with
+        | Some column, n :: rest when List.for_all (Node.equal n) rest ->
+          let loc = match n with
+            | Statement s -> (CilLocation.get_stmtLoc s).loc
+            | _ -> assert false (* on the line *)
+          in
+          Some ({loc with column}, n)
+        | _ -> None
+      in
+      let transitions from into = List.concat_map (fun u ->
+          if mode u = from then List.filter_map (fun (_, v) -> if mode v = into then Some (u, v) else None) (successors u) else []
+        ) main_nodes
+      in
+      (* The entry marker: at the line of every statement from which main becomes multi-threaded. *)
+      let entry_marker =
+        match List.sort_uniq compare (List.filter_map (fun (u, _) -> line_of u) (transitions `Single `Multi)) with
+        | [line] -> Option.map (fun (loc, n) -> (line, loc, n)) (marker line)
+        | _ -> None
+      in
+      (* Exit marker candidates: the lines reached after a join in single-threaded mode, nearest first,
+         if main is single-threaded at all their nodes. *)
+      let exit_candidates =
+        let seen = NH.create 17 in
+        let queue = Queue.create () in
+        let visit v = if not (NH.mem seen v) then (NH.replace seen v (); Queue.add v queue) in
+        List.iter (fun (_, v) -> visit v) (transitions `Multi `Single);
+        let lines = ref [] in
+        while not (Queue.is_empty queue) do
+          let v = Queue.pop queue in
+          Option.iter (fun line -> if not (List.mem line !lines) then lines := line :: !lines) (line_of v);
+          List.iter (fun (_, w) -> if mode w = `Single then visit w) (successors v)
+        done;
+        List.filter (fun line -> List.for_all (fun n -> not (on_line line n) || mode n = `Single) main_nodes) (List.rev !lines)
+      in
+      (* If the markers alternate, whether each node's outgoing edges may lie in an open activation. *)
+      let alternate entry (b_line, b) (z_line, z) =
+        let closed = 1 and opened = 2 in
+        let states = NH.create 64 in
+        let queue = Queue.create () in
+        let state n = Option.value (NH.find_opt states n) ~default:0 in
+        let add n s = if s lor state n <> state n then (NH.replace states n (s lor state n); Queue.add n queue) in
+        let error = ref false in
+        add entry closed;
+        while not (Queue.is_empty queue) do
+          let u = Queue.pop queue in
+          List.iter (fun (_, v) ->
+              let s = state u in
+              if Node.equal v b && not (on_line b_line u) then (if s land opened <> 0 then error := true; add v opened)
+              else if Node.equal v z && not (on_line z_line u) then (if s land closed <> 0 then error := true; add v closed)
+              else add v s
+            ) (successors u)
+        done;
+        if !error || List.exists (fun n -> state n = 0) main_nodes then None
+        else Some (fun n -> state n land opened <> 0)
+      in
+      let defined = Hashtbl.create 17 in
+      List.iter (function GFun (fd, _) -> Hashtbl.replace defined fd.svar.vid () | _ -> ()) !Cilfacade.current_file.globals;
+      (* Globals that main may access in single-threaded mode in an open activation, or None if any. *)
+      let uncovered is_open =
+        let vars = Hashtbl.create 7 in
+        let any = ref false in
+        List.iter (fun u ->
+            if is_open u then
+              List.iter (fun (edges, v) ->
+                  if mode u = `Single || mode v = `Single then (
+                    List.iter (fun (_, (edge: Edge.t)) ->
+                        match edge with
+                        | Proc (_, Lval (Var f, NoOffset), _) when not (Hashtbl.mem defined f.vid) -> () (* library accesses are events at v *)
+                        | Proc _ -> any := true (* accesses in callees are not events of this function *)
+                        | _ -> ()
+                      ) edges;
+                    match NH.find_opt node_events v with
+                    | Some ((`Lifted _ as events), _) ->
+                      AccessDomain.EventSet.iter (fun ({var_opt; kind; _}: AccessDomain.Event.t) ->
+                          match kind, var_opt with
+                          | (Read | Write | Free), Some global -> Hashtbl.replace vars global.vid ()
+                          | (Read | Write | Free), None -> any := true
+                          | (Call | Spawn), _ -> ()
+                        ) events
+                    | Some _ -> any := true
+                    | None -> ()
+                  )
+                ) (successors u)
+          ) main_nodes;
+        if !any then None else Some vars
+      in
+      let entry_node = List.find_opt (function Node.FunctionEntry _ -> true | _ -> false) main_nodes in
+      match entry_node, entry_marker with
+      | Some entry, Some (b_line, entry_loc, b) when not (List.exists (fun n -> mode n = `Mixed) main_nodes) ->
+        let exit_marker = List.find_map (fun z_line ->
+            if z_line = b_line then None
+            else
+              Option.bind (marker z_line) (fun (exit_loc, z) ->
+                  Option.map (fun is_open -> (exit_loc, z, is_open)) (alternate entry (b_line, b) (z_line, z))
+                )
+          ) exit_candidates
+        in
+        Option.bind exit_marker (fun (exit_loc, z, is_open) ->
+            let uncovered = uncovered is_open in
+            let claimable (global: varinfo) = match uncovered with
+              | Some vars -> not (Hashtbl.mem vars global.vid)
+              | None -> false
+            in
+            let ask: Queries.ask = {f = R.ask_global} in
+            (* Protection of the multi-threaded mode accesses only: weak but not strong protection. *)
+            let protected = List.concat_map (fun global ->
+                if claimable global then
+                  let strong = Concurrency.protecting_locks ~ask Strong global in
+                  List.filter (fun (_, _, (lock: varinfo), _, _) ->
+                      not (List.exists (fun (_, _, (lock': varinfo), _, _) -> CilType.Varinfo.equal lock lock') strong)
+                    ) (Concurrency.protecting_locks ~ask Weak global)
+                else
+                  []
+              ) (Concurrency.globals ())
+            in
+            match protected with
+            | [] -> None
+            | _ ->
+              let entry_point = point ~thread:"main" entry_loc [b] in
+              let exit_point = point ~thread:"main" exit_loc [z] in
+              Some (`O [
+                  ("kind", `String "interval"); ("thread", `String "main");
+                  ("entry", `String entry_point); ("exit", `String exit_point);
+                  ("bindings", `A []);
+                ], protected)
+          )
+      | _ -> None
+    in
     let sorted table = List.sort (fun (a, _) (b, _) -> String.compare a b) (Hashtbl.fold (fun id value xs -> (id, value) :: xs) table []) in
-    (sorted thread_fields, sorted point_fields, accesses, thread_facts)
+    (sorted thread_fields, sorted point_fields, accesses, thread_facts, shared)
 
   let write () =
     let input_files = GobConfig.get_string_list "files" in
@@ -1134,8 +1355,8 @@ struct
     let yaml_entries = List.rev_map YamlWitnessType.Entry.to_yaml entries in (* reverse to make entries in file in the same order as generation messages *)
     let yaml_entries =
       if entry_type_enabled Concurrency.entry_type then
-        let threads, points, accesses, thread_facts = concurrency_details () in
-        yaml_entries @ [Concurrency.entry ~task ~ask:{Queries.f = R.ask_global} ~threads ~points ~accesses ~thread_facts]
+        let threads, points, accesses, thread_facts, shared = concurrency_details () in
+        yaml_entries @ [Concurrency.entry ~task ~ask:{Queries.f = R.ask_global} ~threads ~points ~accesses ~thread_facts ~shared]
       else
         yaml_entries
     in

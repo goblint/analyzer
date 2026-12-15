@@ -243,8 +243,8 @@ struct
         true
       else *)
       MustLockset.mem ml protecting
-    | Queries.MustProtectingLocks {global; kind} ->
-      protecting ~kind Strong global
+    | Queries.MustProtectingLocks {global; kind; protection} ->
+      protecting ~kind protection global
     | Queries.MustLockset ->
       let held_locks = to_must_lockset man ls in
       held_locks

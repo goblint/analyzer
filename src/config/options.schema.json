@@ -1744,6 +1744,20 @@
           },
           "additionalProperties": false
         },
+        "thread": {
+          "title": "sem.thread",
+          "type": "object",
+          "properties": {
+            "fail": {
+              "title": "sem.thread.fail",
+              "description":
+                "Takes the possible failing of thread creations and joins into account. Otherwise they return zero.",
+              "type": "boolean",
+              "default": true
+            }
+          },
+          "additionalProperties": false
+        },
         "assert": {
           "title": "sem.assert",
           "type": "object",
