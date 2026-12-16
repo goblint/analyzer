@@ -16,8 +16,8 @@ module type S =
 sig
   include Lattice.S
   type offs
-  val eval_offset: VDQ.t -> t-> offs -> exp option -> lval option -> typ -> t
-  val update_offset: ?blob_destructive:bool -> VDQ.t -> t -> offs -> t -> exp option -> lval -> typ -> t
+  val eval_offset: VDQ.t -> t-> offs -> lval_raw:exp option -> lval option -> typ -> t
+  val update_offset: ?blob_destructive:bool -> VDQ.t -> t -> offs -> t -> lval_raw:exp option -> lval -> typ -> t
   val update_array_lengths: (exp -> t) -> t -> Cil.typ -> t
   val affect_move: ?replace_with_const:bool -> VDQ.t -> t -> varinfo -> (exp -> int option) -> t
   val affecting_vars: t -> varinfo list
@@ -920,9 +920,9 @@ struct
     join malloc calloc
 
   (* Funny, this does not compile without the final type annotation! *)
-  let rec eval_offset (ask: VDQ.t) (x: t) (offs:offs) (exp:exp option) (v:lval option) (t:typ): t =
+  let rec eval_offset (ask: VDQ.t) (x: t) (offs:offs) ~(lval_raw:exp option) (v:lval option) (t:typ): t =
     let rec do_eval_offset (x:t) (offs:offs) (lo: (lval * offset) option): t =
-      if M.tracing then M.traceli "eval_offset" "do_eval_offset %a %a (%a)" pretty x Offs.pretty offs (Pretty.docOpt (CilType.Exp.pretty ())) exp;
+      if M.tracing then M.traceli "eval_offset" "do_eval_offset %a %a (%a)" pretty x Offs.pretty offs (Pretty.docOpt (CilType.Exp.pretty ())) lval_raw;
       let r =
         match x, offs with
         | Blob((va, _, zeroinit) as c), `Index (_, ox) ->
@@ -981,7 +981,7 @@ struct
                 begin
                   do_eval_offset x offs lo' (* this used to be `blob `address -> we ignore the index *)
                 end
-              | x when IndexDomain.equal_to Z.zero idx = `Eq -> eval_offset ask x offs exp v t (* TODO: why recursive call to outer function? *)
+              | x when IndexDomain.equal_to Z.zero idx = `Eq -> eval_offset ask x offs ~lval_raw v t (* TODO: why recursive call to outer function? *)
               | Top -> M.info ~category:Imprecise "Trying to read an index, but the array is unknown"; top ()
               | _ -> M.warn ~category:Imprecise ~tags:[Category Program] "Trying to read an index, but was not given an array (%a)" pretty x; top ()
             end
@@ -989,15 +989,15 @@ struct
       if M.tracing then M.traceu "eval_offset" "do_eval_offset -> %a" pretty r;
       r
     in
-    let lo = match exp with
+    let lo = match lval_raw with
       | Some(Lval (x,o)) -> Some ((x, NoOffset), o)
       | _ -> None
     in
     do_eval_offset x offs lo
 
-  let update_offset ?(blob_destructive=false) (ask: VDQ.t) (x:t) (offs:offs) (value:t) (exp:exp option) (v:lval) (t:typ): t =
+  let update_offset ?(blob_destructive=false) (ask: VDQ.t) (x:t) (offs:offs) (value:t) ~(lval_raw:exp option) (v:lval) (t:typ): t =
     let rec do_update_offset ?(bitfield:int option=None) (x:t) (offs:offs) (lo: (lval * offset) option):t =
-      if M.tracing then M.traceli "update_offset" "do_update_offset %a %a (%a) %a" pretty x Offs.pretty offs (Pretty.docOpt (CilType.Exp.pretty ())) exp pretty value;
+      if M.tracing then M.traceli "update_offset" "do_update_offset %a %a (%a) %a" pretty x Offs.pretty offs (Pretty.docOpt (CilType.Exp.pretty ())) lval_raw pretty value;
       let mu = function Blob (Blob (y, s', zeroinit), s, _) -> Blob (y, SizeDomain.join s s', zeroinit) | x -> x in
       let r =
         match x, offs with
@@ -1176,7 +1176,7 @@ struct
       if M.tracing then M.traceu "update_offset" "do_update_offset -> %a" pretty r;
       r
     in
-    let lo = match exp with
+    let lo = match lval_raw with
       | Some(Lval (x,o)) -> Some ((x, NoOffset), o)
       | _ -> None
     in
