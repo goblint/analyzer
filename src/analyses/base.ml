@@ -546,18 +546,18 @@ struct
       CPA.find x st.cpa
     end
 
-  let rec get_mval ~man ?(full=false) (st: store) ((x, offs): Addr.Mval.t) (exp:exp option) =
+  let rec get_mval ~man ?(full=false) (st: store) ((x, offs): Addr.Mval.t) ~(lval_raw: exp option) =
     (* get hold of the variable value, either from local or global state *)
     let var = get_var ~man st x in
-    let v = VD.eval_offset (Queries.to_value_domain_ask (Analyses.ask_of_man man)) var offs ~lval_raw:exp (Some (Var x, Offs.to_cil_offset offs)) x.vtype in
+    let v = VD.eval_offset (Queries.to_value_domain_ask (Analyses.ask_of_man man)) var offs ~lval_raw (Some (Var x, Offs.to_cil_offset offs)) x.vtype in
     if M.tracing then M.tracec "get" "var = %a, %a = %a" VD.pretty var AD.pretty (AD.of_mval (x, offs)) VD.pretty v;
     if full then var else match v with
       | Blob (c,s,_) -> c
       | x -> x
 
-  and get_addr ~man ?(top=VD.top ()) ?full (st: store) (addr: Addr.t) (exp:exp option) =
+  and get_addr ~man ?(top=VD.top ()) ?full (st: store) (addr: Addr.t) ~(lval_raw: exp option) =
     match addr with
-    | Addr.Addr mval -> get_mval ~man ?full st mval exp
+    | Addr.Addr mval -> get_mval ~man ?full st mval ~lval_raw
     | Addr.NullPtr ->
       begin match get_string "sem.null-pointer.dereference" with
         | "assume_none" -> VD.bot ()
@@ -571,7 +571,7 @@ struct
    *  adding proper dependencies.
    *  For the exp argument it is always ok to put None. This means not using precise information about
    *  which part of an array is involved.  *)
-  and get ~man ?top ?full (st: store) (addrs:address) (exp:exp option) : value =
+  and get ~man ?top ?full (st: store) (addrs:address) ~(lval_raw: exp option) : value =
     if M.tracing then M.traceli "get" "Address: %a\nState: %a" AD.pretty addrs CPA.pretty st.cpa;
     (* Finding a single varinfo*offset pair *)
     let res =
@@ -585,7 +585,7 @@ struct
             x
         | _ -> x
       in
-      let f x a = VD.join (c @@ get_addr ~man ?top ?full st x exp) a in      (* Finally we join over all the addresses in the set. *)
+      let f x a = VD.join (c @@ get_addr ~man ?top ?full st x ~lval_raw) a in      (* Finally we join over all the addresses in the set. *)
       AD.fold f addrs (VD.bot ())
     in
     if M.tracing then M.traceu "get" "Result: %a" VD.pretty res;
@@ -646,7 +646,7 @@ struct
   let reachable_from_addr ~man st (addr: Addr.t): address =
     let@ () = GobRef.wrap AnalysisState.executing_speculative_computations true in
     if M.tracing then M.tracei "reachability" "Checking for %a" Addr.pretty addr;
-    let res = reachable_from_value (Analyses.ask_of_man man) (get_addr ~man st addr None) (Addr.type_of addr) (Addr.show addr) in
+    let res = reachable_from_value (Analyses.ask_of_man man) (get_addr ~man st addr ~lval_raw:None) (Addr.type_of addr) (Addr.show addr) in
     if M.tracing then M.traceu "reachability" "Reachable addresses: %a" AD.pretty res;
     res
 
@@ -765,7 +765,7 @@ struct
         | JmpBuf _ -> (empty, TS.bot (), false) (* TODO: is this right? *)
         | Mutex -> (empty, TS.bot (), false) (* TODO: is this right? *)
       in
-      reachable_from_value (get ~man man.local adr None)
+      reachable_from_value (get ~man man.local adr ~lval_raw:None)
     in
     let visited = ref empty in
     let work = ref ps in
@@ -1019,7 +1019,7 @@ struct
 
   and eval_rv_base_lval ~eval_lv ~man (st: store) (exp: exp) (lv: lval): value =
     match lv with
-    | (Var v, ofs) -> get ~man st (eval_lv ~man st (Var v, ofs)) (Some exp)
+    | (Var v, ofs) -> get ~man st (eval_lv ~man st (Var v, ofs)) ~lval_raw:(Some exp)
     (* | Lval (Mem e, ofs) -> get ~man st (eval_lv ~man (Mem e, ofs)) *)
     | (Mem e, ofs) ->
       (*if M.tracing then M.tracel "cast" "Deref: lval: %a" d_plainlval lv;*)
@@ -1062,7 +1062,7 @@ struct
       let lookup_with_offs addr =
         let v = (* abstract base value *)
           if cast_ok addr then
-            get_addr ~man ~top:(VD.top_value t) st addr (Some exp)  (* downcasts are safe *)
+            get_addr ~man ~top:(VD.top_value t) st addr ~lval_raw:(Some exp)  (* downcasts are safe *)
           else
             VD.top () (* upcasts not! *)
         in
@@ -1514,7 +1514,7 @@ struct
         | Address jmp_buf ->
           if AD.mem Addr.UnknownPtr jmp_buf then
             M.warn ~category:Imprecise "Jump buffer %a may contain unknown pointers." d_exp e;
-          begin match get ~man ~top:(VD.bot ()) man.local jmp_buf None with
+          begin match get ~man ~top:(VD.bot ()) man.local jmp_buf ~lval_raw:None with
             | JmpBuf (x, copied) ->
               if copied then
                 M.warn ~category:(Behavior (Undefined Other)) "The jump buffer %a contains values that were copied here instead of being set by setjmp. This is Undefined Behavior." d_exp e;
@@ -1537,7 +1537,7 @@ struct
         | Address a ->
           let default = `Lifted MutexAttrDomain.MutexKind.NonRec in
           Assumptions.add "Mutexes are non-recursive by default";
-          begin match get ~man ~top:(MutexAttr default) man.local a None with (* ~top corresponds to default NULL with assume_top *)
+          begin match get ~man ~top:(MutexAttr default) man.local a ~lval_raw:None with (* ~top corresponds to default NULL with assume_top *)
             | MutexAttr a -> a
             | Bot -> default (* corresponds to default NULL with assume_none *)
             | _ -> MutexAttrDomain.top ()
@@ -1573,7 +1573,7 @@ struct
               | _ -> false) a then
             Queries.Result.bot q
           else (
-            let r = get ~man ~full:true man.local a None in
+            let r = get ~man ~full:true man.local a ~lval_raw:None in
             (* ignore @@ printf "BlobSize %a = %a\n" d_plainexp e VD.pretty r; *)
             (match r with
              | Array a ->
@@ -1925,8 +1925,8 @@ struct
     let convert_offset = convert_offset
 
     let get_var = get_var
-    let get_mval ~man st mval exp = get_mval ~man st mval exp
-    let get ~man st addrs exp = get ~man st addrs exp
+    let get_mval ~man st mval exp = get_mval ~man st mval ~lval_raw:exp
+    let get ~man st addrs exp = get ~man st addrs ~lval_raw:exp
     let set ~man st lval lval_type ?lval_raw value = set ~man ~invariant:true st lval lval_type ?lval_raw value
 
     let refine_entire_var = true
@@ -2162,7 +2162,7 @@ struct
      * top value. *)
     let invalidate_addr (a: Addr.t) =
       let t = Addr.type_of a in
-      let v = get_addr ~man st a None in (* None here is ok, just causes us to be a bit less precise *)
+      let v = get_addr ~man st a ~lval_raw:None in (* None here is ok, just causes us to be a bit less precise *)
       let nv =  VD.invalidate_value (Queries.to_value_domain_ask (Analyses.ask_of_man man)) t v in
       (a, t, nv)
     in
@@ -2480,7 +2480,7 @@ struct
         let lv_a, lv_typ =
           Option.map_default (fun lv -> eval_lv ~man st lv, Cilfacade.typeOfLval lv) (s1_a, s1_typ) lv
         in
-        match (get ~man st s1_a None), get ~man st s2_a None with
+        match get ~man st s1_a ~lval_raw:None, get ~man st s2_a ~lval_raw:None with
         | Array array_s1, Array array_s2 -> set ~man ~blob_destructive:true st lv_a lv_typ (op_array array_s1 array_s2)
         | Array array_s1, _ when CilType.Typ.equal s2_typ charPtrType ->
           let s2_null_bytes = List.map CArrays.to_null_byte_domain (AD.to_string s2_a) in
@@ -2576,7 +2576,7 @@ struct
               Int (AD.to_string_length a)
               (* else compute strlen in array domain *)
             else
-              match get ~man st a None with
+              match get ~man st a ~lval_raw:None with
               | Array array_s -> Int (SizeDomain.unlift (CArrays.to_string_length array_s))
               | _ -> VD.top_value dest_typ
           in
@@ -2792,7 +2792,7 @@ struct
             | _ -> AD.top_ptr (* TODO: why does this ever happen? *)
           in
           let p_addr' = AD.remove NullPtr p_addr in (* realloc with NULL is same as malloc, remove to avoid unknown value from NullPtr access *)
-          let p_addr_get = get ~man st p_addr' None in (* implicitly includes join of malloc value (VD.bot) *)
+          let p_addr_get = get ~man st p_addr' ~lval_raw:None in (* implicitly includes join of malloc value (VD.bot) *)
           let size_int = eval_int ~man st size in
           let heap_val:value = Blob (p_addr_get, SizeDomain.lift size_int, ZeroInit.malloc) in (* copy old contents with new size *)
           let (heap_var,addr) = alloc Queries.AllocationLocation.Heap size in
@@ -2874,7 +2874,7 @@ struct
             | Some voidVal when Addr.type_of addr = voidType -> {st with cpa = CPA.add v voidVal st.cpa}
             | _ ->
               let address = AD.singleton addr in
-              let new_val = get_mval ~man fun_st mval None in
+              let new_val = get_mval ~man fun_st mval ~lval_raw:None in
               if M.tracing then M.trace "taintPC" "update val: %a" VD.pretty new_val;
               let st' = set_savetop ~man st address lval_type new_val in
               (* if a var partitions an array, all cpa-info for arrays it may partition are added from callee to caller *)
@@ -2945,7 +2945,7 @@ struct
       let return_var = return_varinfo () in
       let return_val =
         if CPA.mem return_var fun_st.cpa
-        then get_mval ~man fun_st (return_var, `NoOffset) None
+        then get_mval ~man fun_st (return_var, `NoOffset) ~lval_raw:None
         else VD.top ()
       in
 
@@ -3069,8 +3069,8 @@ struct
 
           (* all updates happen in man with top values *)
           let get_var = get_var
-          let get ~man st addrs exp = get ~man st addrs exp
-          let get_mval ~man st mval exp = get_mval ~man st mval exp
+          let get ~man st addrs exp = get ~man st addrs ~lval_raw:exp
+          let get_mval ~man st mval exp = get_mval ~man st mval ~lval_raw:exp
           let set ~man st lval lval_type ?lval_raw value = set ~man ~invariant:false st lval lval_type ?lval_raw value (* TODO: should have invariant false? doesn't work with empty cpa then, because meets *)
 
           let refine_entire_var = false
