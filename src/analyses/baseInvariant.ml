@@ -89,11 +89,11 @@ struct
       then set st addr t_lval value ~man (* no *_raw because this is not a real assignment *)
       else set st addr t_lval new_val ~man (* no *_raw because this is not a real assignment *)
 
-  let refine_lv man st c x c' pretty ~lval_raw =
+  let refine_lv man st c x c' pretty =
     let set' lval v st = set st (eval_lv ~man st lval) (Cilfacade.typeOfLval lval) ~lval_raw:lval v ~man in
     let default () =
       (* For accesses via pointers in complicated case, no refinement yet *)
-      let old_val = eval_rv_lval_refine ~man st ~lval_raw x in
+      let old_val = eval_rv_lval_refine ~man st ~lval_raw:x x in
       let old_val = map_oldval old_val (Cilfacade.typeOfLval x) in
       let v = apply_invariant ~old_val ~new_val:c' in
       if is_some_bot v then contra st
@@ -108,7 +108,7 @@ struct
       let old_val = get_var ~man st var in
       let old_val = map_oldval old_val var.vtype in
       let offs = convert_offset ~man st o in
-      let new_val = VD.update_offset (Queries.to_value_domain_ask (Analyses.ask_of_man man)) old_val offs c' ~lval_raw:(Some lval_raw) x (Cilfacade.typeOfLval x) in
+      let new_val = VD.update_offset (Queries.to_value_domain_ask (Analyses.ask_of_man man)) old_val offs c' ~lval_raw:(Some x) x (Cilfacade.typeOfLval x) in
       let v = apply_invariant ~old_val ~new_val in
       if is_some_bot v then contra st
       else (
@@ -786,7 +786,7 @@ struct
               | Float c -> invert_binary_op c FD.pretty (fun ik -> FD.to_int ik c) (fun fk -> FD.cast_to fk c)
               | _ -> failwith "unreachable")
         | Lval x, (Int _ | Float _ | Address _) -> (* meet x with c *)
-          let update_lval c x c' pretty = refine_lv man st c x c' pretty ~lval_raw:x in
+          let update_lval c x c' pretty = refine_lv man st c x c' pretty in
           let t = Cil.unrollType (Cilfacade.typeOfLval x) in  (* unroll type to deal with TNamed *)
           if M.tracing then M.trace "invSpecial" "invariant with Lval %a, c_typed %a, type %a" d_lval x VD.pretty c_typed d_type t;
           begin match c_typed with
