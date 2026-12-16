@@ -23,8 +23,8 @@ sig
   val convert_offset: man:(D.t, G.t, _, V.t) Analyses.man -> D.t -> offset -> ID.t Offset.t
 
   val get_var: man:(D.t, G.t, _, V.t) Analyses.man -> D.t -> varinfo -> VD.t
-  val get_mval: man:(D.t, G.t, _, V.t) Analyses.man -> D.t -> PreValueDomain.Addr.Mval.t -> exp option -> VD.t
-  val get: man:(D.t, G.t, _, V.t) Analyses.man -> D.t -> AD.t -> exp option -> VD.t
+  val get_mval: man:(D.t, G.t, _, V.t) Analyses.man -> D.t -> PreValueDomain.Addr.Mval.t -> lval_raw:exp option -> VD.t
+  val get: man:(D.t, G.t, _, V.t) Analyses.man -> D.t -> AD.t -> lval_raw:exp option -> VD.t
   val set: man:(D.t, G.t, _, V.t) Analyses.man -> D.t -> AD.t -> typ -> ?lval_raw:lval -> VD.t -> D.t
 
   val refine_entire_var: bool
@@ -65,7 +65,7 @@ struct
     let addr = eval_lv ~man st lval in
     if (AD.is_top addr) then st
     else
-      let old_val = get ~man st addr None in (* None is ok here, we could try to get more precise, but this is ok (reading at unknown position in array) *)
+      let old_val = get ~man st addr ~lval_raw:None in (* None is ok here, we could try to get more precise, but this is ok (reading at unknown position in array) *)
       let t_lval = Cilfacade.typeOfLval lval in
       let old_val = map_oldval old_val t_lval in
       let old_val =
@@ -77,7 +77,7 @@ struct
           old_val
       in
       let state_with_excluded = set st addr t_lval value ~man in
-      let value =  get ~man state_with_excluded addr None in
+      let value =  get ~man state_with_excluded addr ~lval_raw:None in
       let new_val = apply_invariant ~old_val ~new_val:value in
       if M.tracing then M.traceu "invariant" "New value is %a" VD.pretty new_val;
       (* make that address meet the invariant, i.e exclusion sets will be joined *)
@@ -130,7 +130,7 @@ struct
                 if M.tracing then M.tracel "inv" "Consider case of lval %a = %a" d_lval lv VD.pretty lval_a;
                 let st = set' lv lval_a st in
                 let orig = PreValueDomain.Addr.Mval.add_offset base_mval original_offset in
-                let old_val = get_mval ~man st orig None in
+                let old_val = get_mval ~man st orig ~lval_raw:None in
                 let old_val = VD.cast ~kind:Internal (Cilfacade.typeOfLval x) old_val in (* needed as the type of this pointer may be different *) (* TODO: proper castkind *)
                 (* this what I would originally have liked to do, but eval_rv_lval_refine uses queries and thus stale values *)
                 (* let old_val = eval_rv_lval_refine ~man st exp x in *)
