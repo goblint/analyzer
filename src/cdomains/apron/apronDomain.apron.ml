@@ -860,7 +860,7 @@ struct
       let linexpr1 = Lincons1.get_linexpr1 lincons1 in
       let integer = int_of_coeff_warn ~scalewith:(lcm_den linexpr1) in
       let cst = Linexpr1.get_cst linexpr1 in
-      let constant = if Coeff.is_zero cst then Z.zero else integer cst in
+      let constant = integer cst in
       let terms = ref [] in
       Linexpr1.iter (fun c v ->
           if not (Coeff.is_zero c) then terms := (integer c, v) :: !terms
@@ -873,6 +873,7 @@ struct
         | DISEQ -> Ne
         | EQMOD _ -> raise Unsupported_Linexpr1
       in
+      (* reverse list to keep up variable order in witnesses *)
       Some LinearConstraint.{terms = List.rev !terms; constant; comparison}
     with
       Unsupported_Linexpr1 -> None

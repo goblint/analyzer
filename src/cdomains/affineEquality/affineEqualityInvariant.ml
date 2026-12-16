@@ -22,6 +22,7 @@ struct
           else
             (coeff, var_of_dim col) :: terms, constant
         in
+        (* fold_right to keep up witness variable order *)
         let terms, constant = List.fold_right add entries ([], Z.zero) in
         if include_one_var || List.compare_length_with terms 2 >= 0 then
           Some LinearConstraint.{terms; constant; comparison = Eq}
