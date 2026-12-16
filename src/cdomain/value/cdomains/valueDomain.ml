@@ -814,7 +814,7 @@ struct
       end
     | _ -> None
 
-  let determine_offset (ask: VDQ.t) lo exp v =
+  let determine_offset (ask: VDQ.t) lo v =
     let rec contains_pointer exp = (* CIL offsets containing pointers is no issue here, as pointers can only occur in `Index and the domain *)
       match exp with               (* does not partition according to expressions having `Index in them *)
       |	Const _
@@ -975,7 +975,7 @@ struct
               let lo' = shift_one_over lo in
               match x with
               | Array x ->
-                let e = determine_offset ask lo exp v in
+                let e = determine_offset ask lo v in
                 do_eval_offset (CArrays.get ask x (e, idx)) offs lo'
               | Address _ ->
                 begin
@@ -1150,7 +1150,7 @@ struct
                 let lo' = shift_one_over lo in
                 match x with
                 | Array x' ->
-                  let e = determine_offset ask lo exp (Some v) in
+                  let e = determine_offset ask lo (Some v) in
                   let new_value_at_index = do_update_offset (CArrays.get ask x' (e,idx)) offs lo' in
                   let new_array_value = CArrays.set ask x' (e, idx) new_value_at_index in
                   Array new_array_value
@@ -1159,7 +1159,7 @@ struct
                       | TArray(t1 ,len,_) -> t1, len
                       | _ -> t, None) in (* This is necessary because t is not a TArray in case of calloc *)
                   let x' = CArrays.bot () in
-                  let e = determine_offset ask lo exp (Some v) in
+                  let e = determine_offset ask lo (Some v) in
                   let new_value_at_index = do_update_offset Bot offs lo' in
                   let new_array_value =  CArrays.set ask x' (e, idx) new_value_at_index in
                   let len_ci = BatOption.bind len (fun e -> Cil.getInteger @@ Cil.constFold true e) in
