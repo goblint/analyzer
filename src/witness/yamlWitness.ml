@@ -762,6 +762,30 @@ struct
           Hashtbl.replace file_globals v.vid ()
         | _ -> ()
       ) !Cilfacade.current_file.globals;
+    (* Globals that an unknown pointer may point to, all others can only be accessed by name:
+       - globals whose address the file takes, in code or initializers, including by array-to-pointer decay;
+       - globals with external linkage if the file uses a function or object of another source file, i.e., one that
+         is neither defined nor known to be from a library: that source file may also take their address. *)
+    let address_taken = Hashtbl.create 17 in
+    let defined = Hashtbl.create 113 in
+    List.iter (function
+        | GVar (v, _, _) | GFun ({svar = v; _}, _) -> Hashtbl.replace defined v.vid ()
+        | _ -> ()
+      ) !Cilfacade.current_file.globals;
+    let is_library (v: varinfo) =
+      if Cil.isFunctionType v.vtype then LibraryFunctions.has_desc v else LibraryFunctions.is_std_global v
+    in
+    let uses_other_files = ref false in
+    Cil.visitCilFileSameGlobals (object
+        inherit Cil.nopCilVisitor
+        method! vexpr = function
+          | AddrOf (Var v, _) | StartOf (Var v, _) when v.vglob -> Hashtbl.replace address_taken v.vid (); DoChildren
+          | _ -> DoChildren
+        method! vvrbl v =
+          if v.vglob && not (Hashtbl.mem defined v.vid) && not (is_library v) then uses_other_files := true;
+          SkipChildren
+      end) !Cilfacade.current_file;
+    let may_be_pointed_to (v: varinfo) = Hashtbl.mem address_taken v.vid || (!uses_other_files && v.vstorage <> Static) in
 
     (* not_mhp: pairs of candidates of different threads whose statements may access a common global of the
        file, at least one of them writing it, if their visits are ordered. The statements' accesses are the
@@ -829,7 +853,9 @@ struct
 
     (* accesses: may-access kinds of each exported non-main thread to each global of the file.
        All events at a node are attributed to every thread reaching it or one of its predecessors
-       (whose edge may lead into a dead state), and events at nodes with unknown thread to all threads. *)
+       (whose edge may lead into a dead state), and events at nodes with unknown thread to all threads.
+       An access through an unknown pointer may reach any global that may be pointed to, so it suppresses
+       the thread's facts for those globals only; an unknown set of events suppresses all of its facts. *)
     let events_of_thread = TH.create 17 in
     let events_of_unknown = ref [] in
     NH.iter (fun v (events, preds) ->
@@ -843,14 +869,15 @@ struct
         match thread_id tid with
         | Some (thread, _) when not (ThreadIdDomain.Thread.is_main tid) ->
           let kinds = Hashtbl.create 7 in
-          let valid = List.for_all (fun events ->
+          let unknown_pointer = ref false in
+          let known = List.for_all (fun events ->
               match events with
               | `Top -> false
               | `Lifted _ ->
-                AccessDomain.EventSet.for_all (fun ({var_opt; offs_opt; kind; atomic}: AccessDomain.Event.t) ->
-                    match kind, var_opt, offs_opt with
-                    | (Read | Write | Free), None, _ | (Read | Write | Free), _, None -> false (* unknown pointer may access any global *)
-                    | (Read | Write | Free), Some global, Some _ ->
+                AccessDomain.EventSet.iter (fun ({var_opt; kind; atomic; _}: AccessDomain.Event.t) ->
+                    match kind, var_opt with
+                    | (Read | Write | Free), None -> unknown_pointer := true
+                    | (Read | Write | Free), Some global -> (* even at an unknown offset, it accesses only this object *)
                       if Hashtbl.mem file_globals global.vid then (
                         let access_kind = match kind, atomic with
                           | Read, false -> "read"
@@ -861,14 +888,17 @@ struct
                         in
                         let global_kinds = Option.value (Hashtbl.find_opt kinds global.vid) ~default:(global, []) in
                         Hashtbl.replace kinds global.vid (global, access_kind :: snd global_kinds)
-                      );
-                      true
-                    | (Call | Spawn), _, _ -> true
-                  ) events
+                      )
+                    | (Call | Spawn), _ -> ()
+                  ) events;
+                true
             ) (events @ !events_of_unknown)
           in
-          if valid then
-            Hashtbl.fold (fun _ (global, kinds) acc -> (global, thread, List.sort_uniq String.compare kinds) :: acc) kinds acc
+          if known then
+            Hashtbl.fold (fun _ (global, kinds) acc ->
+                if !unknown_pointer && may_be_pointed_to global then acc
+                else (global, thread, List.sort_uniq String.compare kinds) :: acc
+              ) kinds acc
           else
             acc
         | _ -> acc
@@ -992,9 +1022,11 @@ struct
       in
       let defined = Hashtbl.create 17 in
       List.iter (function GFun (fd, _) -> Hashtbl.replace defined fd.svar.vid () | _ -> ()) !Cilfacade.current_file.globals;
-      (* Globals that main may access in single-threaded mode in an open activation, or None if any. *)
+      (* Globals that main may access in single-threaded mode in an open activation, and whether it may access
+         any global that may be pointed to there (through an unknown pointer), or None if it may access any global. *)
       let uncovered is_open =
         let vars = Hashtbl.create 7 in
+        let unknown_pointer = ref false in
         let any = ref false in
         List.iter (fun u ->
             if is_open u then
@@ -1011,7 +1043,7 @@ struct
                       AccessDomain.EventSet.iter (fun ({var_opt; kind; _}: AccessDomain.Event.t) ->
                           match kind, var_opt with
                           | (Read | Write | Free), Some global -> Hashtbl.replace vars global.vid ()
-                          | (Read | Write | Free), None -> any := true
+                          | (Read | Write | Free), None -> unknown_pointer := true
                           | (Call | Spawn), _ -> ()
                         ) events
                     | Some _ -> any := true
@@ -1019,7 +1051,7 @@ struct
                   )
                 ) (successors u)
           ) main_nodes;
-        if !any then None else Some vars
+        if !any then None else Some (vars, !unknown_pointer)
       in
       let entry_node = List.find_opt (function Node.FunctionEntry _ -> true | _ -> false) main_nodes in
       match entry_node, entry_marker with
@@ -1035,7 +1067,7 @@ struct
         Option.bind exit_marker (fun (exit_loc, z, is_open) ->
             let uncovered = uncovered is_open in
             let claimable (global: varinfo) = match uncovered with
-              | Some vars -> not (Hashtbl.mem vars global.vid)
+              | Some (vars, unknown_pointer) -> not (Hashtbl.mem vars global.vid || (unknown_pointer && may_be_pointed_to global))
               | None -> false
             in
             let ask: Queries.ask = {f = R.ask_global} in

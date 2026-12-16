@@ -1403,6 +1403,19 @@ let find ?(nowarn=false) f =
   | Some desc -> desc
   | None -> unknown_desc ~nowarn f
 
+let has_desc f = Hashtbl.mem (ResettableLazy.force activated_library_descs) f.vname
+
+let is_std_global = function
+  | {vname = ("__tzname" | "__daylight" | "__timezone"); _} (* unix time.h *)
+  | {vname = ("tzname" | "daylight" | "timezone"); _} (* unix time.h *)
+  | {vname = "getdate_err"; _} (* unix time.h, but somehow always in MacOS even without include *)
+  | {vname = ("stdin" | "stdout" | "stderr"); _} (* standard stdio.h *)
+  | {vname = ("optarg" | "optind" | "opterr" | "optopt" ); _} (* unix unistd.h *)
+  | {vname = ("__environ"); _} (* Linux Standard Base Core Specification *)
+  | {vname = ("__mb_cur_max"); _} -> (* MacOS stdlib.h *)
+    true
+  | _ -> false
+
 let is_special fv =
   if use_special fv.vname then
     true

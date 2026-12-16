@@ -369,3 +369,74 @@ in the epoch, but late is not: main writes it single-threaded after the last joi
         during: shared
         lock: lock_m
         region: region_counter
+
+An access through an unknown pointer can only reach globals whose address is taken, here table by array-to-pointer
+decay. The worker's unknown write therefore only suppresses its accesses fact for table, not for counter, and main's
+unknown write in the epoch does not prevent claiming counter in the epoch either.
+
+  $ goblint --enable witness.yaml.enabled --set 'witness.yaml.entry-types[*]' x_c2rust_concurrency --set witness.yaml.path pointers.yml pointers.c > /dev/null
+  [Warning] The concurrency witness exporter implicitly activates threadJoins analysis.
+  [Warning] The concurrency witness exporter implicitly activates thread analysis.
+  [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
+  $ sed -n '/    epochs:/,/- id: must_joined_1/{/- id: must_joined_1/!p}' pointers.yml
+      epochs:
+        whole:
+          kind: whole
+        shared:
+          kind: interval
+          thread: main
+          entry: main_at_24_3
+          exit: main_at_26_3
+          bindings: []
+      facts:
+      - id: protects_1
+        predicate: protects
+        during: shared
+        lock: lock_m
+        region: region_counter
+      - id: accesses_1
+        predicate: accesses
+        during: whole
+        thread: main_worker_24_13
+        region: region_counter
+        kinds:
+        - read
+        - write
+
+If the globals have external linkage, the source file defining lookup may take the address of counter, too, so the same
+holds for counter as for table: no fact is claimed for it.
+
+  $ sed 's/^static int/int/' pointers.c > external.c
+  $ goblint --enable witness.yaml.enabled --set 'witness.yaml.entry-types[*]' x_c2rust_concurrency --set witness.yaml.path external.yml external.c > /dev/null
+  [Warning] The concurrency witness exporter implicitly activates threadJoins analysis.
+  [Warning] The concurrency witness exporter implicitly activates thread analysis.
+  [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
+  $ grep -A4 'predicate: \(protects\|accesses\)' external.yml
+  [1]
+
+Likewise if the unknown pointer is not returned by a function, but stored in an object of another source file.
+
+  $ sed 's/^extern int \*lookup(void);/extern int *elsewhere;/; s/lookup()/elsewhere/' external.c > external-object.c
+  $ goblint --enable witness.yaml.enabled --set 'witness.yaml.entry-types[*]' x_c2rust_concurrency --set witness.yaml.path external-object.yml external-object.c > /dev/null
+  [Warning] The concurrency witness exporter implicitly activates threadJoins analysis.
+  [Warning] The concurrency witness exporter implicitly activates thread analysis.
+  [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
+  $ grep -A4 'predicate: \(protects\|accesses\)' external-object.yml
+  [1]
+
+But if the file uses nothing from other source files except libraries known to Goblint, no one else can take the address
+of counter, despite its external linkage. (There is no epoch because main calls the now defined lookup in it.)
+
+  $ sed 's/^extern int \*lookup(void);/static int *lookup(void) { return (int *) (long) rand(); }/' external.c > complete.c
+  $ goblint --enable witness.yaml.enabled --set 'witness.yaml.entry-types[*]' x_c2rust_concurrency --set witness.yaml.path complete.yml complete.c > /dev/null
+  [Warning] The concurrency witness exporter implicitly activates threadJoins analysis.
+  [Warning] The concurrency witness exporter implicitly activates thread analysis.
+  [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
+  $ grep -A6 'predicate: \(protects\|accesses\)' complete.yml
+        predicate: accesses
+        during: whole
+        thread: main_worker_24_13
+        region: region_counter
+        kinds:
+        - read
+        - write

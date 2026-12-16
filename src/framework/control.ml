@@ -270,19 +270,8 @@ struct
       let set_bad v st =
         Spec.assign {man with local = st} (var v) MyCFG.unknown_exp
       in
-      let is_std = function
-        | {vname = ("__tzname" | "__daylight" | "__timezone"); _} (* unix time.h *)
-        | {vname = ("tzname" | "daylight" | "timezone"); _} (* unix time.h *)
-        | {vname = "getdate_err"; _} (* unix time.h, but somehow always in MacOS even without include *)
-        | {vname = ("stdin" | "stdout" | "stderr"); _} (* standard stdio.h *)
-        | {vname = ("optarg" | "optind" | "opterr" | "optopt" ); _} (* unix unistd.h *)
-        | {vname = ("__environ"); _} (* Linux Standard Base Core Specification *)
-        | {vname = ("__mb_cur_max"); _} -> (* MacOS stdlib.h *)
-          true
-        | _ -> false
-      in
       let add_externs s = function
-        | GVarDecl (v,_) when not (VS.mem v vars || isFunctionType v.vtype) && not (get_bool "exp.hide-std-globals" && is_std v) -> set_bad v s
+        | GVarDecl (v,_) when not (VS.mem v vars || isFunctionType v.vtype) && not (get_bool "exp.hide-std-globals" && LibraryFunctions.is_std_global v) -> set_bad v s
         | _ -> s
       in
       foldGlobals file add_externs (Spec.startstate MyCFG.dummy_func.svar)
