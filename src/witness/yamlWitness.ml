@@ -777,14 +777,14 @@ struct
     in
     let uses_other_files = ref false in
     Cil.visitCilFileSameGlobals (object
-        inherit Cil.nopCilVisitor
-        method! vexpr = function
-          | AddrOf (Var v, _) | StartOf (Var v, _) when v.vglob -> Hashtbl.replace address_taken v.vid (); DoChildren
-          | _ -> DoChildren
-        method! vvrbl v =
-          if v.vglob && not (Hashtbl.mem defined v.vid) && not (is_library v) then uses_other_files := true;
-          SkipChildren
-      end) !Cilfacade.current_file;
+      inherit Cil.nopCilVisitor
+      method! vexpr = function
+        | AddrOf (Var v, _) | StartOf (Var v, _) when v.vglob -> Hashtbl.replace address_taken v.vid (); DoChildren
+        | _ -> DoChildren
+      method! vvrbl v =
+        if v.vglob && not (Hashtbl.mem defined v.vid) && not (is_library v) then uses_other_files := true;
+        SkipChildren
+    end) !Cilfacade.current_file;
     let may_be_pointed_to (v: varinfo) = Hashtbl.mem address_taken v.vid || (!uses_other_files && v.vstorage <> Static) in
 
     (* not_mhp: pairs of candidates of different threads whose statements may access a common global of the
