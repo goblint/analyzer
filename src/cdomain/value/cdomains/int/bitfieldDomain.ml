@@ -407,6 +407,17 @@ module BitfieldFunctor (Ints_t : IntOps.IntOps): Bitfield_SOverflow with type in
     let casted = (Ints_t.of_bigint (Size.cast ik ((Ints_t.to_bigint (fst result)))), Ints_t.of_bigint (Size.cast ik ((Ints_t.to_bigint (snd result)))))
     in (wrap ik casted, {underflow=false; overflow=false})
 
+  let to_interval_exact ik bf =
+    match minimal bf, maximal bf with
+    | Some l, Some u ->
+      let interval = (l, u) in
+      let reconstructed_bf, _ = of_interval ik interval in
+      if equal reconstructed_bf bf then
+        Some interval
+      else
+        None
+    | _ -> None
+
   let of_bool _ik = function true -> BArith.one | false -> BArith.zero
 
   let to_bool d =
