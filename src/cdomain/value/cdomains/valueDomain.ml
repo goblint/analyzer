@@ -17,7 +17,7 @@ sig
   include Lattice.S
   type offs
   val eval_offset: VDQ.t -> t-> offs -> lval_raw:exp option -> lval option -> typ -> t
-  val update_offset: ?blob_destructive:bool -> VDQ.t -> t -> offs -> t -> lval_raw:exp option -> lval -> typ -> t
+  val update_offset: ?blob_destructive:bool -> VDQ.t -> t -> offs -> t -> lval_raw:lval option -> lval -> typ -> t
   val update_array_lengths: (exp -> t) -> t -> Cil.typ -> t
   val affect_move: ?replace_with_const:bool -> VDQ.t -> t -> varinfo -> (exp -> int option) -> t
   val affecting_vars: t -> varinfo list
@@ -995,9 +995,9 @@ struct
     in
     do_eval_offset x offs lo
 
-  let update_offset ?(blob_destructive=false) (ask: VDQ.t) (x:t) (offs:offs) (value:t) ~(lval_raw:exp option) (v:lval) (t:typ): t =
+  let update_offset ?(blob_destructive=false) (ask: VDQ.t) (x:t) (offs:offs) (value:t) ~(lval_raw:lval option) (v:lval) (t:typ): t =
     let rec do_update_offset ?(bitfield:int option=None) (x:t) (offs:offs) (lo: (lval * offset) option):t =
-      if M.tracing then M.traceli "update_offset" "do_update_offset %a %a (%a) %a" pretty x Offs.pretty offs (Pretty.docOpt (CilType.Exp.pretty ())) lval_raw pretty value;
+      if M.tracing then M.traceli "update_offset" "do_update_offset %a %a (%a) %a" pretty x Offs.pretty offs (Pretty.docOpt (CilType.Lval.pretty ())) lval_raw pretty value;
       let mu = function Blob (Blob (y, s', zeroinit), s, _) -> Blob (y, SizeDomain.join s s', zeroinit) | x -> x in
       let r =
         match x, offs with
@@ -1177,7 +1177,7 @@ struct
       r
     in
     let lo = match lval_raw with
-      | Some(Lval (x,o)) -> Some ((x, NoOffset), o)
+      | Some (x, o) -> Some ((x, NoOffset), o)
       | _ -> None
     in
     do_update_offset x offs lo
