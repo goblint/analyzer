@@ -95,7 +95,7 @@ struct
 
   (* TRANSFER FUNCTIONS *)
 
-  let enter man (lval:lval option) (f:fundec) (args:exp list) : (D.t * D.t) list =
+  let enter man (lval:lval option) fexp (f:fundec) (args:exp list) : (D.t * D.t) list =
     let caller_state = man.local in
     (* TODO: The 2nd component of the callee state needs to contain only the heap vars from the caller state which are reachable from: *)
     (* * Global program variables *)
@@ -145,7 +145,7 @@ struct
 
   let event man e oman =
     match e with
-    | Events.Access {exp; ad; kind; reach} ->
+    | Events.Access {exp; ad; kind; atomic; reach} ->
       (* must use original (pre-assign, etc) man queries *)
       let is_free = kind = Free in
       let freed_heap_vars = snd oman.local in

@@ -14,6 +14,7 @@ struct
   let name () = "unassume"
 
   module Locator = WitnessUtil.Locator (Node)
+  module FundecH = GobHashtbl.Make (CilType.Fundec)
 
   let location_locator: Locator.t = Locator.create () (* empty default, so don't have to use option everywhere *)
   let loop_locator: Locator.t = Locator.create () (* empty default, so don't have to use option everywhere *)
@@ -59,6 +60,9 @@ struct
         | _ -> ()
       );
 
+    let location_file_hashes = WitnessUtil.FileHashes.of_locator location_locator in
+    let loop_file_hashes = WitnessUtil.FileHashes.of_locator loop_locator in
+
     let yaml = match GobResult.Syntax.(Fpath.of_string (GobConfig.get_string "witness.yaml.unassume") >>= Yaml_unix.of_file) with
       | Ok yaml -> yaml
       | Error (`Msg m) ->
@@ -73,18 +77,25 @@ struct
     NH.clear invs;
 
     let unassume_entry (entry: YamlWitnessType.Entry.t) =
-      let uuid = entry.metadata.uuid in
+      let metadata = entry.metadata in
+      let input_file_hashes = WitnessUtil.FileHashes.of_yaml_metadata metadata in
+      let uuid = metadata.uuid in
       let target_type = YamlWitnessType.EntryType.entry_type entry.entry_type in
 
       let unassume_nodes_invariant ~loc ~nodes ?i inv =
         let msgLoc: M.Location.t = CilLocation loc in
         match InvariantParser.parse_cabs inv with
         | Ok inv_cabs ->
+          (* do parse_cil at most once per function *)
+          let memo = FundecH.create 1 in (* loc should just be in one function *)
+          let parse_cil fundec =
+            InvariantParser.parse_cil inv_parser ~check:false ~fundec ~loc inv_cabs
+          in
 
           Locator.ES.iter (fun n ->
               let fundec = Node.find_fundec n in
 
-              match InvariantParser.parse_cil inv_parser ~check:false ~fundec ~loc inv_cabs with
+              match FundecH.find_or_add_default_delayed ~default:parse_cil memo fundec with
               | Ok inv_exp ->
                 M.debug ~category:Witness ~loc:msgLoc "located invariant to %a: %a" Node.pretty n Cil.d_exp inv_exp;
                 NH.add invs n {exp = inv_exp; token = (uuid, i)}
@@ -101,7 +112,7 @@ struct
       let unassume_invariant_set (invariant_set: YamlWitnessType.InvariantSet.t) =
 
         let unassume_location_invariant ~i (location_invariant: YamlWitnessType.InvariantSet.LocationInvariant.t) =
-          let loc = YamlWitness.loc_of_location location_invariant.location in
+          let loc = YamlWitness.loc_of_location ~file_hashes:location_file_hashes ~input_file_hashes location_invariant.location in
           let inv = location_invariant.value in
           let msgLoc: M.Location.t = CilLocation loc in
 
@@ -113,7 +124,7 @@ struct
         in
 
         let unassume_loop_invariant ~i (loop_invariant: YamlWitnessType.InvariantSet.LoopInvariant.t) =
-          let loc = YamlWitness.loc_of_location loop_invariant.location in
+          let loc = YamlWitness.loc_of_location ~file_hashes:loop_file_hashes ~input_file_hashes loop_invariant.location in
           let inv = loop_invariant.value in
           let msgLoc: M.Location.t = CilLocation loc in
 
@@ -164,21 +175,65 @@ struct
         | Error (`Msg e) -> M.error_noloc ~category:Witness "couldn't parse entry: %s" e
       ) yaml_entries
 
-  let emit_unassume man =
+  let init = Timing.wrap "unassume init" init
+
+  (** Precheck leaf expressions of the invariant expression.
+      Parts which contradict the current state are dropped to avoid unassuming something unrelated/unintended.
+      In particular, this is useful for disjunctive invariants over loop unrollings to only unassume the parts possibly related to the current unrolling. *)
+  let rec precheck ask = function
+    | Cil.BinOp (LAnd, a, b, _) ->
+      begin match precheck ask a, precheck ask b with
+        | Some a', Some b' -> Some (Cil.(BinOp (LAnd, a', b', intType)))
+        | Some _, None
+        | None, Some _
+        | None, None -> None
+      end
+    | Cil.BinOp (LOr, a, b, _) ->
+      begin match precheck ask a, precheck ask b with
+        | Some a', Some b' -> Some (Cil.(BinOp (LOr, a', b', intType)))
+        | Some e, None
+        | None, Some e -> Some e
+        | None, None -> None
+      end
+    | e ->
+      let r = Queries.eval_bool ask e in
+      M.debug ~category:Witness "unassume precheck leaf: %a -> %a" CilType.Exp.pretty e BoolDomain.FlatBool.pretty r;
+      begin match r with
+        | `Top | `Lifted true -> Some e
+        | `Bot | `Lifted false -> None
+      end
+
+  let emit_unassume' man =
     let es = NH.find_all invs man.node in
+    let es =
+      if GobConfig.get_bool "ana.unassume.precheck" then (
+        (* TODO: This is inconsistent with actual LAnd-s in precheck: this just drops the None-s, precheck would drop everything if one is None. *)
+        List.filter_map (fun {exp; token} ->
+            M.debug ~category:Witness "unassume precheck invariant: %a" CilType.Exp.pretty exp;
+            precheck (Analyses.ask_of_man man) exp
+            |> Option.map (fun e -> {exp = e; token})
+          ) es
+      )
+      else
+        es
+    in
     match es with
     | x :: xs ->
       let e = List.fold_left (fun a {exp = b; _} -> Cil.(BinOp (LAnd, a, b, intType))) x.exp xs in
       M.info ~category:Witness "unassume invariant: %a" CilType.Exp.pretty e;
       if not !AnalysisState.postsolving then (
-        if not (GobConfig.get_bool "ana.unassume.precheck" && Queries.eval_bool (Analyses.ask_of_man man) e = `Lifted false) then (
-          let tokens = x.token :: List.map (fun {token; _} -> token) xs in
-          man.emit (Unassume {exp = e; tokens});
-          List.iter WideningTokenLifter.add tokens
-        )
+        let tokens = x.token :: List.map (fun {token; _} -> token) xs in
+        man.emit (Unassume {exp = e; tokens});
+        List.iter WideningTokenLifter.add tokens
       )
     | [] ->
       ()
+
+  let emit_unassume man =
+    if GobConfig.get_bool "ana.unassume.precheck" && NH.mem invs man.node then (* only emit UnassumePrecheck if there are invariants to check at all *)
+      man.emit UnassumePrecheck (* Must delay prechecking to happen on the post-state of other analyses via UnassumePrecheck event. *)
+    else
+      emit_unassume' man
 
   let assign man lv e =
     emit_unassume man
@@ -206,6 +261,11 @@ struct
 
   (* not in sync, query, entry, threadenter because they aren't final transfer function on edge *)
   (* not in vdecl, return, threadspawn because unnecessary targets for invariants? *)
+
+  let event man (event: Events.t) oman =
+    match event with
+    | UnassumePrecheck -> emit_unassume' man
+    | _ -> man.local
 end
 
 let _ =

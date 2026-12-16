@@ -12,6 +12,7 @@
     location invariants: 0
     loop invariants: 0
     flow-insensitive invariants: 2
+    loop transition invariants: 0
     total generation entries: 2
   [Info][Race] Memory locations race summary:
     safe: 1
@@ -21,7 +22,7 @@
   [Info][Assumption] Mutexes are non-recursive by default
 
   $ grep format_version witness.yml
-      format_version: "2.1"
+      format_version: 2.1-goblint
       format_version: 2.1-goblint
 
   $ yamlWitnessStrip < witness.yml | tee witness.flow_insensitive.yml
@@ -113,6 +114,7 @@ Flow-insensitive invariants as location invariants.
     location invariants: 2
     loop invariants: 0
     flow-insensitive invariants: 0
+    loop transition invariants: 0
     total generation entries: 2
   [Info][Race] Memory locations race summary:
     safe: 1
@@ -121,10 +123,10 @@ Flow-insensitive invariants as location invariants.
     total memory locations: 1
   [Info][Assumption] Mutexes are non-recursive by default
 
-TODO: should invariant_set-s which use ghosts also be 2.1?
+invariant_set-s which use ghosts also be 2.1 (issue #1902).
   $ grep format_version witness.yml
       format_version: "2.1"
-      format_version: "2.0"
+      format_version: "2.1"
 
   $ yamlWitnessStrip < witness.yml > witness.location.yml
 
@@ -185,6 +187,7 @@ Same with ghost_instrumentation and invariant_set entries.
     location invariants: 2
     loop invariants: 0
     flow-insensitive invariants: 0
+    loop transition invariants: 0
     total generation entries: 2
   [Info][Race] Memory locations race summary:
     safe: 1
@@ -292,6 +295,7 @@ Same protected invariant with vojdani but no unprotected invariant.
     location invariants: 0
     loop invariants: 0
     flow-insensitive invariants: 1
+    loop transition invariants: 0
     total generation entries: 2
   [Info][Race] Memory locations race summary:
     safe: 1
@@ -385,6 +389,7 @@ Same as protection with mutex-meet.
     location invariants: 0
     loop invariants: 0
     flow-insensitive invariants: 2
+    loop transition invariants: 0
     total generation entries: 2
   [Info][Race] Memory locations race summary:
     safe: 1

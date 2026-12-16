@@ -5,10 +5,6 @@ open GoblintCil
 
 let uuid_random_state = Random.State.make_self_init ()
 
-let sha256_file f = try Sha256.(to_hex (file f)) with Sys_error _ -> ""
-let sha256_file_cache = BatCache.make_ht ~gen:sha256_file ~init_size:5
-let sha256_file = sha256_file_cache.get
-
 module Entry =
 struct
   open YamlWitnessType
@@ -24,7 +20,7 @@ struct
   let metadata ~format_version ?task (): Metadata.t =
     let uuid = Uuidm.v4_gen uuid_random_state () in
     let conf_format_version = YamlWitnessVersion.of_option () in
-    if YamlWitnessVersion.compare format_version conf_format_version > 0 then
+    if not (YamlWitnessVersion.leq format_version conf_format_version) then
       M.warn_noloc ~category:Witness "witness entry version (%a) exceeds configured witness.yaml.format-version (%a)" YamlWitnessVersion.pretty format_version YamlWitnessVersion.pretty conf_format_version;
     let creation_time = TimeUtil.iso8601_now () in
     {
@@ -44,7 +40,7 @@ struct
     {
       input_files;
       input_file_hashes = List.map (fun file ->
-          (file, sha256_file file)
+          (file, WitnessUtil.sha256_file file)
         ) input_files;
       data_model;
       language = "C";
@@ -54,7 +50,6 @@ struct
   let location ~location:(loc: Cil.location) ~(location_function): Location.t =
     {
       file_name = loc.file;
-      file_hash = None;
       line = loc.line;
       column = Some loc.column;
       function_ = Some location_function;
@@ -76,6 +71,16 @@ struct
           location;
           value = invariant;
           format = "c_expression";
+          labels = None;
+        };
+    }
+
+  let loop_transition_invariant ~location ~(invariant): InvariantSet.InvariantKind.t =
+    Invariant {
+      invariant_type = LoopTransitionInvariant {
+          location;
+          value = invariant;
+          format = "ext_c_expression";
           labels = None;
         };
     }
@@ -145,9 +150,6 @@ struct
 
   module NH = BatHashtbl.Make (Node)
   module WitnessInvariant = WitnessUtil.YamlInvariant (FileCfg)
-  module FMap = BatHashtbl.Make (CilType.Fundec)
-  module FCMap = BatHashtbl.Make (Printable.Prod (CilType.Fundec) (Spec.C))
-  type con_inv = {node: Node.t; context: Spec.C.t; invariant: Invariant.t; state: Spec.D.t}
 
   (* TODO: fix location hack *)
   module LH = BatHashtbl.Make (CilType.Location)
@@ -224,6 +226,7 @@ struct
     let cnt_loop_invariant = ref 0 in
     let cnt_location_invariant = ref 0 in
     let cnt_flow_insensitive_invariant = ref 0 in
+    let cnt_loop_transition_invariant = ref 0 in
 
     let invariant_global_nodes = lazy (R.ask_global InvariantGlobalNodes) in
 
@@ -245,31 +248,10 @@ struct
         ) (Lazy.force invariant_global_nodes) acc
     in
 
-    (* Generate flow-insensitive entries (ghost instrumentation) *)
-    let entries =
-      if entry_type_enabled YamlWitnessType.GhostInstrumentation.entry_type then (
-        (* TODO: only at most one ghost_instrumentation entry can ever be produced, so this fold and deduplication is overkill *)
-        let module EntrySet = Queries.YS in
-        fst @@ GHT.fold (fun g v accs ->
-            match g with
-            | `Left g -> (* global unknown from analysis Spec *)
-              begin match R.ask_global (YamlEntryGlobal (Obj.repr g, task)) with
-                | `Lifted _ as inv ->
-                  Queries.YS.fold (fun entry (acc, acc') ->
-                      if EntrySet.mem entry acc' then (* deduplicate only with other global entries because local ones have different locations anyway *)
-                        accs
-                      else
-                        (entry :: acc, EntrySet.add entry acc')
-                    ) inv accs
-                | `Top ->
-                  accs
-              end
-            | `Right _ -> (* global unknown for FromSpec contexts *)
-              accs
-          ) gh (entries, EntrySet.empty ())
-      )
-      else
-        entries
+    let invariant_vars = ref (Queries.VS.empty ()) in (* TODO: dirty imperative hack *)
+    let add_invariant_vars (inv: Invariant.Exp.t): unit =
+      let inv_vars = Queries.VS.of_list (Basetype.CilExp.get_vars (Invariant.Exp.to_cil inv)) in (* TODO: to_cil breaks abstraction *)
+      invariant_vars := Queries.VS.union !invariant_vars inv_vars
     in
 
     (* Generate invariant set *)
@@ -282,7 +264,7 @@ struct
           if invariant_type_enabled YamlWitnessType.InvariantSet.LocationInvariant.invariant_type then (
             LH.fold (fun loc ns acc ->
                 let inv = List.fold_left (fun acc n ->
-                    let local = try NH.find (Lazy.force nh) n with Not_found -> Spec.D.bot () in
+                    let local = R.local_node n in
                     let lvals = local_lvals n local in
                     Invariant.(acc || R.ask_local_node n ~local (Invariant {Invariant.default_context with lvals})) [@coverage off] (* bisect_ppx cannot handle redefined (||) *)
                   ) (Invariant.bot ()) ns
@@ -294,6 +276,7 @@ struct
                   let location = Entry.location ~location:loc ~location_function in
                   let invs = Invariant.Exp.process inv in
                   List.fold_left (fun acc inv ->
+                      add_invariant_vars inv;
                       let invariant = Invariant.Exp.show inv in
                       let invariant = Entry.location_invariant ~location ~invariant in
                       incr cnt_location_invariant;
@@ -313,7 +296,7 @@ struct
             LH.fold (fun loc ns acc ->
                 if WitnessInvariant.emit_loop_head then ( (* TODO: remove double condition? *)
                   let inv = List.fold_left (fun acc n ->
-                      let local = try NH.find (Lazy.force nh) n with Not_found -> Spec.D.bot () in
+                      let local = R.local_node n in
                       Invariant.(acc || R.ask_local_node n ~local (Invariant Invariant.default_context)) [@coverage off] (* bisect_ppx cannot handle redefined (||) *)
                     ) (Invariant.bot ()) ns
                   in
@@ -324,9 +307,48 @@ struct
                     let location = Entry.location ~location:loc ~location_function in
                     let invs = Invariant.Exp.process inv in
                     List.fold_left (fun acc inv ->
+                        add_invariant_vars inv;
                         let invariant = Invariant.Exp.show inv in
                         let invariant = Entry.loop_invariant ~location ~invariant in
                         incr cnt_loop_invariant;
+                        invariant :: acc
+                      ) acc invs
+                  | `Bot | `Top -> (* TODO: 0 for bot (dead code)? *)
+                    acc
+                )
+                else
+                  acc
+              ) (Lazy.force loop_nodes) invariants
+          )
+          else
+            invariants
+        in
+
+        (* Generate loop transition invariants *)
+        let invariants =
+          if entry_type_enabled YamlWitnessType.InvariantSet.entry_type && invariant_type_enabled YamlWitnessType.InvariantSet.LoopTransitionInvariant.invariant_type then (
+            LH.fold (fun loc ns acc ->
+                if WitnessInvariant.emit_loop_head then ( (* TODO: remove double condition? *)
+                  (* Join over all (unrolled) nodes at a location to generate a sound transition invariant.
+                     Required because transitions can (and do) go from one unrolled node to another and
+                     just disjuncting their transition invariants doesn't account for transitions between them. *)
+                  let local = List.fold_left (fun acc n ->
+                      let local = R.local_node n in
+                      Spec.D.join acc local
+                    ) (Spec.D.bot ()) ns
+                  in
+                  let inv = R.ask_local_node (List.hd ns) ~local (InvariantTransition Invariant.default_context) in (* TODO: fix node hack *)
+                  match inv with
+                  | `Lifted inv ->
+                    let fundec = Node.find_fundec (List.hd ns) in (* TODO: fix location hack *)
+                    let location_function = fundec.svar.vname in
+                    let location = Entry.location ~location:loc ~location_function in
+                    let invs = Invariant.Exp.process inv in
+                    List.fold_left (fun acc inv ->
+                        add_invariant_vars inv;
+                        let invariant = Invariant.Exp.show inv in
+                        let invariant = Entry.loop_transition_invariant ~location ~invariant in
+                        incr cnt_loop_transition_invariant;
                         invariant :: acc
                       ) acc invs
                   | `Bot | `Top -> (* TODO: 0 for bot (dead code)? *)
@@ -350,6 +372,7 @@ struct
                     | `Lifted inv, "invariant_set-flow_insensitive_invariant" ->
                       let invs = Invariant.Exp.process inv in
                       List.fold_left (fun acc inv ->
+                          add_invariant_vars inv;
                           let invariant = Invariant.Exp.show inv in
                           let invariant = Entry.flow_insensitive_invariant ~invariant in
                           incr cnt_flow_insensitive_invariant;
@@ -358,6 +381,7 @@ struct
                     | `Lifted inv, "invariant_set-location_invariant" ->
                       (* TODO: fold_flow_insensitive_as_location is now only used here, inline/move? *)
                       fold_flow_insensitive_as_location ~inv (fun ~location ~inv acc ->
+                          add_invariant_vars inv;
                           let invariant = Invariant.Exp.show inv in
                           let invariant = Entry.location_invariant ~location ~invariant in
                           incr cnt_location_invariant;
@@ -383,12 +407,55 @@ struct
         entries
     in
 
+    (* Generate flow-insensitive entries (ghost instrumentation) *)
+    let entries =
+      if entry_type_enabled YamlWitnessType.GhostInstrumentation.entry_type then (
+        (* TODO: only at most one ghost_instrumentation entry can ever be produced, so this fold and deduplication is overkill *)
+        let module EntrySet = Queries.YS in
+        fst @@ GHT.fold (fun g v accs ->
+            match g with
+            | `Left g -> (* global unknown from analysis Spec *)
+              begin match R.ask_global (YamlEntryGlobal (Obj.repr g, task, !invariant_vars)) with
+                | `Lifted _ as inv ->
+                  Queries.YS.fold (fun entry (acc, acc') ->
+                      if EntrySet.mem entry acc' then (* deduplicate only with other global entries because local ones have different locations anyway *)
+                        accs
+                      else
+                        (acc @ [entry], EntrySet.add entry acc') (* TODO: appending entry is inefficient, but currently there's only ever at most one *)
+                    ) inv accs
+                | `Top ->
+                  accs
+              end
+            | `Right _ -> (* global unknown for FromSpec contexts *)
+              accs
+          ) gh (entries, EntrySet.empty ())
+      )
+      else
+        entries
+    in
+
+    let common_format_version =
+      List.to_seq entries
+      |> Seq.map (fun (e: YamlWitnessType.Entry.t) -> YamlWitnessVersion.of_string e.metadata.format_version) (* TODO: avoid back and forth string conversion *)
+      |> Seq.fold_left (fun acc v -> Some (BatOption.map_default (YamlWitnessVersion.join v) v acc)) None
+      |> Option.map YamlWitnessVersion.show
+    in
+    let entries =
+      match common_format_version with
+      | Some common_format_version ->
+        List.map (fun (e: YamlWitnessType.Entry.t) ->
+            {e with metadata = {e.metadata with format_version = common_format_version}}
+          ) entries
+      | None -> entries
+    in
+
     let yaml_entries = List.rev_map YamlWitnessType.Entry.to_yaml entries in (* reverse to make entries in file in the same order as generation messages *)
 
     M.msg_group Info ~category:Witness "witness generation summary" [
       (Pretty.dprintf "location invariants: %d" !cnt_location_invariant, None);
       (Pretty.dprintf "loop invariants: %d" !cnt_loop_invariant, None);
       (Pretty.dprintf "flow-insensitive invariants: %d" !cnt_flow_insensitive_invariant, None);
+      (Pretty.dprintf "loop transition invariants: %d" !cnt_loop_transition_invariant, None);
       (Pretty.dprintf "total generation entries: %d" (List.length yaml_entries), None);
     ];
 
@@ -417,16 +484,40 @@ let init () =
       Svcomp.errorwith "witness missing"
     )
 
-let loc_of_location (location: YamlWitnessType.Location.t): Cil.location = {
-  file = location.file_name;
-  line = location.line;
-  column = Option.value location.column ~default:1;
-  byte = -1;
-  endLine = -1;
-  endColumn = -1;
-  endByte = -1;
-  synthetic = false;
-}
+let loc_of_location ~file_hashes ~input_file_hashes (location: YamlWitnessType.Location.t): Cil.location =
+  let file =
+    match WitnessUtil.FileHashes.find_file_hash input_file_hashes location.file_name with
+    | Some input_file_hash ->
+      begin match WitnessUtil.FileHashes.find_file_hash file_hashes location.file_name, WitnessUtil.FileHashes.find_hash_file file_hashes input_file_hash with
+        | Some file_hash, None -> (* original file exists but mapping via hash doesn't exist *)
+          assert (not (String.equal file_hash input_file_hash)); (* otherwise mapping via hash would've been found *)
+          M.debug_noloc ~category:Witness "file hash mismatch: %s (%s vs %s)" location.file_name file_hash input_file_hash; (* TODO: convert to warning once tests are fixed *)
+          location.file_name (* use original file *)
+        | None, Some file -> (* original file doesn't exist but mapping via hash exists *)
+          file (* use mapping via hash *)
+        | Some file_hash, Some file -> (* original file exists and mapping via hash exists also *)
+          if not (String.equal file_hash input_file_hash) then
+            M.debug_noloc ~category:Witness "file hash mismatch: %s (%s vs %s)" location.file_name file_hash input_file_hash; (* TODO: convert to warning once tests are fixed *)
+          if not (String.equal file location.file_name) then
+            M.debug_noloc ~category:Witness "file ambiguous: %s vs %s" location.file_name file; (* TODO: convert to warning once tests are fixed *)
+          location.file_name (* use original file, arbitrarily *)
+        | None, None -> (* original file doesn't exist and mapping via hash doesn't exist either *)
+          location.file_name (* use original file, Locator won't find it though *)
+      end
+    | None ->
+      M.warn_noloc ~category:Witness "file missing from input_file_hashes: %s" location.file_name;
+      location.file_name
+  in
+  {
+    file;
+    line = location.line;
+    column = Option.value location.column ~default:1;
+    byte = -1;
+    endLine = -1;
+    endColumn = -1;
+    endByte = -1;
+    synthetic = false;
+  }
 
 module ValidationResult =
 struct
@@ -464,7 +555,9 @@ struct
   module LvarS = Locator.ES
   module WitnessInvariant = WitnessUtil.YamlInvariant (FileCfg)
   module InvariantParser = WitnessUtil.InvariantParser
+  module TransitionInvariantParser = TransitionInvariant.InvariantParser (InvariantParser)
   module VR = ValidationResult
+  module FundecH = GobHashtbl.Make (CilType.Fundec)
 
   let validate () =
     let location_locator = Locator.create () in
@@ -478,6 +571,8 @@ struct
             Locator.add loop_locator loc lvar
           ) (WitnessInvariant.loop_location n)
       ) lh;
+    let location_file_hashes = WitnessUtil.FileHashes.of_locator location_locator in
+    let loop_file_hashes = WitnessUtil.FileHashes.of_locator loop_locator in
 
     let inv_parser = InvariantParser.create FileCfg.file in
 
@@ -498,17 +593,23 @@ struct
     cnt_disabled := 0;
 
     let validate_entry (entry: YamlWitnessType.Entry.t): unit =
+      let input_file_hashes = WitnessUtil.FileHashes.of_yaml_metadata entry.metadata in
       let target_type = YamlWitnessType.EntryType.entry_type entry.entry_type in
 
       let validate_lvars_invariant ~loc ~lvars inv =
         let msgLoc: M.Location.t = CilLocation loc in
         match InvariantParser.parse_cabs inv with
         | Ok inv_cabs ->
+          (* do parse_cil at most once per function *)
+          let memo = FundecH.create 1 in (* loc should just be in one function *)
+          let parse_cil fundec =
+            InvariantParser.parse_cil inv_parser ~fundec ~loc inv_cabs
+          in
 
           let result = LvarS.fold (fun ((n, _) as lvar) (acc: VR.t) ->
               let fundec = Node.find_fundec n in
 
-              let result: VR.result = match InvariantParser.parse_cil inv_parser ~fundec ~loc inv_cabs with
+              let result: VR.result = match FundecH.find_or_add_default_delayed ~default:parse_cil memo fundec with
                 | Ok inv_exp ->
                   begin match Queries.eval_bool {f = (fun (type a) (q: a Queries.t) -> ask_local lvar q)} inv_exp with
                     | `Bot -> Option.get (VR.result_of_enum (VR.bot ())) (* dead code *)
@@ -544,10 +645,65 @@ struct
           M.info ~category:Witness ~loc:msgLoc "invariant has invalid syntax: %s" inv
       in
 
+      let validate_lvars_transition_invariant ~loc ~lvars inv =
+        let msgLoc: M.Location.t = CilLocation loc in
+
+        match TransitionInvariantParser.parse_cabs inv with
+        | Ok inv_cabs ->
+          (* do parse_cil at most once per function *)
+          let memo = FundecH.create 1 in (* loc should just be in one function *)
+          let parse_cil fundec =
+            TransitionInvariantParser.parse_cil inv_parser ~fundec ~loc inv_cabs
+          in
+
+          let (n, _) = LvarS.choose lvars in (* TODO: fix node hack *)
+          let fundec = Node.find_fundec n in
+
+          let result: VR.result = match FundecH.find_or_add_default_delayed ~default:parse_cil memo fundec with
+            | Ok inv_exp ->
+              (* Join over all (unrolled) nodes at a location to generate a sound transition invariant.
+                 Required because transitions can (and do) go from one unrolled node to another and
+                 just disjuncting their transition invariants doesn't account for transitions between them. *)
+              let local = LvarS.fold (fun lvar acc ->
+                  let local = try LHT.find lh lvar with Not_found -> Spec.D.bot () in
+                  Spec.D.join acc local
+                ) lvars (Spec.D.bot ())
+              in
+              begin match Queries.eval_transition_bool {f = (fun (type a) (q: a Queries.t) -> ask_local_node n ~local q)} inv_exp with
+                | `Bot -> Option.get (VR.result_of_enum (VR.bot ())) (* dead code *)
+                | `Lifted true -> Confirmed
+                | `Lifted false -> Refuted
+                | `Top -> Unconfirmed
+              end
+            | Error e ->
+              ParseError
+          in
+
+          begin match result with
+            | Confirmed ->
+              incr cnt_confirmed;
+              M.success ~category:Witness ~loc:msgLoc "invariant confirmed: %s" inv
+            | Unconfirmed ->
+              incr cnt_unconfirmed;
+              M.warn ~category:Witness ~loc:msgLoc "invariant unconfirmed: %s" inv
+            | Refuted ->
+              incr cnt_refuted;
+              M.error ~category:Witness ~loc:msgLoc "invariant refuted: %s" inv
+            | ParseError ->
+              incr cnt_error;
+              M.error ~category:Witness ~loc:msgLoc "CIL couldn't parse invariant: %s" inv;
+              M.info ~category:Witness ~loc:msgLoc "invariant has undefined variables or side effects: %s" inv
+          end
+        | Error e ->
+          incr cnt_error;
+          M.error ~category:Witness ~loc:msgLoc "Frontc couldn't parse invariant: %s" inv;
+          M.info ~category:Witness ~loc:msgLoc "invariant has invalid syntax: %s" inv
+      in
+
       let validate_invariant_set (invariant_set: YamlWitnessType.InvariantSet.t) =
 
         let validate_location_invariant (location_invariant: YamlWitnessType.InvariantSet.LocationInvariant.t) =
-          let loc = loc_of_location location_invariant.location in
+          let loc = loc_of_location ~file_hashes:location_file_hashes ~input_file_hashes location_invariant.location in
           let inv = location_invariant.value in
 
           match Locator.find_opt location_locator loc with
@@ -559,12 +715,24 @@ struct
         in
 
         let validate_loop_invariant (loop_invariant: YamlWitnessType.InvariantSet.LoopInvariant.t) =
-          let loc = loc_of_location loop_invariant.location in
+          let loc = loc_of_location ~file_hashes:loop_file_hashes ~input_file_hashes loop_invariant.location in
           let inv = loop_invariant.value in
 
           match Locator.find_opt loop_locator loc with
           | Some lvars ->
             validate_lvars_invariant ~loc ~lvars inv
+          | None ->
+            incr cnt_error;
+            M.warn ~category:Witness ~loc:(CilLocation loc) "couldn't locate invariant: %s" inv;
+        in
+
+        let validate_loop_transition_invariant (loop_transition_invariant: YamlWitnessType.InvariantSet.LoopTransitionInvariant.t) =
+          let loc = loc_of_location ~file_hashes:loop_file_hashes ~input_file_hashes loop_transition_invariant.location in
+          let inv = loop_transition_invariant.value in
+
+          match Locator.find_opt loop_locator loc with
+          | Some lvars ->
+            validate_lvars_transition_invariant ~loc ~lvars inv
           | None ->
             incr cnt_error;
             M.warn ~category:Witness ~loc:(CilLocation loc) "couldn't locate invariant: %s" inv;
@@ -577,7 +745,9 @@ struct
             validate_location_invariant x
           | true, LoopInvariant ({labels = (None | Some []); _} as x) ->
             validate_loop_invariant x
-          | false, (LocationInvariant _ | LoopInvariant _) ->
+          | true, LoopTransitionInvariant ({labels = (None | Some []); _} as x) ->
+            validate_loop_transition_invariant x
+          | false, (LocationInvariant _ | LoopInvariant _ | LoopTransitionInvariant _) ->
             incr cnt_disabled;
             M.info_noloc ~category:Witness "disabled invariant of type %s" target_type
           | _ ->
@@ -598,6 +768,10 @@ struct
         List.iter validate_invariant_kind invariant_set.content
       in
 
+      let validate_ghost_instrumentation (ghost_instrumentation: YamlWitnessType.GhostInstrumentation.t) =
+        ()
+      in
+
       let validate_violation_sequence (violation_sequence: YamlWitnessType.ViolationSequence.t) =
         (* TODO: update cnt-s appropriately (needs access to SV-COMP result pre-witness validation) *)
         (* Nothing needs to be checked here!
@@ -610,9 +784,11 @@ struct
       match entry_type_enabled target_type, entry.entry_type with
       | true, InvariantSet x ->
         validate_invariant_set x
+      | true, GhostInstrumentation ({ghost_variables = []; ghost_updates = []} as x) ->
+        validate_ghost_instrumentation x
       | true, ViolationSequence x ->
         validate_violation_sequence x
-      | false, (InvariantSet _ | ViolationSequence _) ->
+      | false, (InvariantSet _ | GhostInstrumentation _ | ViolationSequence _) ->
         incr cnt_disabled;
         M.info_noloc ~category:Witness "disabled entry of type %s" target_type
       | _ ->
@@ -655,4 +831,6 @@ struct
       Ok Unknown
     | _ ->
       Ok True
+
+  let validate = Timing.wrap "yaml witness validate" validate
 end

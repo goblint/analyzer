@@ -353,7 +353,7 @@
           "description": "List of path-sensitive analyses",
           "type": "array",
           "items": { "type": "string" },
-          "default": [ "mutex", "malloc_null", "uninit", "expsplit", "activeSetjmp", "memLeak", "branchSet"]
+          "default": [ "mutex", "malloc_null", "uninit", "expsplit", "activeSetjmp", "memLeak", "branchSet", "branchSetLocal", "branchSetFull", "branchSeq"]
         },
         "ctx_insens": {
           "title": "ana.ctx_insens",
@@ -368,6 +368,21 @@
           "type": "array",
           "items": { "type": "string" },
           "default": []
+        },
+        "branchSeq": {
+          "title": "ana.branchSeq",
+          "description": "Path-sensitivity in recent branch decisions",
+          "type": "object",
+          "properties": {
+            "length": {
+              "title": "ana.branchSeq.length",
+              "description": "Number of recent branch decisions to retain across function calls.",
+              "type": "integer",
+              "minimum": 0,
+              "default": 5
+            }
+          },
+          "additionalProperties": false
         },
         "setjmp" : {
           "title": "ana.setjmp",
@@ -559,7 +574,6 @@
                   "octagon",
                   "wideningThresholds",
                   "memsafetySpecification",
-                  "concurrencySafetySpecification",
                   "noOverflows",
                   "termination",
                   "tmpSpecialAnalysis",
@@ -578,7 +592,6 @@
                 "octagon",
                 "wideningThresholds",
                 "memsafetySpecification",
-                "concurrencySafetySpecification",
                 "noOverflows",
                 "termination",
                 "tmpSpecialAnalysis",
@@ -949,6 +962,19 @@
               "enum": ["octagon", "interval", "polyhedra", "affeq"],
               "default": "octagon"
             },
+            "narrowing_delay": {
+              "title": "ana.apron.narrowing_delay",
+              "type": "object",
+              "properties": {
+                "local": {
+                  "title": "ana.apron.narrowing_delay.local",
+                  "description": "Number of narrowing steps that use meet for each local unknown (0 to disable)",
+                  "type": "integer",
+                  "default": 0
+                }
+              },
+              "additionalProperties": false
+            },
             "threshold_widening": {
               "title": "ana.apron.threshold_widening",
               "description":
@@ -1283,7 +1309,7 @@
           "properties": {
             "precheck": {
               "title": "ana.unassume.precheck",
-              "description": "Check if invariant contradicts reached state before unassuming.",
+              "description": "Exclude invariant disjuncts (recursively) which contradict reached state before unassuming. This is useful for invariants from unrolled loops, but violates specification S6 from Simmo Saan's PhD thesis.",
               "type": "boolean",
               "default": false
             }
@@ -2830,7 +2856,11 @@
               "enum": [
                 "2.0",
                 "2.1",
-                "2.1-goblint"
+                "2.1-goblint",
+                "2.2",
+                "2.2-goblint",
+                "2.3",
+                "2.3-goblint"
               ],
               "default": "2.1"
             },
@@ -2859,6 +2889,7 @@
                 "enum": [
                   "location_invariant",
                   "loop_invariant",
+                  "loop_transition_invariant",
                   "flow_insensitive_invariant"
                 ]
               },

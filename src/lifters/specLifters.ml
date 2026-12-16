@@ -84,8 +84,8 @@ struct
   let skip man =
     D.lift @@ S.skip (conv man)
 
-  let enter man r f args =
-    List.map (fun (x,y) -> D.lift x, D.lift y) @@ S.enter (conv man) r f args
+  let enter man r fexp f args =
+    List.map (fun (x,y) -> D.lift x, D.lift y) @@ S.enter (conv man) r fexp f args
 
   let special man r f args =
     D.lift @@ S.special (conv man) r f args
@@ -170,8 +170,8 @@ struct
   let skip man =
     S.skip (conv man)
 
-  let enter man r f args =
-    S.enter (conv man) r f args
+  let enter man r fexp f args =
+    S.enter (conv man) r fexp f args
 
   let special man r f args =
     S.special (conv man) r f args
@@ -284,8 +284,8 @@ struct
   let skip man =
     S.skip (conv man)
 
-  let enter man r f args =
-    S.enter (conv man) r f args
+  let enter man r fexp f args =
+    S.enter (conv man) r fexp f args
 
   let special man r f args =
     S.special (conv man) r f args
@@ -371,9 +371,9 @@ struct
   let lift_fun man f g h =
     f @@ h (g (conv man))
 
-  let enter' man r f args =
+  let enter' man r fexp f args =
     let liftmap = List.map (fun (x,y) -> (x, snd man.local), (y, snd man.local)) in
-    lift_fun man liftmap S.enter ((|>) args % (|>) f % (|>) r)
+    lift_fun man liftmap S.enter ((|>) args % (|>) f % (|>) fexp % (|>) r)
 
   let lift man d = (d, snd man.local)
   let lift_start_level d = (d, !start_level)
@@ -415,12 +415,12 @@ struct
   let event man e oman =
     lift_fun man (lift man) S.event ((|>) (conv oman) % (|>) e)
 
-  let enter man r f args =
+  let enter man r fexp f args =
     let (d,l) = man.local in
     if leq0 l then
       [man.local, D.bot ()]
     else
-      enter' {man with local=(d, sub1 l)} r f args
+      enter' {man with local=(d, sub1 l)} r fexp f args
 
   let combine_env man r fe f args fc es f_ask =
     let (d,l) = man.local in
@@ -519,7 +519,7 @@ struct
   let threadenter man ~multiple lval f args = S.threadenter (conv man) ~multiple lval f args |> List.map (fun d -> (d, snd man.local))
   let threadspawn man ~multiple lval f args fman = lift_fun man (S.threadspawn ~multiple) ((|>) (conv fman) % (|>) args % (|>) f % (|>) lval)
 
-  let enter man r f args =
+  let enter man r fexp f args =
     let m = snd man.local in
     let d' v_cur =
       if ContextUtil.should_keep ~isAttr:GobContext ~keepOption:"ana.context.widen" ~keepAttr:"widen" ~removeAttr:"no-widen" f then (
@@ -531,7 +531,7 @@ struct
       else
         v_cur, m
     in
-    S.enter (conv man) r f args
+    S.enter (conv man) r fexp f args
     |> List.map (fun (c,v) -> (c,m), d' v) (* c: caller, v: callee *)
 
   let paths_as_set man =
@@ -589,9 +589,9 @@ struct
 
   let sync man reason = lift_fun man D.lift   S.sync   ((|>) reason)      `Bot
 
-  let enter man r f args =
+  let enter man r fexp f args =
     let liftmap = List.map (fun (x,y) -> D.lift x, D.lift y) in
-    lift_fun man liftmap S.enter ((|>) args % (|>) f % (|>) r) []
+    lift_fun man liftmap S.enter ((|>) args % (|>) f % (|>) fexp % (|>) r) []
 
   let paths_as_set man =
     let liftmap = List.map (fun x -> D.lift x) in
@@ -714,14 +714,23 @@ struct
   let sync man reason = map man Spec.sync (fun h -> h reason)
 
   let query man (type a) (q: a Queries.t): a Queries.result =
-    (* TODO: handle Invariant path like PathSensitive3? *)
-    (* join results so that they are sound for all paths *)
-    let module Result = (val Queries.Result.lattice q) in
-    fold' man Spec.query identity (fun x f -> Result.join x (f q)) (Result.bot ())
+    match q with
+    | InvariantTransition _
+    | EvalTransitionInt _ ->
+      (* Join over all paths to generate a sound transition invariant.
+         Required because transitions can (and do) go from one path to another and
+         just disjuncting their transition invariants doesn't account for transitions between them. *)
+      let d = D.fold Spec.D.join man.local (Spec.D.bot ()) in
+      Spec.query (conv man d) q
+    | _ ->
+      (* TODO: handle Invariant path like PathSensitive3? *)
+      (* join results so that they are sound for all paths *)
+      let module Result = (val Queries.Result.lattice q) in
+      fold' man Spec.query identity (fun x f -> Result.join x (f q)) (Result.bot ())
 
-  let enter man l f a =
+  let enter man l fexp f a =
     let g xs ys = (List.map (fun (x,y) -> D.singleton x, D.singleton y) ys) @ xs in
-    fold' man Spec.enter (fun h -> h l f a) g []
+    fold' man Spec.enter (fun h -> h l fexp f a) g []
 
   let paths_as_set man =
     (* Path-sensitivity is only here, not below! *)
@@ -857,11 +866,11 @@ struct
         | `Right g ->
           Queries.Result.top q
       end
-    | YamlEntryGlobal (g, task) ->
+    | YamlEntryGlobal (g, task, vs) ->
       let g: V.t = Obj.obj g in
       begin match g with
         | `Left g ->
-          S.query (conv man) (YamlEntryGlobal (Obj.repr g, task))
+          S.query (conv man) (YamlEntryGlobal (Obj.repr g, task, vs))
         | `Right g ->
           Queries.Result.top q
       end

@@ -23,9 +23,7 @@ sig
   val mapi: (key -> value -> value) -> t -> t
   val fold: (key -> value -> 'a -> 'a) -> t -> 'a -> 'a
 
-  val add_list: (key * value) list -> t -> t
-  val add_list_set: key list -> value -> t -> t
-  val add_list_fun: key list -> (key -> value) -> t -> t
+  val add_seq: (key * value) Seq.t -> t -> t
 
   val for_all: (key -> value -> bool) -> t -> bool
   val reflexive_subset_domain_for_all2: (value -> value -> bool) -> t -> t -> bool
@@ -268,19 +266,13 @@ struct
 
   let equal = reflexive_equal Range.equal
   let compare = reflexive_compare Range.compare
-  let hash xs = fold (fun k v a -> a + (Domain.hash k * Range.hash v)) xs 0
+  let hash xs = fold (fun k v a -> 31 * a +  31 * Domain.hash k + 17 * Range.hash v) xs 0
 
   let empty () = M.empty
 
 
-  let add_list keyvalues m =
-    List.fold_left (fun acc (key,value) -> add key value acc) m keyvalues
-
-  let add_list_set keys value m =
-    List.fold_left (fun acc key -> add key value acc) m keys
-
-  let add_list_fun keys f m =
-    List.fold_left (fun acc key -> add key (f key) acc) m keys
+  let add_seq keyvalues m =
+    Seq.fold_left (fun acc (key,value) -> add key value acc) m keyvalues
 
   include Print (Domain) (Range) (
     struct
@@ -334,11 +326,7 @@ struct
   let bindings = lift_f M.bindings
 
 
-  let add_list keyvalues = lift_f' (M.add_list keyvalues)
-
-  let add_list_set keys value = lift_f' (M.add_list_set keys value)
-
-  let add_list_fun keys f = lift_f' (M.add_list_fun keys f)
+  let add_seq keyvalues = lift_f' (M.add_seq keyvalues)
 
   let idempotent_union op = lift_f2' (M.idempotent_union op)
   let nonidempotent_union op = lift_f2' (M.nonidempotent_union op)
@@ -393,11 +381,7 @@ struct
   let bindings = lift_f M.bindings
 
 
-  let add_list keyvalues = lift_f' (M.add_list keyvalues)
-
-  let add_list_set keys value = lift_f' (M.add_list_set keys value)
-
-  let add_list_fun keys f = lift_f' (M.add_list_fun keys f)
+  let add_seq keyvalues = lift_f' (M.add_seq keyvalues)
 
   let idempotent_union op = lift_f2' (M.idempotent_union op)
   let nonidempotent_union op = lift_f2' (M.nonidempotent_union op)
@@ -473,9 +457,7 @@ struct
   let bindings x = time "bindings" M.bindings x
 
 
-  let add_list xs x = time "add_list" (M.add_list xs) x
-  let add_list_set ks v x = time "add_list_set" (M.add_list_set ks v) x
-  let add_list_fun ks f x = time "add_list_fun" (M.add_list_fun ks f) x
+  let add_seq xs x = time "add_seq" (M.add_seq xs) x
 
   let idempotent_union f x y = time "idempotent_union" (M.idempotent_union f x) y
   let nonidempotent_union f x y = time "nonidempotent_union" (M.nonidempotent_union f x) y
@@ -621,17 +603,9 @@ struct
     | `Top -> `Top
     | `Lifted x -> `Lifted (M.map f x)
 
-  let add_list xs = function
+  let add_seq xs = function
     | `Top -> `Top
-    | `Lifted x -> `Lifted (M.add_list xs x)
-
-  let add_list_set ks v = function
-    | `Top -> `Top
-    | `Lifted x -> `Lifted (M.add_list_set ks v x)
-
-  let add_list_fun ks f = function
-    | `Top -> `Top
-    | `Lifted x -> `Lifted (M.add_list_fun ks f x)
+    | `Lifted x -> `Lifted (M.add_seq xs x)
 
   let idempotent_inter f x y =
     match x, y with
@@ -778,17 +752,9 @@ struct
     | `Bot -> `Bot
     | `Lifted x -> `Lifted (M.map f x)
 
-  let add_list xs = function
+  let add_seq xs = function
     | `Bot -> `Bot
-    | `Lifted x -> `Lifted (M.add_list xs x)
-
-  let add_list_set ks v = function
-    | `Bot -> `Bot
-    | `Lifted x -> `Lifted (M.add_list_set ks v x)
-
-  let add_list_fun ks f = function
-    | `Bot -> `Bot
-    | `Lifted x -> `Lifted (M.add_list_fun ks f x)
+    | `Lifted x -> `Lifted (M.add_seq xs x)
 
   let idempotent_inter f x y =
     match x, y with
@@ -906,58 +872,94 @@ module Joined (E: Lattice.S) (R: Lattice.S): S with type key = E.t and type valu
 struct
   type key = E.t
   type value = R.t
-  include Lattice.Prod (E) (R)
 
-  let singleton e r = (e, r)
-  let exists p (e, r) = p e r
-  let for_all p (e, r) = p e r
-  let mem e (e', _) = E.leq e e'
-  let choose er = er
-  let bindings er = [er]
-  let remove e ((e', _) as er) =
-    if E.leq e' e then
-      (E.bot (), R.bot ())
-    else
-      er
-  let map f (e, r) = (e, f r)
-  let mapi f (e, r) = (e, f e r)
-  let idempotent_inter f (e, r) (e', r') = (E.meet e e', f r r')
-  let nonidempotent_inter f (e, r) (e', r') = (E.meet e e', f r r')
-  let idempotent_inter_filter f (e, r) (e', r') = failwith "MapDomain.Joined.idempotent_inter_filter" (* TODO: ? *)
-  let nonidempotent_inter_filter f (e, r) (e', r') = failwith "MapDomain.Joined.nonidempotent_inter_filter" (* TODO: ? *)
-  let idempotent_union f (e, r) (e', r') = (E.join e e', f r r')
-  let nonidempotent_union f (e, r) (e', r') = (E.join e e', f r r')
+  (* [LiftBot] to distinguish empty map ([`Bot]) from singleton map [`Lifted (E.bot (), _)].
+     Otherwise map functions can behave unexpectedly.
+     (Like [SetDomain.Joined].) *)
+  module P = Lattice.Prod (E) (R)
+  module L = Lattice.LiftBot (P)
+  include L
+
+  let singleton e r = `Lifted (e, r)
+  let exists p l =
+    match l with
+    | `Lifted (e, r) -> p e r
+    | `Bot -> false
+  let for_all p l =
+    match l with
+    | `Lifted (e, r) -> p e r
+    | `Bot -> true
+  let mem e l =
+    match l with
+    | `Lifted (e', _) -> E.leq e e'
+    | `Bot -> false
+  let choose = function
+    | `Lifted er -> er
+    | `Bot -> raise Not_found
+  let bindings = function
+    | `Lifted er -> [er]
+    | `Bot -> []
+  let remove e l =
+    match l with
+    | `Lifted (e', _) when E.leq e' e -> `Bot (* NB! strong removal *)
+    | _ -> l
+  let map f l =
+    match l with
+    | `Lifted (e, r) -> `Lifted (e, f r)
+    | `Bot -> `Bot
+  let mapi f l =
+    match l with
+    | `Lifted (e, r) -> `Lifted (e, f e r)
+    | `Bot -> `Bot
+  let idempotent_inter f l l' =
+    match l, l' with
+    | `Lifted (e, r), `Lifted (e', r') -> `Lifted (E.meet e e', f r r')
+    | _, _ -> `Bot
+  let nonidempotent_inter f l l' =
+    match l, l' with
+    | `Lifted (e, r), `Lifted (e', r') -> `Lifted (E.meet e e', f r r')
+    | _, _ -> `Bot
+  let idempotent_inter_filter f l l' = failwith "MapDomain.Joined.idempotent_inter_filter" (* TODO: ? *)
+  let nonidempotent_inter_filter f l l' = failwith "MapDomain.Joined.nonidempotent_inter_filter" (* TODO: ? *)
+  let idempotent_union f l l' =
+    match l, l' with
+    | `Lifted (e, r), `Lifted (e', r') -> `Lifted (E.join e e', f r r')
+    | `Bot, l
+    | l, `Bot -> l
+  let nonidempotent_union f l l' =
+    match l, l' with
+    | `Lifted (e, r), `Lifted (e', r') -> `Lifted (E.join e e', f r r')
+    | `Bot, l
+    | l, `Bot -> l
   let difference f m1 m2 = failwith "MapDomain.Joined.difference" (* TODO: ? *)
-  let fold f (e, r) a = f e r a
-  let empty () = (E.bot (), R.bot ())
-  let add e r (e', r') = (E.join e e', R.join r r')
-  let is_empty (e, _) = E.is_bot e
-  let iter f (e, r) = f e r
-  let cardinal er =
-    if is_empty er then
+  let fold f l a =
+    match l with
+    | `Lifted (e, r) -> f e r a
+    | `Bot -> a
+  let empty () = `Bot
+  let add e r l = L.join (`Lifted (e, r)) l
+  let is_empty l = L.is_bot l
+  let iter f l =
+    match l with
+    | `Lifted (e, r) -> f e r
+    | `Bot -> ()
+  let cardinal l =
+    if is_empty l then
       0
     else
       1
-  let find e (e', r) =
-    if E.leq e e' then
-      r
-    else
-      raise Not_found
-  let find_opt e (e', r) =
-    if E.leq e e' then
-      Some r
-    else
-      None
+  let find e l =
+    match l with
+    | `Lifted (e', r) when E.leq e e' -> r
+    | _ -> raise Not_found
+  let find_opt e l =
+    match l with
+    | `Lifted (e', r) when E.leq e e' -> Some r
+    | _ -> None
   let filter p s = failwith "MapDomain.Joined.filter"
-  let add_list ers m = List.fold_left (fun acc (e, r) ->
+  let add_seq ers m = Seq.fold_left (fun acc (e, r) ->
       add e r acc
     ) m ers
-  let add_list_set es r m = List.fold_left (fun acc e ->
-      add e r acc
-    ) m es
-  let add_list_fun es f m = List.fold_left (fun acc e ->
-      add e (f e) acc
-    ) m es
 
   let reflexive_subset_domain_for_all2 _ _ _ = failwith "MapDomain.Joined.reflexive_subset_domain_for_all2"
   let leq_with_fct _ _ _ = failwith "MapDomain.Joined.leq_with_fct"

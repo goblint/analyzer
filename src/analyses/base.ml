@@ -168,7 +168,7 @@ struct
    * Abstract evaluation functions
    **************************************************************************)
 
-  let iDtoIdx x = ID.cast_to ~kind:Internal (Cilfacade.ptrdiff_ikind ()) x (* TODO: proper castkind *)
+  let ad_concat_map f a = AD.fold (fun a acc -> AD.join (f a) acc) a (AD.empty ())
 
   let id_binary_pred result_ik f x y =
     match f x y with
@@ -314,8 +314,15 @@ struct
     | Lt | Gt | Le | Ge | Eq | Ne -> true
     | _ -> false
 
+  let address_is_multiple ~man addr =
+    match Addr.to_var addr with
+    | Some v when man.ask (Q.IsMultiple v) ->
+      if M.tracing then M.tracel "addr" "IsMultiple %a" CilType.Varinfo.pretty v;
+      true
+    | _ -> false
+
   (* Evaluate binop for two abstract values: *)
-  let evalbinop_base ~man (op: binop) (t1:typ) (a1:value) (t2:typ) (a2:value) (t:typ) :value =
+  let evalbinop_base ~man (op: binop) (a1:value) (a2:value) (t:typ) :value =
     if M.tracing then M.tracel "eval" "evalbinop %a %a %a" d_binop op VD.pretty a1 VD.pretty a2;
     (* We define a conversion function for the easy cases when we can just use
      * the integer domain operations. *)
@@ -334,13 +341,13 @@ struct
           (* Binary operations on pointer types should not generate warnings in SV-COMP *)
           let@ () = GobRef.wrap AnalysisState.executing_speculative_computations true in
           (* If we have arrived at the last Offset and it is an Index, we add our integer to it *)
-          `Index(IdxDom.add i (iDtoIdx n), `NoOffset)
+          `Index(IdxDom.add i (IdxDom.lift n), `NoOffset)
         | `Field (f, `NoOffset) ->
           (* If we have arrived at the last Offset and it is a Field,
            * then check if we're subtracting exactly its offsetof.
            * If so, n cancels out f exactly.
            * This is to better handle container_of hacks. *)
-          let n_offset = iDtoIdx n in
+          let n_offset = IdxDom.lift n in
           begin match t with
             | Some t ->
               let f_offset_bytes = Cilfacade.fieldBytesOffsetOnly f in
@@ -357,7 +364,7 @@ struct
         | `Field (f, o) ->
           let t' = BatOption.bind t (typeOffsetOpt (Field (f, NoOffset))) in
           `Field(f, addToOffset n t' o)
-        | `NoOffset -> `Index(iDtoIdx n, `NoOffset)
+        | `NoOffset -> `Index(IdxDom.lift n, `NoOffset)
       in
       match addr with
       | Addr (x, o) -> AD.of_mval (x, addToOffset n (Some x.vtype) o)
@@ -370,7 +377,6 @@ struct
           | `Top -> AD.top_ptr
         end
     in
-    let ad_concat_map f a = AD.fold (fun a acc -> AD.join (f a) acc) a (AD.empty ()) in
     let addToAddrOp p (n:ID.t):value =
       match op with
       (* For array indexing e[i] and pointer addition e + i we have: *)
@@ -381,10 +387,10 @@ struct
       | MinusPI ->
         let n = (* only speculative during ID.neg *)
           let@ () = GobRef.wrap AnalysisState.executing_speculative_computations true in
-          ID.neg (ID.cast_to ~kind:Internal (Cilfacade.ptrdiff_ikind ()) n) (* TODO: proper castkind *)
+          IdxDom.neg (IdxDom.lift n)
         in
         Address (ad_concat_map (addToAddr n) p)
-      | Mod -> Int (ID.top_of (Cilfacade.ptrdiff_ikind ())) (* we assume that address is actually casted to int first*)
+      | Mod -> Int (IdxDom.top ()) (* we assume that address is actually casted to int first*)
       | _ -> Address AD.top_ptr
     in
     (* The main function! *)
@@ -428,7 +434,7 @@ struct
     | Address p, Top ->
       (* same as previous, but with Unknown instead of int *)
       (* TODO: why does this even happen in zstd-thread-pool-add? *)
-      let n = ID.top_of (Cilfacade.ptrdiff_ikind ()) in (* pretend to have unknown ptrdiff int instead *)
+      let n = IdxDom.top () in (* pretend to have unknown ptrdiff int instead *)
       addToAddrOp p n
     (* If both are pointer values, we can subtract them and well, we don't
      * bother to find the result in most cases, but it's an integer. *)
@@ -438,18 +444,10 @@ struct
           if AD.is_definite x && AD.is_definite y then
             let ax = AD.choose x in
             let ay = AD.choose y in
-            let handle_address_is_multiple addr = begin match Addr.to_var addr with
-              | Some v when man.ask (Q.IsMultiple v) ->
-                if M.tracing then M.tracel "addr" "IsMultiple %a" CilType.Varinfo.pretty v;
-                None
-              | _ ->
-                Some true
-            end
-            in
             match Addr.semantic_equal ax ay with
             | Some true ->
               if M.tracing then M.tracel "addr" "semantic_equal %a %a" AD.pretty x AD.pretty y;
-              handle_address_is_multiple ax
+              if address_is_multiple ~man ax then None else Some true
             | Some false -> Some false
             | None -> None
           else
@@ -491,7 +489,7 @@ struct
         | Ne ->
           Int (if AD.is_bot (AD.meet p1 p2) then ID.of_int ik Z.one else match eq p1 p2 with Some x when x -> ID.of_int ik Z.zero | _ -> bool_top ik)
         | IndexPI when AD.to_string p2 = ["all_index"] ->
-          addToAddrOp p1 (ID.top_of (Cilfacade.ptrdiff_ikind ()))
+          addToAddrOp p1 (IdxDom.top ())
         | IndexPI | PlusPI ->
           addToAddrOp p1 (AD.to_int p2) (* sometimes index is AD for some reason... *)
         | _ -> VD.top ()
@@ -504,10 +502,12 @@ struct
   (* TODO: Use AddressDomain for queries *)
   (* We need the previous function with the varinfo carried along, so we can
    * map it on the address sets. *)
-  let add_offset_varinfo add ad =
-    match Addr.to_mval ad with
-    | Some (x,ofs) -> Addr.of_mval (x, Addr.Offs.add_offset ofs add)
-    | None -> ad
+  let add_offset_varinfo (o: Offs.t) (x: Addr.t): AD.t =
+    match x with
+    | Addr m -> AD.of_mval (Addr.Mval.add_offset m o)
+    | NullPtr -> AD.of_int (Offs.to_index o)
+    | UnknownPtr
+    | StrPtr _ -> AD.singleton x (* TODO: what is right for StrPtr? *)
 
 
   (**************************************************************************
@@ -626,7 +626,7 @@ struct
     | Union (f,e) -> reachable_from_value ask e t description
     (* For arrays, we ask to read from an unknown index, this will cause it
      * join all its values. *)
-    | Array a -> reachable_from_value ask (ValueDomain.CArrays.get (Queries.to_value_domain_ask ask) a (None, ValueDomain.IndexDomain.top ())) t description
+    | Array a -> reachable_from_value ask (ValueDomain.CArrays.get  (Queries.to_value_domain_ask ask) a (None, ValueDomain.IndexDomain.top ())) t description
     | Blob (e,_,_) -> reachable_from_value ask e t description
     | Struct s -> ValueDomain.Structs.fold (fun k v acc -> AD.join (reachable_from_value ask v t description) acc) s empty
     | Int _ -> empty
@@ -784,6 +784,14 @@ struct
     done;
     !collected
 
+  (** Does casting a pointer to [it] and (back) to [t] have to give the original pointer?
+
+      Implementation-defined by C11 6.3.2.3p5-6.
+      Well-behaved under GCC: https://gcc.gnu.org/onlinedocs/gcc/Arrays-and-pointers-implementation.html. *)
+  let is_pointer_integer_roundtrip (t: typ) (it: typ): bool =
+    isPointerType t && isIntegralType it
+    && (try bitsSizeOf it >= bitsSizeOf t with SizeOfError _ -> false)
+
   (* The evaluation function as mutually recursive eval_lv & eval_rv *)
   let rec eval_rv ~(man: _ man) (st: store) (exp:exp): value =
     if M.tracing then M.traceli "evalint" "base eval_rv %a" d_exp exp;
@@ -881,24 +889,24 @@ struct
         eval_rv_base_lval ~eval_lv ~man st exp lv
       (* Binary operators *)
       (* Eq/Ne when both values are equal and casted to the same type *)
-      | BinOp ((Eq | Ne) as op, (CastE (_, t1, e1) as c1), (CastE (_, t2, e2) as c2), typ) when typeSig t1 = typeSig t2 ->
+      | BinOp ((Eq | Ne) as op, (CastE (_, t1, e1) as c1), (CastE (_, t2, e2) as c2), typ) when typeSig t1 = typeSig t2 -> (* TODO: use Cilfacade.remove_binop_pointer_conversions? this seems more general *)
         let a1 = eval_rv ~man st e1 in
         let a2 = eval_rv ~man st e2 in
         let extra_is_safe =
-          match evalbinop_base ~man op t1 a1 t2 a2 typ with
+          match evalbinop_base ~man op a1 a2 typ with
           | Int i -> ID.to_bool i = Some true
           | _
           | exception IntDomain.IncompatibleIKinds _ -> false
         in
         let (e1, e2) = binop_remove_same_casts ~extra_is_safe ~e1 ~e2 ~t1 ~t2 ~c1 ~c2 in
         (* re-evaluate e1 and e2 in evalbinop because might be with cast *)
-        evalbinop ~man st op ~e1 ~t1 ~e2 ~t2 typ
+        evalbinop ~man st op ~e1 ~e2 typ
       | BinOp (LOr, e1, e2, typ) as exp ->
         let open GobOption.Syntax in
         (* split nested LOr Eqs to equality pairs, if possible *)
         let rec split = function
           (* copied from above to support pointer equalities with implicit casts inserted *)
-          | BinOp (Eq, (CastE (_, t1, e1) as c1), (CastE (_, t2, e2) as c2), typ) when typeSig t1 = typeSig t2 ->
+          | BinOp (Eq, (CastE (_, t1, e1) as c1), (CastE (_, t2, e2) as c2), typ) when typeSig t1 = typeSig t2 -> (* TODO: use Cilfacade.remove_binop_pointer_conversions? this seems more general *)
             Some [binop_remove_same_casts ~extra_is_safe:false ~e1 ~e2 ~t1 ~t2 ~c1 ~c2]
           | BinOp (Eq, arg1, arg2, _) ->
             Some [(arg1, arg2)]
@@ -933,7 +941,8 @@ struct
             (* get definite addrs from vs *)
             let rec to_definite_ad: value list -> AD.t = function
               | [] -> AD.empty ()
-              | Address a :: vs when AD.is_definite a ->
+              | (* Each alternative must cover one concrete address, not an entire summary. *)
+                Address a :: vs when AD.is_definite a && not (address_is_multiple ~man (AD.choose a)) ->
                 AD.union a (to_definite_ad vs)
               | _ :: vs ->
                 to_definite_ad vs
@@ -982,8 +991,15 @@ struct
       | StartOf lval ->
         let array_ofs = `Index (IdxDom.of_int Z.zero, `NoOffset) in
         let array_start = add_offset_varinfo array_ofs in
-        Address (AD.map array_start (eval_lv ~man st lval))
+        Address (ad_concat_map array_start (eval_lv ~man st lval))
       | CastE (_, t, Const (CStr (x,e))) -> (* VD.top () *) eval_rv ~man st (Const (CStr (x,e))) (* TODO safe? *)
+      (* [(T * )(uintptr_t )p] preserves the pointer when the intermediate integer type can represent it.
+         Evaluating the casts separately would turn non-null addresses into unknown integers and pointers. *)
+      | CastE (kind, t, CastE (int_kind, it, inner)) when is_pointer_integer_roundtrip t it ->
+        begin match eval_rv ~man st inner with
+          | Address _ as v -> VD.cast ~kind t v
+          | v -> VD.cast ~kind t (VD.cast ~kind:int_kind it v)
+        end
       | CastE (kind, t, exp) ->
         let v = eval_rv ~man st exp in
         VD.cast ~kind t v
@@ -1057,17 +1073,15 @@ struct
       in
       AD.fold (fun a acc -> VD.join acc (lookup_with_offs a)) p (VD.bot ())
 
-  and evalbinop ~man (st: store) (op: binop) ~(e1:exp) ?(t1:typ option) ~(e2:exp) ?(t2:typ option) (t:typ): value =
-    evalbinop_mustbeequal ~man st op ~e1 ?t1 ~e2 ?t2 t
+  and evalbinop ~man (st: store) (op: binop) ~(e1:exp) ~(e2:exp) (t:typ): value =
+    evalbinop_mustbeequal ~man st op ~e1 ~e2 t
 
   (** Evaluate BinOp using MustBeEqual query as fallback. *)
-  and evalbinop_mustbeequal ~man (st: store) (op: binop) ~(e1:exp) ?(t1:typ option) ~(e2:exp) ?(t2:typ option) (t:typ): value =
+  and evalbinop_mustbeequal ~man (st: store) (op: binop) ~(e1:exp) ~(e2:exp) (t:typ): value =
     (* Evaluate structurally using base at first. *)
     let a1 = eval_rv ~man st e1 in
     let a2 = eval_rv ~man st e2 in
-    let t1 = Option.default_delayed (fun () -> Cilfacade.typeOf e1) t1 in
-    let t2 = Option.default_delayed (fun () -> Cilfacade.typeOf e2) t2 in
-    let r = evalbinop_base ~man op t1 a1 t2 a2 t in
+    let r = evalbinop_base ~man op a1 a2 t in
     if Cil.isIntegralType t then (
       match r with
       | Int i when ID.to_int i <> None -> r (* Avoid fallback, cannot become any more precise. *)
@@ -1127,7 +1141,7 @@ struct
       `Index (IdxDom.top (), convert_offset ~man st ofs)
     | Index (exp, ofs) ->
       match eval_rv ~man st exp with
-      | Int i -> `Index (iDtoIdx i, convert_offset ~man st ofs)
+      | Int i -> `Index (IdxDom.lift i, convert_offset ~man st ofs)
       | Address add -> `Index (AD.to_int add, convert_offset ~man st ofs)
       | Top   -> `Index (IdxDom.top (), convert_offset ~man st ofs)
       | Bot -> `Index (IdxDom.bot (), convert_offset ~man st ofs)
@@ -1169,7 +1183,7 @@ struct
               Checks.warn Checks.Category.InvalidMemoryAccess "lval %a points to a non-local variable. Invalid pointer dereference may occur" d_lval lval
             )
           );
-          AD.map (add_offset_varinfo (convert_offset ~man st ofs)) adr
+          ad_concat_map (add_offset_varinfo (convert_offset ~man st ofs)) adr
         | _ ->
           M.debug ~category:Analyzer "Failed evaluating %a to lvalue" d_lval lval;
           AD.unknown_ptr
@@ -2199,11 +2213,11 @@ struct
     (* Assign parameters to arguments *)
     let pa = GobList.combine_short fundec.sformals vals in (* TODO: is it right to ignore missing formals/args? *)
     add_to_array_map fundec pa;
-    let new_cpa = CPA.add_list pa st'.cpa in
+    let new_cpa = CPA.add_seq (List.to_seq pa) st'.cpa in
     (* List of reachable variables *)
     let reachable = AD.to_var_may (reachable_vars ~man st (get_ptrs vals)) in
     let reachable = List.filter (fun v -> CPA.mem v st.cpa) reachable in
-    let new_cpa = CPA.add_list_fun reachable (fun v -> CPA.find v st.cpa) new_cpa in
+    let new_cpa = CPA.add_seq (List.to_seq reachable |> Seq.map (fun v -> (v, CPA.find v st.cpa))) new_cpa in (* TODO: is this some kind of Map merge? *)
 
     (* Projection to Precision of the Callee *)
     let p = PU.int_precision_from_fundec fundec in
@@ -2215,7 +2229,7 @@ struct
     let new_weak = WeakUpdates.join st.weak (WeakUpdates.of_list reachable_other_copies) in
     {st' with cpa = new_cpa; weak = new_weak}
 
-  let enter man lval fn args : (D.t * D.t) list =
+  let enter man lval fexp fn args : (D.t * D.t) list =
     [man.local, make_entry man fn args]
 
 
@@ -2257,8 +2271,8 @@ struct
         List.filter_map (create_thread ~multiple (Some (Mem id, NoOffset)) (Some ptc_arg)) start_funvars_with_unknown
       end
     | _, _ ->
-      let shallow_args = LibraryDesc.Accesses.find desc.accs { kind = Spawn; deep = false } args in
-      let deep_args = LibraryDesc.Accesses.find desc.accs { kind = Spawn; deep = true } args in
+      let shallow_args = LibraryDesc.Accesses.find desc.accs ~kind:Spawn ~deep:false args in
+      let deep_args = LibraryDesc.Accesses.find desc.accs ~kind:Spawn ~deep:true args in
       let shallow_flist = collect_invalidate ~deep:false ~man man.local shallow_args in
       let deep_flist = collect_invalidate ~deep:true ~man man.local deep_args in
       let flist = AD.join shallow_flist deep_flist in
@@ -2280,8 +2294,8 @@ struct
         M.warn ~category:Imprecise ~tags:[Category Call] "Unknown function ptr called";
       ));
     let desc = LF.find f in
-    let shallow_addrs = LibraryDesc.Accesses.find desc.accs { kind = Write; deep = false } args in
-    let deep_addrs = LibraryDesc.Accesses.find desc.accs { kind = Write; deep = true } args in
+    let shallow_addrs = LibraryDesc.Accesses.find desc.accs ~kind:Write ~deep:false args in
+    let deep_addrs = LibraryDesc.Accesses.find desc.accs ~kind:Write ~deep:true args in
     let deep_addrs =
       if List.mem LibraryDesc.InvalidateGlobals desc.attrs then (
         M.info ~category:Imprecise "INVALIDATING ALL GLOBALS!";
@@ -2346,6 +2360,7 @@ struct
           let item_typ_size_in_bytes = size_of_type_in_bytes item_typ in
           let arr_len = man.ask (Queries.EvalLength (AddrOf (Var v, NoOffset))) in (* TODO: shouldn't addr offset matter? *)
           begin
+            let@ () = GobRef.wrap AnalysisState.executing_speculative_computations true in
             try SizeDomain.mul item_typ_size_in_bytes arr_len
             with IntDomain.ArithmeticOnIntegerBot _ -> SizeDomain.bot ()
           end
@@ -2362,10 +2377,10 @@ struct
     |> Seq.fold_left SizeDomain.join (SizeDomain.bot ())
 
   let special man (lv:lval option) (f: varinfo) (args: exp list) =
-    let invalidate_ret_lv st =
+    let assign_unknown_ret_lv st =
       Option.map_default (fun lv ->
-        if M.tracing then M.tracel "invalidate" "Invalidating lhs %a for function call %s" d_plainlval lv f.vname;
-        invalidate ~must:true ~deep:false ~man st [Cil.mkAddrOrStartOf lv]
+          set_savetop ~man st (eval_lv ~man st lv)
+            (Cilfacade.typeOfLval lv) (VD.top ())
         ) st lv
     in
     let addr_type_of_exp exp =
@@ -2545,7 +2560,7 @@ struct
       let dest_a, dest_typ = addr_type_of_exp dest in
       let value = VD.zero_init_value dest_typ in
       set ~man st dest_a dest_typ value
-    | Memcpy { dest = dst; src; n; }, _ -> (* TODO: use n *)
+    | Memcpy { dest = dst; src; n; }, _ ->
       memory_copying dst src (Some n)
     | Strcpy { dest = dst; src; n }, _ -> string_manipulation dst src None false None (fun ar1 ar2 -> Array (CArrays.string_copy ar1 ar2 (eval_n n)))
     | Strcat { dest = dst; src; n }, _ -> string_manipulation dst src None false None (fun ar1 ar2 -> Array (CArrays.string_concat ar1 ar2 (eval_n n)))
@@ -2600,7 +2615,7 @@ struct
             publish_all man `Return; (* like normal return *)
             let ask = Analyses.ask_of_man man in
             match ThreadId.get_current ask with
-            | `Lifted tid when ThreadReturn.is_current ask ->
+            | `Lifted tid ->
               ignore @@ Priv.thread_return ask (priv_getg man.global) (priv_sideg man.sideg) tid st
             | _ -> ())
         | _ -> ()
@@ -2715,7 +2730,7 @@ struct
           end
         | _      -> invalidate ~must:true ~man st [ret_var]
       in
-      let st' = invalidate_ret_lv st' in
+      let st' = assign_unknown_ret_lv st' in
       Priv.thread_join (Analyses.ask_of_man man) (priv_getg man.global) id st'
     | Unknown, "__goblint_assume_join" ->
       let id = List.hd args in
@@ -2725,7 +2740,7 @@ struct
         | Some lv, `Lifted tid ->
           set ~man st (eval_lv ~man st lv) (Cilfacade.typeOfLval lv) (Thread (ValueDomain.Threads.singleton tid))
         | Some lv, _ ->
-          invalidate_ret_lv st
+          assign_unknown_ret_lv st
         | None, _ ->
           st
       end
@@ -2760,7 +2775,7 @@ struct
             in
             let offset = `Index (IdxDom.of_int Z.zero, `NoOffset) in
             (* the heap_var is the base address of the allocated memory, but we need to keep track of the offset for the blob *)
-            let addr_offset = AD.map (fun a -> Addr.add_offset a offset) addr in
+            let addr_offset = ad_concat_map (add_offset_varinfo offset) addr in
             (* the memory that was allocated by calloc is set to bottom, but we keep track that it originated from calloc, so when bottom is read from memory allocated by calloc it is turned to zero *)
             let blob_set = Option.map_default (fun heap_var -> [heap_var, TVoid [], VD.Array (CArrays.make (SizeDomain.of_int Z.one) (Blob (VD.bot (), blobsize, ZeroInit.calloc)))]) [] heap_var in
             set_many ~man st ((eval_lv ~man st lv, (Cilfacade.typeOfLval lv), Address addr_offset) :: blob_set)
@@ -2840,8 +2855,8 @@ struct
           *  else: spawn f
           *)
       in
-      (* invalidate lhs in case of assign *)
-      invalidate_ret_lv st
+      (* assign an unknown value to lhs in case of assign *)
+      assign_unknown_ret_lv st
     in
     if get_bool "sem.noreturn.dead_code" && Cil.hasAttribute "noreturn" f.vattr then raise Deadcode else st
 
