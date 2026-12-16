@@ -23,13 +23,13 @@ sig
   val convert_offset: man:(D.t, G.t, _, V.t) Analyses.man -> D.t -> offset -> ID.t Offset.t
 
   val get_var: man:(D.t, G.t, _, V.t) Analyses.man -> D.t -> varinfo -> VD.t
-  val get_mval: man:(D.t, G.t, _, V.t) Analyses.man -> D.t -> PreValueDomain.Addr.Mval.t -> lval_raw:exp option -> VD.t
-  val get: man:(D.t, G.t, _, V.t) Analyses.man -> D.t -> AD.t -> lval_raw:exp option -> VD.t
+  val get_mval: man:(D.t, G.t, _, V.t) Analyses.man -> D.t -> PreValueDomain.Addr.Mval.t -> lval_raw:lval option -> VD.t
+  val get: man:(D.t, G.t, _, V.t) Analyses.man -> D.t -> AD.t -> lval_raw:lval option -> VD.t
   val set: man:(D.t, G.t, _, V.t) Analyses.man -> D.t -> AD.t -> typ -> ?lval_raw:lval -> VD.t -> D.t
 
   val refine_entire_var: bool
   val map_oldval: VD.t -> typ -> VD.t
-  val eval_rv_lval_refine: man:(D.t, G.t, _, V.t) Analyses.man -> D.t -> lval_raw:exp -> lval -> VD.t
+  val eval_rv_lval_refine: man:(D.t, G.t, _, V.t) Analyses.man -> D.t -> lval_raw:lval -> lval -> VD.t
 
   (** [ID.meet] between [old] value of an expression and refinement [c] from the parent expression.
       Unassume simply returns [c] to allow relaxation. *)
@@ -786,7 +786,7 @@ struct
               | Float c -> invert_binary_op c FD.pretty (fun ik -> FD.to_int ik c) (fun fk -> FD.cast_to fk c)
               | _ -> failwith "unreachable")
         | Lval x, (Int _ | Float _ | Address _) -> (* meet x with c *)
-          let update_lval c x c' pretty = refine_lv man st c x c' pretty ~lval_raw:exp in
+          let update_lval c x c' pretty = refine_lv man st c x c' pretty ~lval_raw:x in
           let t = Cil.unrollType (Cilfacade.typeOfLval x) in  (* unroll type to deal with TNamed *)
           if M.tracing then M.trace "invSpecial" "invariant with Lval %a, c_typed %a, type %a" d_lval x VD.pretty c_typed d_type t;
           begin match c_typed with

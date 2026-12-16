@@ -16,7 +16,7 @@ module type S =
 sig
   include Lattice.S
   type offs
-  val eval_offset: VDQ.t -> t-> offs -> lval_raw:exp option -> lval option -> typ -> t
+  val eval_offset: VDQ.t -> t-> offs -> lval_raw:lval option -> lval option -> typ -> t
   val update_offset: ?blob_destructive:bool -> VDQ.t -> t -> offs -> t -> lval_raw:lval option -> lval -> typ -> t
   val update_array_lengths: (exp -> t) -> t -> Cil.typ -> t
   val affect_move: ?replace_with_const:bool -> VDQ.t -> t -> varinfo -> (exp -> int option) -> t
@@ -920,9 +920,9 @@ struct
     join malloc calloc
 
   (* Funny, this does not compile without the final type annotation! *)
-  let rec eval_offset (ask: VDQ.t) (x: t) (offs:offs) ~(lval_raw:exp option) (v:lval option) (t:typ): t =
+  let rec eval_offset (ask: VDQ.t) (x: t) (offs:offs) ~(lval_raw:lval option) (v:lval option) (t:typ): t =
     let rec do_eval_offset (x:t) (offs:offs) (lo: (lval * offset) option): t =
-      if M.tracing then M.traceli "eval_offset" "do_eval_offset %a %a (%a)" pretty x Offs.pretty offs (Pretty.docOpt (CilType.Exp.pretty ())) lval_raw;
+      if M.tracing then M.traceli "eval_offset" "do_eval_offset %a %a (%a)" pretty x Offs.pretty offs (Pretty.docOpt (CilType.Lval.pretty ())) lval_raw;
       let r =
         match x, offs with
         | Blob((va, _, zeroinit) as c), `Index (_, ox) ->
@@ -990,7 +990,7 @@ struct
       r
     in
     let lo = match lval_raw with
-      | Some(Lval (x,o)) -> Some ((x, NoOffset), o)
+      | Some (x, o) -> Some ((x, NoOffset), o)
       | _ -> None
     in
     do_eval_offset x offs lo

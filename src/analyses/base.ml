@@ -546,7 +546,7 @@ struct
       CPA.find x st.cpa
     end
 
-  let rec get_mval ~man ?(full=false) (st: store) ((x, offs): Addr.Mval.t) ~(lval_raw: exp option) =
+  let rec get_mval ~man ?(full=false) (st: store) ((x, offs): Addr.Mval.t) ~(lval_raw: lval option) =
     (* get hold of the variable value, either from local or global state *)
     let var = get_var ~man st x in
     let v = VD.eval_offset (Queries.to_value_domain_ask (Analyses.ask_of_man man)) var offs ~lval_raw (Some (Var x, Offs.to_cil_offset offs)) x.vtype in
@@ -555,7 +555,7 @@ struct
       | Blob (c,s,_) -> c
       | x -> x
 
-  and get_addr ~man ?(top=VD.top ()) ?full (st: store) (addr: Addr.t) ~(lval_raw: exp option) =
+  and get_addr ~man ?(top=VD.top ()) ?full (st: store) (addr: Addr.t) ~(lval_raw: lval option) =
     match addr with
     | Addr.Addr mval -> get_mval ~man ?full st mval ~lval_raw
     | Addr.NullPtr ->
@@ -571,7 +571,7 @@ struct
    *  adding proper dependencies.
    *  For the exp argument it is always ok to put None. This means not using precise information about
    *  which part of an array is involved.  *)
-  and get ~man ?top ?full (st: store) (addrs:address) ~(lval_raw: exp option) : value =
+  and get ~man ?top ?full (st: store) (addrs:address) ~(lval_raw: lval option) : value =
     if M.tracing then M.traceli "get" "Address: %a\nState: %a" AD.pretty addrs CPA.pretty st.cpa;
     (* Finding a single varinfo*offset pair *)
     let res =
@@ -886,7 +886,12 @@ struct
       | Const _ -> VD.top ()
       (* Variables and address expressions *)
       | Lval lv ->
-        eval_rv_base_lval ~eval_lv ~man st ~lval_raw:exp lv
+        let lval_raw = (* TODO: do we really need un-constFold-ed lval_raw? *)
+          match exp with
+          | Lval lval_raw -> lval_raw
+          | _ -> assert false
+        in
+        eval_rv_base_lval ~eval_lv ~man st ~lval_raw lv
       (* Binary operators *)
       (* Eq/Ne when both values are equal and casted to the same type *)
       | BinOp ((Eq | Ne) as op, (CastE (_, t1, e1) as c1), (CastE (_, t2, e2) as c2), typ) when typeSig t1 = typeSig t2 -> (* TODO: use Cilfacade.remove_binop_pointer_conversions? this seems more general *)
@@ -1017,7 +1022,7 @@ struct
     if M.tracing then M.traceu "evalint" "base eval_rv_base %a -> %a" d_exp exp VD.pretty r;
     r
 
-  and eval_rv_base_lval ~eval_lv ~man (st: store) ~(lval_raw: exp) (lv: lval): value =
+  and eval_rv_base_lval ~eval_lv ~man (st: store) ~(lval_raw: lval) (lv: lval): value =
     match lv with
     | (Var v, ofs) -> get ~man st (eval_lv ~man st (Var v, ofs)) ~lval_raw:(Some lval_raw)
     (* | Lval (Mem e, ofs) -> get ~man st (eval_lv ~man (Mem e, ofs)) *)
