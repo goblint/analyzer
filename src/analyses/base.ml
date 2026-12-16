@@ -886,7 +886,7 @@ struct
       | Const _ -> VD.top ()
       (* Variables and address expressions *)
       | Lval lv ->
-        eval_rv_base_lval ~eval_lv ~man st exp lv
+        eval_rv_base_lval ~eval_lv ~man st ~lval_raw:exp lv
       (* Binary operators *)
       (* Eq/Ne when both values are equal and casted to the same type *)
       | BinOp ((Eq | Ne) as op, (CastE (_, t1, e1) as c1), (CastE (_, t2, e2) as c2), typ) when typeSig t1 = typeSig t2 -> (* TODO: use Cilfacade.remove_binop_pointer_conversions? this seems more general *)
@@ -1017,9 +1017,9 @@ struct
     if M.tracing then M.traceu "evalint" "base eval_rv_base %a -> %a" d_exp exp VD.pretty r;
     r
 
-  and eval_rv_base_lval ~eval_lv ~man (st: store) (exp: exp) (lv: lval): value =
+  and eval_rv_base_lval ~eval_lv ~man (st: store) ~(lval_raw: exp) (lv: lval): value =
     match lv with
-    | (Var v, ofs) -> get ~man st (eval_lv ~man st (Var v, ofs)) ~lval_raw:(Some exp)
+    | (Var v, ofs) -> get ~man st (eval_lv ~man st (Var v, ofs)) ~lval_raw:(Some lval_raw)
     (* | Lval (Mem e, ofs) -> get ~man st (eval_lv ~man (Mem e, ofs)) *)
     | (Mem e, ofs) ->
       (*if M.tracing then M.tracel "cast" "Deref: lval: %a" d_plainlval lv;*)
@@ -1062,13 +1062,13 @@ struct
       let lookup_with_offs addr =
         let v = (* abstract base value *)
           if cast_ok addr then
-            get_addr ~man ~top:(VD.top_value t) st addr ~lval_raw:(Some exp)  (* downcasts are safe *)
+            get_addr ~man ~top:(VD.top_value t) st addr ~lval_raw:(Some lval_raw)  (* downcasts are safe *)
           else
             VD.top () (* upcasts not! *)
         in
         let v' = VD.cast ~kind:Internal t v in (* cast to the expected type (the abstract type might be something other than t since we don't change addresses upon casts!) *) (* TODO: proper castkind *)
         if M.tracing then M.tracel "cast" "Ptr-Deref: cast %a to %a = %a!" VD.pretty v d_type t VD.pretty v';
-        let v' = VD.eval_offset (Queries.to_value_domain_ask (Analyses.ask_of_man man)) v' (convert_offset ~man st ofs) ~lval_raw:(Some exp) None t in (* handle offset *)
+        let v' = VD.eval_offset (Queries.to_value_domain_ask (Analyses.ask_of_man man)) v' (convert_offset ~man st ofs) ~lval_raw:(Some lval_raw) None t in (* handle offset *)
         v'
       in
       AD.fold (fun a acc -> VD.join acc (lookup_with_offs a)) p (VD.bot ())
@@ -1931,7 +1931,7 @@ struct
 
     let refine_entire_var = true
     let map_oldval oldval _ = oldval
-    let eval_rv_lval_refine ~man st exp lval = eval_rv ~man st (Lval lval)
+    let eval_rv_lval_refine ~man st ~lval_raw lval = eval_rv ~man st (Lval lval)
 
     let id_meet_down ~old ~c = ID.meet old c
     let fd_meet_down ~old ~c = FD.meet old c
@@ -3076,9 +3076,9 @@ struct
           let refine_entire_var = false
           let map_oldval oldval t_lval =
             if VD.is_bot oldval then VD.top_value t_lval else oldval
-          let eval_rv_lval_refine ~man st exp lv =
+          let eval_rv_lval_refine ~man st ~lval_raw lv =
             (* new, use different man for eval_lv (for Mem): *)
-            eval_rv_base_lval ~eval_lv ~man st exp lv
+            eval_rv_base_lval ~eval_lv ~man st ~lval_raw lv
 
           (* don't meet with current oman values when propagating inverse operands down *)
           let id_meet_down ~old ~c = c
