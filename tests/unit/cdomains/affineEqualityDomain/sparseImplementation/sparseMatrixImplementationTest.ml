@@ -1,5 +1,5 @@
 (*
-  To run this (and all other unit tests), type `dune runtest tests/unit/`. 
+  To run this (and all other unit tests), type `dune runtest tests/unit/`.
 *)
 
 open Goblint_lib
@@ -7,7 +7,7 @@ open OUnit2
 open SparseVector
 open ListMatrix
 
-module D = SharedFunctions.Mpqf
+module D = RatOps.Q
 module Vector = SparseVector (D)
 module Matrix = ListMatrix (D) (SparseVector)
 include RatOps.ConvenienceOps(D)
@@ -67,7 +67,7 @@ let standard_normalize _ =
   normalize_and_assert any_matrix normalized_matrix
 
 (**
-   Normalization just sorts the matrix, as the rows are already reduced. 
+   Normalization just sorts the matrix, as the rows are already reduced.
 *)
 let does_just_sort _ =
   let width = 7 in
@@ -188,40 +188,40 @@ let does_not_change_normalized_matrix _ =
 
 let is_covered_by_simple _ =
   let m1 = Matrix.init_with_vec (Vector.of_list [int 1; int 1; int 2; int 10]) in
-  let m2 = Matrix.append_row 
-      (Matrix.append_row 
-         (Matrix.empty ()) 
-         (Vector.of_list [int 1; int 1; int 0; int 6])) 
+  let m2 = Matrix.append_row
+      (Matrix.append_row
+         (Matrix.empty ())
+         (Vector.of_list [int 1; int 1; int 0; int 6]))
       (Vector.of_list [int 0; int 0; int 1; int 2]) in
   let result = Matrix.is_covered_by m1 m2 in
   assert_bool "Matrix m1 is covered by m2, but was false" result
 
 let is_covered_by_vector_first_row _ =
   let m1 = Matrix.init_with_vec (Vector.of_list [int 1; int 2; int 0; int 7]) in
-  let m2 = Matrix.append_row 
-      (Matrix.append_row 
-         (Matrix.empty ()) 
-         (Vector.of_list [int 1; int 2; int 0; int 7])) 
+  let m2 = Matrix.append_row
+      (Matrix.append_row
+         (Matrix.empty ())
+         (Vector.of_list [int 1; int 2; int 0; int 7]))
       (Vector.of_list [int 0; int 0; int 1; int 2]) in
   let result = Matrix.is_covered_by m1 m2 in
   assert_bool "Matrix m1 is covered by m2, but was false" result
 
-let is_zero_vec_covered _ = 
+let is_zero_vec_covered _ =
   let m1 = Matrix.init_with_vec (Vector.zero_vec 4) in
-  let m2 = Matrix.append_row 
-      (Matrix.append_row 
-         (Matrix.empty ()) 
-         (Vector.of_list [int 1; int 2; int 0; int 7])) 
+  let m2 = Matrix.append_row
+      (Matrix.append_row
+         (Matrix.empty ())
+         (Vector.of_list [int 1; int 2; int 0; int 7]))
       (Vector.of_list [int 0; int 0; int 1; int 2]) in
   let result = Matrix.is_covered_by m1 m2 in
   assert_bool "Matrix m1 is covered by m2, but was false" result
 
 let is_not_covered _ =
   let m1 = Matrix.init_with_vec (Vector.of_list [int 1; int 1; int 2; int 10]) in
-  let m2 = Matrix.append_row 
-      (Matrix.append_row 
-         (Matrix.empty ()) 
-         (Vector.of_list [int 1; int 1; int 0; int 6])) 
+  let m2 = Matrix.append_row
+      (Matrix.append_row
+         (Matrix.empty ())
+         (Vector.of_list [int 1; int 1; int 0; int 6]))
       (Vector.of_list [int 0; int 0; int 1; int 3]) in
   let result = Matrix.is_covered_by m2 m1 in
   assert_bool "Matrix m1 is not covered by m2, but was true" (not result)
@@ -275,7 +275,7 @@ let is_covered_big _ =
   let result = Matrix.is_covered_by m1 m2 in
   assert_bool "Matrix m1 is covered by m2, but was false" (result)
 
-let is_covered_big2 _ = 
+let is_covered_big2 _ =
   let m1 = make_matrix_of_2d_list @@
     [[int 1; int 0; int 0; int 0; int 0; int 1; int 0]
     ] in
@@ -344,14 +344,14 @@ let vectorMap2i _ =
   assert_equal expected result
 
 
-let vectorMap2i_empty _ = 
+let vectorMap2i_empty _ =
   let v1 = Vector.of_list [] in
   let v2 = Vector.of_list [] in
   let result = Vector.map2i (fun i x y -> (int i) *: (x +: y)) v1 v2 in
   let expected = Vector.of_list [] in
   assert_equal expected result
 
-let vectorMap2i_one_zero _ = 
+let vectorMap2i_one_zero _ =
   let v1 = Vector.of_list [int 0; int 0; int 0; int 0] in
   let v2 = Vector.of_list [int 1; int 2; int 3; int 4] in
   let result = Vector.map2i (fun i x y -> (int i) *: (x +: y)) v1 v2 in

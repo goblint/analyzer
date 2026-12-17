@@ -19,11 +19,11 @@ open ArrayMatrix
 
 open Batteries
 
-module Mpqf = SharedFunctions.Mpqf
+module Q = RatOps.Q
 
 module AffineEqualityMatrix (Vec: ArrayVectorFunctor) (Mx: ArrayMatrixFunctor) =
 struct
-  include Mx(Mpqf) (Vec)
+  include Mx(Q) (Vec)
   let dim_add (ch: Apron.Dim.change) m =
     Array.modifyi (+) ch.dim;
     add_empty_columns m ch.dim
@@ -45,17 +45,17 @@ end
     Furthermore, it provides the function get_coeff_vec that parses an apron expression into a vector of coefficients if the apron expression has an affine form. *)
 module VarManagement (Vec: ArrayVectorFunctor) (Mx: ArrayMatrixFunctor)=
 struct
-  module Vector = Vec (Mpqf)
+  module Vector = Vec (Q)
   module Matrix = AffineEqualityMatrix (Vec) (Mx)
 
   let dim_add = Matrix.dim_add
 
   include SharedFunctions.VarManagementOps(AffineEqualityMatrix (Vec) (Mx))
-  include RatOps.ConvenienceOps(Mpqf)
+  include RatOps.ConvenienceOps(Q)
 
   (** Get the constant from the vector if it is a constant *)
-  let to_constant_opt v = match Vector.findi ((<>:) Mpqf.zero) v with
-    | exception Not_found -> Some Mpqf.zero
+  let to_constant_opt v = match Vector.findi ((<>:) Q.zero) v with
+    | exception Not_found -> Some Q.zero
     | i when Vector.compare_length_with v (i + 1) = 0 -> Some (Vector.nth v i)
     | _ -> None
 
@@ -65,29 +65,23 @@ struct
     let open Apron.Texpr1 in
     let exception NotLinear in
     let zero_vec = Vector.zero_vec @@ Environment.size t.env + 1 in
-    let neg v = Vector.map_with Mpqf.neg v; v in
+    let neg v = Vector.map_with Q.neg v; v in
     let is_const_vec v = Vector.compare_length_with (Vector.filteri (fun i x -> (*Inefficient*)
-        Vector.compare_length_with v (i + 1) > 0 && x <>: Mpqf.zero) v) 1 = 0
+        Vector.compare_length_with v (i + 1) > 0 && x <>: Q.zero) v) 1 = 0
     in
     let rec convert_texpr = function
       (*If x is a constant, replace it with its const. val. immediately*)
       | Cst x ->
-        let of_union = function
-          | Coeff.Interval _ -> failwith "Not a constant"
-          | Scalar Float x -> Mpqf.of_float x
-          | Scalar Mpqf x -> x
-          | Scalar Mpfrf x -> Mpfr.to_mpq x
-        in
-        Vector.set_nth zero_vec ((Vector.length zero_vec) - 1) (of_union x)
+        Vector.set_nth zero_vec ((Vector.length zero_vec) - 1) (SharedFunctions.frac_of_coeff x)
       | Var x ->
         let zero_vec_cp = Vector.copy zero_vec in
-        let entry_only v = Vector.set_nth_with v (Environment.dim_of_var t.env x) Mpqf.one; v in
+        let entry_only v = Vector.set_nth_with v (Environment.dim_of_var t.env x) Q.one; v in
         begin match t.d with
           | Some m ->
-            let row = Matrix.find_opt (fun r -> Vector.nth r (Environment.dim_of_var t.env x) =: Mpqf.one) m in
+            let row = Matrix.find_opt (fun r -> Vector.nth r (Environment.dim_of_var t.env x) =: Q.one) m in
             begin match row with
               | Some v when is_const_vec v ->
-                Vector.set_nth_with zero_vec_cp ((Vector.length zero_vec) - 1) (Mpqf.neg @@ Vector.nth v (Vector.length v - 1)); zero_vec_cp
+                Vector.set_nth_with zero_vec_cp ((Vector.length zero_vec) - 1) (Q.neg @@ Vector.nth v (Vector.length v - 1)); zero_vec_cp
               | _ -> entry_only zero_vec_cp
             end
           | None -> entry_only zero_vec_cp end
@@ -129,8 +123,8 @@ struct
     else
       let texpr = Texpr1.to_expr texpr in
       match Option.bind (get_coeff_vec t texpr) to_constant_opt with
-      | Some c when Mpqf.get_den c = Z.one ->
-        let int_val = Mpqf.get_num c in
+      | Some c when Q.get_den c = Z.one ->
+        let int_val = Q.get_num c in
         Some (Some int_val, Some int_val)
       | Some _ -> None (* Term is a constant but has a denominator different from 1; meaning an actual fraction -> no integer value *)
       | None -> Some (None, None) (* Term is not constant *)
@@ -152,7 +146,7 @@ end
 module D(Vc: ArrayVectorFunctor) (Mx: ArrayMatrixFunctor) =
 struct
   include Printable.Std
-  include RatOps.ConvenienceOps (Mpqf)
+  include RatOps.ConvenienceOps (Q)
   include VarManagement (Vc) (Mx)
 
   module Bounds = ExpressionBounds (Vc) (Mx)
@@ -168,10 +162,9 @@ struct
   let show t =
     let conv_to_ints row =
       let row = Array.copy @@ Vector.to_array row in
-      let mpqf_of_z x = Mpqf.of_mpz @@ Z_mlgmpidl.mpzf_of_z x in
-      let lcm = mpqf_of_z @@ Array.fold_left (fun x y -> Z.lcm x (Mpqf.get_den y)) Z.one row in
+      let lcm = Q.of_bigint @@ Array.fold_left (fun x y -> Z.lcm x (Q.get_den y)) Z.one row in
       Array.modify (( *:) lcm) row;
-      let int_arr = Array.map Mpqf.get_num row in
+      let int_arr = Array.map Q.get_num row in
       let div = Array.fold_left Z.gcd int_arr.(0) int_arr in
       Array.modify (fun x -> Z.div x div) int_arr;
       int_arr
@@ -319,12 +312,12 @@ struct
         in
         let col_a, col_b = Matrix.get_col a s, Matrix.get_col b s in
         let nth_zero v i =  match Vector.nth v i with
-          | exception Invalid_argument _ -> Mpqf.zero
+          | exception Invalid_argument _ -> Q.zero
           | x -> x
         in
         let a_rs, b_rs = nth_zero col_a r, nth_zero col_b r in
-        if not (Z.equal (Mpqf.get_den a_rs) Z.one) || not (Z.equal (Mpqf.get_den b_rs) Z.one) then failwith "Matrix not in rref form" else
-          begin match Int.of_float @@ Mpqf.to_float @@ a_rs, Int.of_float @@ Mpqf.to_float @@ b_rs with (* TODO: is it safe to go through floats? *)
+        if not (Z.equal (Q.get_den a_rs) Z.one) || not (Z.equal (Q.get_den b_rs) Z.one) then failwith "Matrix not in rref form" else
+          begin match Int.of_float @@ Q.to_float @@ a_rs, Int.of_float @@ Q.to_float @@ b_rs with (* TODO: is it safe to go through floats? *)
             | 1, 1 -> lin_disjunc (r + 1) (s + 1) a b
             | 1, 0 -> lin_disjunc r (s + 1) (case_two a r col_b) b
             | 0, 1 -> lin_disjunc r (s + 1) a (case_two b r col_a)
@@ -404,14 +397,14 @@ struct
     in
     let assign_invertible_rels x var b env = timing_wrap "assign_invertible" (assign_invertible_rels x var b) env in
     let assign_uninvertible_rel x var b env =
-      Vector.map_with Mpqf.neg b;
-      Vector.set_nth_with b (Environment.dim_of_var env var) Mpqf.one;
+      Vector.map_with Q.neg b;
+      Vector.set_nth_with b (Environment.dim_of_var env var) Q.one;
       let opt_m = Matrix.rref_vec_with x b in
       if Option.is_none opt_m then bot () else
         {d = opt_m; env = env}
     in
     (* let assign_uninvertible_rel x var b env = timing_wrap "assign_uninvertible" (assign_uninvertible_rel x var b) env in *)
-    let is_invertible v = Vector.nth v @@ Environment.dim_of_var t.env var <>: Mpqf.zero
+    let is_invertible v = Vector.nth v @@ Environment.dim_of_var t.env var <>: Q.zero
     in let affineEq_vec = get_coeff_vec t texp
     in if is_bot t then t else let m = Option.get t.d in
       match affineEq_vec with
@@ -528,7 +521,7 @@ struct
   (** Assert a constraint expression. *)
 
   let meet_tcons ask t tcons expr =
-    let check_const cmp c = if cmp c Mpqf.zero then bot_env else t in
+    let check_const cmp c = if cmp c Q.zero then bot_env else t in
     let meet_vec e =
       if is_bot t then
         bot ()
@@ -580,7 +573,7 @@ struct
 
   let relift t = t
 
-  module Invariant = AffineEqualityInvariant.Make (Mpqf) (Vector) (Matrix)
+  module Invariant = AffineEqualityInvariant.Make (Q) (Vector) (Matrix)
 
   let invariant_constraints ~include_one_var ~include_equalities t =
     Invariant.invariant_constraints ~include_one_var ~include_equalities ~var_of_dim:(Environment.var_of_dim t.env) t.d
