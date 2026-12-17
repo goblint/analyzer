@@ -622,7 +622,7 @@ struct
                   (
                     let t = Cilfacade.typeOf e in
                     let ik = Cilfacade.get_ikind t in
-                    match VDQ.must_be_equal ask.eval_int (BinOp(PlusA, e, Cil.kinteger ik 1, t)) i' with
+                    match VDQ.must_be_equal ask.eval_int (Cilfacade.makeBinOp PlusA e (Cil.kinteger ik 1)) i' with
                     | true -> xm
                     | _ ->
                       begin
@@ -640,7 +640,7 @@ struct
                   (
                     let t = Cilfacade.typeOf e in
                     let ik = Cilfacade.get_ikind t in
-                    match VDQ.must_be_equal ask.eval_int (BinOp(PlusA, e, Cil.kinteger ik (-1), t)) i' with (* TODO: untested *)
+                    match VDQ.must_be_equal ask.eval_int (Cilfacade.makeBinOp PlusA e (Cil.kinteger ik (-1))) i' with (* TODO: untested *)
                     | true -> xm
                     | _ ->
                       begin
