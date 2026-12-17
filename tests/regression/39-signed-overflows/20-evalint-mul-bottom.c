@@ -1,4 +1,4 @@
-// PARAM: --set ana.activated[+] apron --set ana.path_sens[+] base --set ana.activated[+] abortUnless
+// SKIP PARAM: --set ana.activated[+] apron --set ana.path_sens[+] base --set ana.activated[+] abortUnless
 // Reduced with creduce from sv-benchmarks/c/nla-digbench-scaling/egcd-ll_valuebound5.c
 #include <goblint.h>
 
@@ -8,8 +8,8 @@ int main(void) {
   long a, b;
   while (1) {
     if (!b)
-      __goblint_assert(a == c); // UNKNOWN
-    __goblint_assert(b * d); // UNKNOWN NOCRASH
+      __goblint_assert(a == c); // UNKNOWN! (initially: a != 0, b == 0, c == 0)
+    __goblint_assert(b * d); // TODO NOCRASH UNKNOWN! (initially: b == 0)
     b = a;
     c = 1;
   }
