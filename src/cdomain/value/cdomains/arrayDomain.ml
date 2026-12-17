@@ -202,7 +202,7 @@ struct
     let rec show_list xlist = match xlist with
       | [] -> " --- "
       | hd::tl -> (Val.show hd ^ " - " ^ (show_list tl)) in
-    "Array (unrolled to " ^ (Stdlib.string_of_int (factor ())) ^ "): " ^
+    "Array (unrolled to " ^ (Stdlib.string_of_int (factor ())) ^ "): (" ^
     (show_list xl) ^ Val.show xr ^ ")"
   let pretty () x = text "Array: " ++ text (show x)
   let pretty_diff () (x,y) = dprintf "%s: %a not leq %a" (name ()) pretty x pretty y

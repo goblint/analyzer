@@ -147,14 +147,14 @@ struct
         f ((k,v::a')::a) b
     in f [] xs
 
-  let do_spawns man (xs:(varinfo * (lval option * exp list * bool)) list) =
+  let do_spawns man (xs:(varinfo * (lval option * lval option * exp list * bool)) list) =
     let spawn_one v d =
       if get_bool "exp.single-threaded" then (
         M.msg_final Error ~category:Unsound "Thread not spawned";
         M.error ~category:Unsound "Thread not spawned from %a" CilType.Varinfo.pretty v
       )
       else
-        List.iter (fun (lval, args, multiple) -> man.spawn ~multiple lval v args) d
+        List.iter (fun (result_lval, lval, args, multiple) -> man.spawn ~multiple ~result_lval lval v args) d
     in
     iter (uncurry spawn_one) @@ group_assoc_eq Basetype.Variables.equal xs
 
@@ -356,8 +356,8 @@ struct
 
   and outer_man tfname ?spawns ?sides ?emits man =
     let spawn = match spawns with
-      | Some spawns -> (fun ?(multiple=false) l v a  -> spawns := (v,(l,a,multiple)) :: !spawns)
-      | None -> (fun ?(multiple=false) v d    -> failwith ("Cannot \"spawn\" in " ^ tfname ^ " context."))
+      | Some spawns -> (fun ?(multiple=false) ~result_lval l v a  -> spawns := (v,(result_lval,l,a,multiple)) :: !spawns)
+      | None -> (fun ?(multiple=false) ~result_lval v d    -> failwith ("Cannot \"spawn\" in " ^ tfname ^ " context."))
     in
     let sideg = match sides with
       | Some sides -> (fun v g    -> sides  := (v, (!WideningTokenLifter.side_tokens, g)) :: !sides)
@@ -528,21 +528,27 @@ struct
     let d = do_emits man !emits d q in
     if q then raise Deadcode else d
 
-  let enter (man:(D.t, G.t, C.t, V.t) man) r f a =
+  let enter (man:(D.t, G.t, C.t, V.t) man) r fexp f a =
     let spawns = ref [] in
     let sides  = ref [] in
-    let man'' = outer_man "enter" ~spawns ~sides man in
+    let emits = ref [] in
+    let man'' = outer_man "enter" ~spawns ~sides ~emits man in
     let f (n,(module S:MCPSpec),d) =
       let man' : (S.D.t, S.G.t, S.C.t, S.V.t) man = inner_man "enter" man'' n d in
       try
-        map (fun (c,d) -> ((n, Obj.repr c), (n, Obj.repr d))) @@ S.enter man' r f a
+        map (fun (c,d) -> ((n, Obj.repr c), (n, Obj.repr d))) @@ S.enter man' r fexp f a
       with Deadcode ->
         failwith (Printf.sprintf "Deadcode in %s enter" (S.name ()))
     in
     let css = map f @@ spec_list man.local in
     do_sideg man !sides;
     do_spawns man !spawns;
-    map (fun xs -> (topo_sort_an @@ map fst xs, topo_sort_an @@ map snd xs)) @@ n_cartesian_product css
+    map (fun xs ->
+        let caller = topo_sort_an @@ map fst xs in
+        let callee = topo_sort_an @@ map snd xs in
+        (* Enter events concern evaluation of the call in the caller context. *)
+        (do_emits man !emits caller false, callee)
+      ) @@ n_cartesian_product css
 
   let combine_env (man:(D.t, G.t, C.t, V.t) man) r fe f a fc fd f_ask =
     let spawns = ref [] in

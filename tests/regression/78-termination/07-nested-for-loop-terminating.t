@@ -6,8 +6,6 @@
     total lines: 8
   [Warning][Analyzer] Cannot export relational invariant: not all values of $TERM fit in signed long long
   [Warning][Analyzer] Cannot export relational invariant: not all values of $TERM fit in signed long long
-  [Warning][Analyzer] Cannot export relational invariant: not all values of $TERM_ANYPREV fit in signed long long
-  [Warning][Analyzer] Cannot export relational invariant: not all values of $TERM_ANYPREV fit in signed long long
   [Info][Witness] witness generation summary:
     location invariants: 0
     loop invariants: 10

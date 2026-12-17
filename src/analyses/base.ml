@@ -1240,7 +1240,7 @@ struct
       ; edge    = MyCFG.Skip
       ; local   = st
       ; global  = gs
-      ; spawn   = (fun ?(multiple=false) _ -> failwith "Base to_value_domain_ask should never spawn threads. What is going on?")
+      ; spawn   = (fun ?(multiple=false) ~result_lval _ -> failwith "Base to_value_domain_ask should never spawn threads. What is going on?")
       ; split   = (fun _ -> failwith "Base to_value_domain_ask trying to split paths.")
       ; sideg   = (fun g d -> failwith "Base to_value_domain_ask trying to side effect.")
       }
@@ -2010,7 +2010,7 @@ struct
        let find_fps e xs = Option.map_default (fun x -> x :: xs) xs (Addr.to_var_must e) in
        let vars = AD.fold find_fps adrs [] in (* filter_map from AD to list *)
        let funs = Seq.filter (fun x -> isFunctionType x.vtype) @@ List.to_seq vars in
-       Seq.iter (fun x -> man.spawn None x []) funs
+       Seq.iter (fun x -> man.spawn ~result_lval:None None x []) funs
      | _ -> ()
     );
     match lval with (* this section ensure global variables contain bottom values of the proper type before setting them  *)
@@ -2213,11 +2213,11 @@ struct
     (* Assign parameters to arguments *)
     let pa = GobList.combine_short fundec.sformals vals in (* TODO: is it right to ignore missing formals/args? *)
     add_to_array_map fundec pa;
-    let new_cpa = CPA.add_list pa st'.cpa in
+    let new_cpa = CPA.add_seq (List.to_seq pa) st'.cpa in
     (* List of reachable variables *)
     let reachable = AD.to_var_may (reachable_vars ~man st (get_ptrs vals)) in
     let reachable = List.filter (fun v -> CPA.mem v st.cpa) reachable in
-    let new_cpa = CPA.add_list_fun reachable (fun v -> CPA.find v st.cpa) new_cpa in
+    let new_cpa = CPA.add_seq (List.to_seq reachable |> Seq.map (fun v -> (v, CPA.find v st.cpa))) new_cpa in (* TODO: is this some kind of Map merge? *)
 
     (* Projection to Precision of the Callee *)
     let p = PU.int_precision_from_fundec fundec in
@@ -2229,7 +2229,7 @@ struct
     let new_weak = WeakUpdates.join st.weak (WeakUpdates.of_list reachable_other_copies) in
     {st' with cpa = new_cpa; weak = new_weak}
 
-  let enter man lval fn args : (D.t * D.t) list =
+  let enter man lval fexp fn args : (D.t * D.t) list =
     [man.local, make_entry man fn args]
 
 
@@ -2377,10 +2377,10 @@ struct
     |> Seq.fold_left SizeDomain.join (SizeDomain.bot ())
 
   let special man (lv:lval option) (f: varinfo) (args: exp list) =
-    let invalidate_ret_lv st =
+    let assign_unknown_ret_lv st =
       Option.map_default (fun lv ->
-        if M.tracing then M.tracel "invalidate" "Invalidating lhs %a for function call %s" d_plainlval lv f.vname;
-        invalidate ~must:true ~deep:false ~man st [Cil.mkAddrOrStartOf lv]
+          set_savetop ~man st (eval_lv ~man st lv)
+            (Cilfacade.typeOfLval lv) (VD.top ())
         ) st lv
     in
     let addr_type_of_exp exp =
@@ -2390,9 +2390,9 @@ struct
     in
     let forks = forkfun man lv f args in
     if M.tracing then if not (List.is_empty forks) then M.tracel "spawn" "Base.special %s: spawning functions %a" f.vname (d_list "," CilType.Varinfo.pretty) (List.map BatTuple.Tuple4.second forks);
-    List.iter (fun (lval, f, args, multiple) -> man.spawn ~multiple lval f args) forks;
     let st: store = man.local in
     let desc = LF.find f in
+    List.iter (fun (lval, f, args, multiple) -> man.spawn ~multiple ~result_lval:lv lval f args) forks;
     let memory_copying dst src n =
       let dest_size = get_size_of_ptr_target man dst in
       let n_intdom = Option.map_default (fun exp -> man.ask (Queries.EvalInt exp)) `Bot n in
@@ -2560,7 +2560,7 @@ struct
       let dest_a, dest_typ = addr_type_of_exp dest in
       let value = VD.zero_init_value dest_typ in
       set ~man st dest_a dest_typ value
-    | Memcpy { dest = dst; src; n; }, _ -> (* TODO: use n *)
+    | Memcpy { dest = dst; src; n; }, _ ->
       memory_copying dst src (Some n)
     | Strcpy { dest = dst; src; n }, _ -> string_manipulation dst src None false None (fun ar1 ar2 -> Array (CArrays.string_copy ar1 ar2 (eval_n n)))
     | Strcat { dest = dst; src; n }, _ -> string_manipulation dst src None false None (fun ar1 ar2 -> Array (CArrays.string_concat ar1 ar2 (eval_n n)))
@@ -2712,7 +2712,7 @@ struct
       Option.map_default (fun lv -> set ~man st (eval_lv ~man st lv) (Cilfacade.typeOfLval lv) result) st lv
     (* handling thread creations *)
     | ThreadCreate _, _ ->
-      invalidate_ret_lv man.local (* actual results joined via threadspawn *)
+      man.local (* result is invalidated by the framework after threadspawn *)
     (* handling thread joins... sort of *)
     | ThreadJoin { thread = id; ret_var }, _ ->
       let st' =
@@ -2730,7 +2730,7 @@ struct
           end
         | _      -> invalidate ~must:true ~man st [ret_var]
       in
-      let st' = invalidate_ret_lv st' in
+      let st' = assign_unknown_ret_lv st' in
       Priv.thread_join (Analyses.ask_of_man man) (priv_getg man.global) id st'
     | Unknown, "__goblint_assume_join" ->
       let id = List.hd args in
@@ -2740,7 +2740,7 @@ struct
         | Some lv, `Lifted tid ->
           set ~man st (eval_lv ~man st lv) (Cilfacade.typeOfLval lv) (Thread (ValueDomain.Threads.singleton tid))
         | Some lv, _ ->
-          invalidate_ret_lv st
+          assign_unknown_ret_lv st
         | None, _ ->
           st
       end
@@ -2855,8 +2855,8 @@ struct
           *  else: spawn f
           *)
       in
-      (* invalidate lhs in case of assign *)
-      invalidate_ret_lv st
+      (* assign an unknown value to lhs in case of assign *)
+      assign_unknown_ret_lv st
     in
     if get_bool "sem.noreturn.dead_code" && Cil.hasAttribute "noreturn" f.vattr then raise Deadcode else st
 
@@ -2971,8 +2971,9 @@ struct
     | fd ->
       [make_entry ~thread:true man fd args]
     | exception Not_found ->
-      (* Unknown functions *)
-      let st = special_unknown_invalidate man f args in
+      (* Keep the creator state for evaluating the unknown function's arguments.
+         The framework applies its special transfer after constructing the
+         complete spawned state. *)
       [st]
 
   let threadspawn man ~multiple (lval: lval option) (f: varinfo) (args: exp list) fman: D.t =

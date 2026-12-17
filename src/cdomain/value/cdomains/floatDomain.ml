@@ -264,7 +264,14 @@ module FloatIntervalImpl(Float_t : CFloatType) = struct
 
   let of_interval (l, h) = of_interval' (Float_t.of_float Down (min l h), Float_t.of_float Up (max l h))
   let of_string s = of_interval' (Float_t.atof Down s, Float_t.atof Up s)
-  let of_const f = of_interval (f, f)
+  let of_const f =
+    match Float.classify_float f with
+    | FP_nan -> NaN
+    | FP_infinite when f > 0. -> PlusInfinity
+    | FP_infinite -> MinusInfinity
+    | FP_normal
+    | FP_subnormal
+    | FP_zero -> of_interval (f, f)
 
   let ending e = of_interval' (Float_t.lower_bound, Float_t.of_float Up e)
   let ending_before e = of_interval' (Float_t.lower_bound, Float_t.pred @@ Float_t.of_float Up e)
@@ -501,7 +508,7 @@ module FloatIntervalImpl(Float_t : CFloatType) = struct
     else None
 
   let eval_fmax (l1, h1) (l2, h2) = (max l1 l2, max h1 h2)
-  let eval_fmin (l1, h1) (l2, h2) = (min l1 l2, min h2 h2)
+  let eval_fmin (l1, h1) (l2, h2) = (min l1 l2, min h1 h2)
 
   let neg op =
     warn_on_specials_unop op;
@@ -556,6 +563,7 @@ module FloatIntervalImpl(Float_t : CFloatType) = struct
     | MinusInfinity, MinusInfinity -> PlusInfinity
     | PlusInfinity, MinusInfinity
     | MinusInfinity, PlusInfinity -> MinusInfinity
+    | Interval (l,u), (PlusInfinity | MinusInfinity)
     | (PlusInfinity | MinusInfinity), Interval (l,u) when l = Float_t.zero && u = Float_t.zero -> NaN
     | PlusInfinity, Interval (l, _)
     | Interval (l, _), PlusInfinity when l > Float_t.zero -> PlusInfinity
