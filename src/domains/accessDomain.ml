@@ -10,12 +10,14 @@ struct
     offs_opt: CilType.Offset.t option; (** Access offset (unknown if None). *)
     kind: AccessKind.t;
     atomic: bool;
+    multi: bool; (** Whether the program may be multi-threaded at the access. *)
+    locks: LockDomain.MustLockset.t; (** Globally unique locks held exclusively at the access. *)
   } [@@deriving eq, ord, hash]
 
   let name () = "accessevent"
 
-  let pretty () ({var_opt; offs_opt; kind; atomic}: t) =
-    dprintf "{var_opt=%a, offs_opt=%a; kind=%a; atomic=%B}" (docOpt (CilType.Varinfo.pretty ())) var_opt (docOpt (CilType.Offset.pretty ())) offs_opt AccessKind.pretty kind atomic
+  let pretty () ({var_opt; offs_opt; kind; atomic; multi; locks}: t) =
+    dprintf "{var_opt=%a, offs_opt=%a; kind=%a; atomic=%B; multi=%B; locks=%a}" (docOpt (CilType.Varinfo.pretty ())) var_opt (docOpt (CilType.Offset.pretty ())) offs_opt AccessKind.pretty kind atomic multi LockDomain.MustLockset.pretty locks
 
   include Printable.SimplePretty (
     struct

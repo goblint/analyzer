@@ -153,9 +153,11 @@ struct
     match e with
     | Events.Access {exp; ad; kind; atomic; reach} when !collect_local && !AnalysisState.postsolving ->
       let atomicities = atomicities ~atomic ~reach exp in
+      let multi = ThreadFlag.is_currently_multi (Analyses.ask_of_man man) in (* threadflag query in post-threadspawn man *)
+      let locks = oman.ask MustLockset in (* must use original (pre-assign, etc) man queries *)
       let add_all var_opt offs_opt es =
         List.fold_left (fun es atomic ->
-            G.add ({var_opt; offs_opt; kind; atomic}: AccessDomain.Event.t) es
+            G.add ({var_opt; offs_opt; kind; atomic; multi; locks}: AccessDomain.Event.t) es
           ) es atomicities
       in
       let events = Queries.AD.fold (fun addr es ->

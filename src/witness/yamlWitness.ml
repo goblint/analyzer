@@ -315,8 +315,8 @@ struct
 
   let id prefix (v: varinfo) = prefix ^ v.vname
 
-  let lock_kind (v: varinfo) =
-    let typ = CilType.Typ.show v.vtype in
+  let lock_kind (t: typ) =
+    let typ = CilType.Typ.show t in
     if BatString.exists typ "rwlock" then Some "rwlock"
     else if BatString.exists typ "mutex" then Some "mutex"
     else None
@@ -330,99 +330,204 @@ struct
 
   let is_sync_object (v: varinfo) = is_sync_type v.vtype
 
+  let rec contains_sync_type t =
+    is_sync_type t || match unrollType t with
+    | TArray (t, _, _) -> contains_sync_type t
+    | TComp (ci, _) -> List.exists (fun f -> contains_sync_type f.ftype) ci.cfields
+    | _ -> false
+
+  (** The type at an offset, if the offset is well-typed. *)
+  let rec offset_type t (offset: offset) =
+    match unrollType t, offset with
+    | _, NoOffset -> Some t
+    | TArray (t, _, _), Index (_, offset) -> offset_type t offset
+    | TComp (ci, _), Field (f, offset) when CilType.Compinfo.equal f.fcomp ci -> offset_type f.ftype offset
+    | _ -> None
+
+  (** The offset and length in bytes of the non-empty part of a variable at a well-typed constant offset. *)
+  let byte_range (v: varinfo) offset =
+    match offset_type v.vtype offset with
+    | None -> None
+    | Some _ ->
+      match bitsOffset v.vtype offset, bitsSizeOf v.vtype with
+      | (start, width), size when start >= 0 && width > 0 && start + width <= size && start mod 8 = 0 && width mod 8 = 0 ->
+        Some (start / 8, width / 8)
+      | _ -> None
+      | exception SizeOfError _ -> None
+
+  (** A region of a global object: the part selected by nested struct fields, or the whole object if there are none. *)
+  module Region =
+  struct
+    type t = varinfo * fieldinfo list
+
+    let name ((v, fields): t) = String.concat "." (v.vname :: List.map (fun f -> f.fname) fields)
+    let offset fields = List.fold_right (fun f offset -> Field (f, offset)) fields NoOffset
+
+    let rec is_prefix fields fields' =
+      match fields, fields' with
+      | [], _ -> true
+      | f :: fields, f' :: fields' -> CilType.Fieldinfo.equal f f' && is_prefix fields fields'
+      | _ :: _, [] -> false
+
+    (** The smallest region containing an accessed offset. Array elements and union members are not distinguished
+        from the whole array or union. An offset that does not fit the type may access anything in the object. *)
+    let accessed_fields (v: varinfo) offset =
+      let rec fields t (offset: offset) =
+        match unrollType t, offset with
+        | _, NoOffset -> []
+        | TComp (ci, _), Field (f, offset) when ci.cstruct -> f :: fields f.ftype offset
+        | _ -> []
+      in
+      match offset_type v.vtype offset with
+      | Some _ -> fields v.vtype offset
+      | None -> []
+  end
+
+  (** A lock at a constant offset in a global object. *)
+  module Lock =
+  struct
+    type t = {var: varinfo; offset: offset; bytes: int; (** Offset in bytes. *) kind: string}
+
+    let name lock =
+      let rec components: offset -> string list = function
+        | NoOffset -> []
+        | Field (f, offset) -> f.fname :: components offset
+        | Index (e, offset) -> (match getInteger e with Some i -> Z.to_string i | None -> assert false (* constant *)) :: components offset
+      in
+      String.concat "." (lock.var.vname :: components lock.offset)
+
+    let of_must_lock ((var, offset): LockDomain.MustLock.t) =
+      match Offset.Z.to_cil offset with
+      | NoOffset -> Option.map (fun kind -> {var; offset = NoOffset; bytes = 0; kind}) (lock_kind var.vtype)
+      | offset ->
+        match Option.bind (offset_type var.vtype offset) lock_kind, byte_range var offset with
+        | Some kind, Some (bytes, _) -> Some {var; offset; bytes; kind}
+        | _ -> None
+
+    (** Whether the lock is a part of the region. *)
+    let is_in ((v, fields): Region.t) lock =
+      CilType.Varinfo.equal v lock.var && Region.is_prefix fields (Region.accessed_fields v lock.offset)
+  end
+
   let globals () =
     List.filter_map (function
         | GVar (v, _, _) when not (Cil.isFunctionType v.vtype) -> Some v
         | _ -> None
       ) !Cilfacade.current_file.globals
 
-  (** The concrete, zero-offset locks with which Goblint proves that a global object is protected:
+  (** The exportable locks of a must-lockset that can protect a region. *)
+  let region_locks region locks =
+    if LockDomain.MustLockset.is_all locks then [] (* never accessed *)
+    else
+      List.filter (fun (lock: Lock.t) ->
+          source_anchor lock.var <> None && not (Lock.is_in region lock) (* a lock cannot protect itself *)
+        ) (List.filter_map Lock.of_must_lock (LockDomain.MustLockset.elements locks))
+
+  (** The concrete locks with which Goblint proves that a global object is protected:
       for all of its accesses with [Strong] protection, and for those in multi-threaded mode with [Weak] protection. *)
   let protecting_locks ~(ask: Queries.ask) protection global =
-    let locks = ask.f (MustProtectingLocks {global; kind = Queries.ProtectionKind.ReadWrite; protection}) in
-    if LockDomain.MustLockset.is_all locks then []
-    else
-      match source_anchor global with
-      | None -> []
-      | Some global_anchor ->
-        let protecting = ref [] in
-        LockDomain.MustLockset.iter (fun (lock, offset) ->
-            match offset, source_anchor lock, lock_kind lock with
-            | `NoOffset, Some lock_anchor, Some kind -> protecting := (global, global_anchor, lock, lock_anchor, kind) :: !protecting
-            | _ -> ()
-          ) locks;
-        List.rev !protecting
+    if source_anchor global = None then []
+    else region_locks (global, []) (ask.f (MustProtectingLocks {global; kind = Queries.ProtectionKind.ReadWrite; protection}))
 
-  (** [shared] is the multi-threaded phase epoch, if exported, with the protected globals that it scopes. *)
-  let entry ~task ~(ask: Queries.ask) ~threads ~points ~accesses ~thread_facts ~shared =
-    let protected = ref [] in
-    let protected_vars = Hashtbl.create 17 in
+  (** The largest proper parts of a global struct that are protected by common locks at all given accesses to them,
+      with these locks. Each access consists of the accessed fields and the locks held.
+      Parts with synchronization objects are not data regions and bit-fields share memory locations with others. *)
+  let protected_fields (global: varinfo) accesses =
+    let rec protected fields t accesses =
+      let region = (global, List.rev fields) in
+      let locks =
+        match fields with
+        | {fbitfield = None; _} :: _ when not (contains_sync_type t) && byte_range global (Region.offset (List.rev fields)) <> None ->
+          region_locks region (List.fold_left (fun acc (_, locks) ->
+              LockDomain.MustLockset.join acc locks (* join of must set is intersection *)
+            ) (LockDomain.MustLockset.all ()) accesses)
+        | _ -> []
+      in
+      match locks, unrollType t with
+      | _ :: _, _ -> List.map (fun lock -> (region, lock)) locks
+      | [], TComp ({cstruct = true; cfields; _}, _) ->
+        List.concat_map (fun f ->
+            protected (f :: fields) f.ftype (List.filter_map (fun (accessed, locks) ->
+                match accessed with
+                | [] -> Some ([], locks)
+                | f' :: accessed when CilType.Fieldinfo.equal f f' -> Some (accessed, locks)
+                | _ -> None
+              ) accesses)
+          ) cfields
+      | [], _ -> []
+    in
+    if source_anchor global = None then [] else protected [] global.vtype accesses
+
+  (** [protected] are the regions protected by locks in the whole execution. [shared] is the multi-threaded phase
+      epoch, if exported, with the protected regions that it scopes. *)
+  let entry ~task ~threads ~points ~accesses ~thread_facts ~protected ~shared =
+    let shared_epoch, shared_protected = match shared with
+      | Some (epoch, protected) -> [("shared", epoch)], protected
+      | None -> [], []
+    in
+    let protected = List.map (fun p -> (p, "whole")) protected @ List.map (fun p -> (p, "shared")) shared_protected in
+    let accesses = List.filter (fun (global, _, _) -> source_anchor global <> None) accesses in
+    let regions = Hashtbl.create 17 in (* by name *)
+    let region_vars = Hashtbl.create 17 in
+    let locks = Hashtbl.create 17 in (* by name *)
     let lock_vars = Hashtbl.create 17 in
-    let add_protected during (global, global_anchor, (lock: varinfo), lock_anchor, kind) =
-      Hashtbl.replace lock_vars lock.vid (lock, lock_anchor, kind);
-      Hashtbl.replace protected_vars global.vid (global, global_anchor);
-      protected := (global, global_anchor, lock, during) :: !protected
+    let add_region ((global, _) as region: Region.t) =
+      Hashtbl.replace regions (Region.name region) region;
+      Hashtbl.replace region_vars global.vid global
     in
-    List.iter (fun global -> List.iter (add_protected "whole") (protecting_locks ~ask Queries.Protection.Strong global)) (globals ());
-    let shared_epoch = match shared with
-      | Some (epoch, shared_protected) ->
-        let whole = !protected in
-        protected := [];
-        List.iter (add_protected "shared") shared_protected;
-        protected := whole @ List.rev !protected;
-        [("shared", epoch)]
-      | None -> []
-    in
-    let accesses = List.filter_map (fun ((global, _, _) as access) ->
-        match Hashtbl.find_opt protected_vars global.vid, source_anchor global with
-        | Some _, _ -> Some access
-        | None, Some anchor ->
-          Hashtbl.replace protected_vars global.vid (global, anchor);
-          Some access
-        | None, None -> None
-      ) accesses
-    in
+    List.iter (fun ((region, (lock: Lock.t)), _) ->
+        add_region region;
+        Hashtbl.replace locks (Lock.name lock) lock;
+        Hashtbl.replace lock_vars lock.var.vid lock.var
+      ) protected;
+    List.iter (fun (global, _, _) -> add_region (global, [])) accesses;
+    (* An object has only one selector, even if it contains both regions and locks. *)
+    let lock_object (v: varinfo) = if Hashtbl.mem region_vars v.vid then id "object_" v else id "lock_object_" v in
     let object_fields =
-      Hashtbl.fold (fun _ (global, anchor) objects ->
-          (id "object_" global, `O [
-              ("kind", `String "global"); ("name", `String global.vname);
-              ("site", anchor); ("instances", `String "one");
-              ("bytes", object_bytes global);
-            ]) :: objects
-        ) protected_vars []
-      @ Hashtbl.fold (fun _ (lock, anchor, _) objects ->
-          (id "lock_object_" lock, `O [
-              ("kind", `String "global"); ("name", `String lock.vname);
-              ("site", anchor); ("instances", `String "one");
-              ("bytes", object_bytes lock);
-            ]) :: objects
+      let field id (v: varinfo) =
+        (id, `O [
+            ("kind", `String "global"); ("name", `String v.vname);
+            ("site", Option.get (source_anchor v)); ("instances", `String "one");
+            ("bytes", object_bytes v);
+          ])
+      in
+      Hashtbl.fold (fun _ global objects -> field (id "object_" global) global :: objects) region_vars []
+      @ Hashtbl.fold (fun vid lock objects ->
+          if Hashtbl.mem region_vars vid then objects else field (lock_object lock) lock :: objects
         ) lock_vars []
     in
     let region_fields =
-      Hashtbl.fold (fun _ (global, _) regions ->
-          (id "region_" global, `O [
+      Hashtbl.fold (fun name ((global, fields): Region.t) regions ->
+          let offset, length = match fields with
+            | [] -> 0, `Null
+            | _ ->
+              let (offset, length) = Option.get (byte_range global (Region.offset fields)) in
+              offset, yaml_int length
+          in
+          ("region_" ^ name, `O [
               ("object", `String (id "object_" global));
-              ("offset", yaml_int 0); ("length", `Null);
+              ("offset", yaml_int offset); ("length", length);
             ]) :: regions
-        ) protected_vars []
+        ) regions []
     in
     let lock_fields =
-      Hashtbl.fold (fun _ (lock, _, kind) locks ->
-          (id "lock_" lock, `O [
-              ("object", `String (id "lock_object_" lock));
-              ("kind", `String kind);
-            ]) :: locks
-        ) lock_vars []
+      Hashtbl.fold (fun name (lock: Lock.t) locks ->
+          let offset = match lock.offset with
+            | NoOffset -> []
+            | _ -> [("offset", yaml_int lock.bytes)]
+          in
+          ("lock_" ^ name, `O ([("object", `String (lock_object lock.var))] @ offset @ [("kind", `String lock.kind)])) :: locks
+        ) locks []
     in
     let facts =
-      List.mapi (fun i (global, _, lock, during) ->
+      List.mapi (fun i ((region, lock), during) ->
           `O [
             ("id", `String (Printf.sprintf "protects_%d" (i + 1)));
             ("predicate", `String "protects"); ("during", `String during);
-            ("lock", `String (id "lock_" lock));
-            ("region", `String (id "region_" global));
+            ("lock", `String ("lock_" ^ Lock.name lock));
+            ("region", `String ("region_" ^ Region.name region));
           ]
-        ) !protected
+        ) protected
       @ List.mapi (fun i (global, thread, kinds) ->
           `O [
             ("id", `String (Printf.sprintf "accesses_%d" (i + 1)));
@@ -435,6 +540,7 @@ struct
     in
     let main_entry = Option.value (List.nth_opt (GobConfig.get_string_list "mainfun") 0) ~default:"main" in
     let metadata = Entry.concurrency_metadata ~task in
+    let sorted = List.sort (fun (a, _) (b, _) -> String.compare a b) in
     `O [
       ("entry_type", `String entry_type);
       ("metadata", YamlWitnessType.Metadata.to_yaml metadata);
@@ -445,8 +551,8 @@ struct
               ("flags", `A (List.map (fun flag -> `String flag) (GobConfig.get_string_list "pre.cppflags")));
             ]);
           ("threads", `O (("main", `O [("kind", `String "main"); ("entry", `String main_entry)]) :: threads));
-          ("points", `O points); ("objects", `O object_fields); ("regions", `O region_fields);
-          ("locks", `O lock_fields); ("epochs", `O (("whole", `O [("kind", `String "whole")]) :: shared_epoch));
+          ("points", `O points); ("objects", `O (sorted object_fields)); ("regions", `O (sorted region_fields));
+          ("locks", `O (sorted lock_fields)); ("epochs", `O (("whole", `O [("kind", `String "whole")]) :: shared_epoch));
           ("facts", `A facts);
         ]);
     ]
@@ -765,8 +871,9 @@ struct
     (* Globals that an unknown pointer may point to, all others can only be accessed by name:
        - globals whose address the file takes, in code or initializers, including by array-to-pointer decay;
        - globals with external linkage if the file uses a function or object of another source file, i.e., one that
-         is neither defined nor known to be from a library: that source file may also take their address. *)
-    let address_taken = Hashtbl.create 17 in
+         is neither defined nor known to be from a library: that source file may also take their address.
+       A pointer to a field is assumed to only be used for accessing that field. *)
+    let address_taken = Hashtbl.create 17 in (* the fields, with multiple bindings per global *)
     let defined = Hashtbl.create 113 in
     List.iter (function
         | GVar (v, _, _) | GFun ({svar = v; _}, _) -> Hashtbl.replace defined v.vid ()
@@ -779,13 +886,18 @@ struct
     Cil.visitCilFileSameGlobals (object
       inherit Cil.nopCilVisitor
       method! vexpr = function
-        | AddrOf (Var v, _) | StartOf (Var v, _) when v.vglob -> Hashtbl.replace address_taken v.vid (); DoChildren
+        | AddrOf (Var v, offset) | StartOf (Var v, offset) when v.vglob ->
+          let fields = Concurrency.Region.accessed_fields v offset in
+          if not (List.exists (List.equal CilType.Fieldinfo.equal fields) (Hashtbl.find_all address_taken v.vid)) then
+            Hashtbl.add address_taken v.vid fields;
+          DoChildren
         | _ -> DoChildren
       method! vvrbl v =
         if v.vglob && not (Hashtbl.mem defined v.vid) && not (is_library v) then uses_other_files := true;
         SkipChildren
     end) !Cilfacade.current_file;
-    let may_be_pointed_to (v: varinfo) = Hashtbl.mem address_taken v.vid || (!uses_other_files && v.vstorage <> Static) in
+    let may_point_to (v: varinfo) = if !uses_other_files && v.vstorage <> Static then [[]] else Hashtbl.find_all address_taken v.vid in
+    let may_be_pointed_to v = may_point_to v <> [] in
 
     (* not_mhp: pairs of candidates of different threads whose statements may access a common global of the
        file, at least one of them writing it, if their visits are ordered. The statements' accesses are the
@@ -906,6 +1018,56 @@ struct
     in
     let accesses = List.sort (fun (g1, t1, _) (g2, t2, _) -> compare (t1, g1.vname) (t2, g2.vname)) accesses in
 
+    (* protects: for whole globals by Goblint's protection, otherwise for fields by the locks held at all accesses that
+       may reach them. In contrast to the former, these include accesses before the first thread is created and
+       accesses through unknown pointers. *)
+    let ask: Queries.ask = {f = R.ask_global} in
+    let events_known = NH.fold (fun _ (events, _) known -> known && not (AccessDomain.EventSet.is_top events)) node_events true in
+    let is_access ({kind; _}: AccessDomain.Event.t) = match kind with
+      | Read | Write | Free -> true
+      | Call | Spawn -> false
+    in
+    let all_events = NH.fold (fun _ (events, _) acc ->
+        match events with
+        | `Top -> acc (* not events_known *)
+        | `Lifted _ -> List.filter is_access (AccessDomain.EventSet.elements events) @ acc
+      ) node_events []
+    in
+    (* The accesses to a global of the given access events, as the accessed fields and the locks held. *)
+    let accesses_to events =
+      let direct = Hashtbl.create 113 in
+      let unknown = ref None in (* the locks held at all accesses through unknown pointers *)
+      List.iter (fun ({var_opt; offs_opt; locks; _}: AccessDomain.Event.t) ->
+          match var_opt with
+          | Some v -> Hashtbl.add direct v.vid (BatOption.map_default (Concurrency.Region.accessed_fields v) [] offs_opt, locks)
+          | None -> unknown := Some (BatOption.map_default (LockDomain.MustLockset.join locks) locks !unknown) (* join of must set is intersection *)
+        ) events;
+      fun (global: varinfo) ->
+        Hashtbl.find_all direct global.vid
+        @ BatOption.map_default (fun locks -> List.map (fun fields -> (fields, locks)) (may_point_to global)) [] !unknown
+    in
+    let protected_fields events =
+      if events_known then
+        let accesses_to = accesses_to events in
+        fun global -> Concurrency.protected_fields global (accesses_to global)
+      else
+        fun _ -> []
+    in
+    let protected =
+      let protected_fields = protected_fields all_events in
+      List.concat_map (fun global ->
+          match Concurrency.protecting_locks ~ask Strong global with
+          | [] -> protected_fields global
+          | locks -> List.map (fun lock -> ((global, []), lock)) locks
+        ) (Concurrency.globals ())
+    in
+    (* Whether a region is already protected by the lock in the whole execution. *)
+    let is_protected ((global, fields): Concurrency.Region.t) lock =
+      List.exists (fun ((global', fields'), lock') ->
+          CilType.Varinfo.equal global global' && Concurrency.Region.is_prefix fields' fields && String.equal (Concurrency.Lock.name lock) (Concurrency.Lock.name lock')
+        ) protected
+    in
+
     (* shared: the multi-threaded phase of main, as an interval epoch of main from before the line on which main
        starts its threads to before the first line on which it is single-threaded again after joining them.
        A marker at a line denotes the boundary before the statement at its first token. That statement, even a
@@ -1022,11 +1184,9 @@ struct
       in
       let defined = Hashtbl.create 17 in
       List.iter (function GFun (fd, _) -> Hashtbl.replace defined fd.svar.vid () | _ -> ()) !Cilfacade.current_file.globals;
-      (* Globals that main may access in single-threaded mode in an open activation, and whether it may access
-         any global that may be pointed to there (through an unknown pointer), or None if it may access any global. *)
+      (* Accesses of main in single-threaded mode in an open activation, or None if it may access any global there. *)
       let uncovered is_open =
-        let vars = Hashtbl.create 7 in
-        let unknown_pointer = ref false in
+        let uncovered = ref [] in
         let any = ref false in
         List.iter (fun u ->
             if is_open u then
@@ -1040,18 +1200,13 @@ struct
                       ) edges;
                     match NH.find_opt node_events v with
                     | Some ((`Lifted _ as events), _) ->
-                      AccessDomain.EventSet.iter (fun ({var_opt; kind; _}: AccessDomain.Event.t) ->
-                          match kind, var_opt with
-                          | (Read | Write | Free), Some global -> Hashtbl.replace vars global.vid ()
-                          | (Read | Write | Free), None -> unknown_pointer := true
-                          | (Call | Spawn), _ -> ()
-                        ) events
+                      uncovered := List.filter is_access (AccessDomain.EventSet.elements events) @ !uncovered
                     | Some _ -> any := true
                     | None -> ()
                   )
                 ) (successors u)
           ) main_nodes;
-        if !any then None else Some (vars, !unknown_pointer)
+        if !any then None else Some !uncovered
       in
       let entry_node = List.find_opt (function Node.FunctionEntry _ -> true | _ -> false) main_nodes in
       match entry_node, entry_marker with
@@ -1065,23 +1220,22 @@ struct
           ) exit_candidates
         in
         Option.bind exit_marker (fun (exit_loc, z, is_open) ->
-            let uncovered = uncovered is_open in
-            let claimable (global: varinfo) = match uncovered with
-              | Some (vars, unknown_pointer) -> not (Hashtbl.mem vars global.vid || (unknown_pointer && may_be_pointed_to global))
-              | None -> false
+            (* Protection of the accesses in the window only: weak protection for globals that are not accessed
+               in single-threaded mode there, otherwise for fields by all accesses in multi-threaded mode and
+               those in single-threaded mode there. *)
+            let protected = match uncovered is_open with
+              | None -> []
+              | Some uncovered ->
+                let uncovered_to = accesses_to uncovered in
+                let protected_fields = protected_fields (uncovered @ List.filter (fun ({multi; _}: AccessDomain.Event.t) -> multi) all_events) in
+                List.concat_map (fun global ->
+                    let locks = if uncovered_to global = [] then Concurrency.protecting_locks ~ask Weak global else [] in
+                    match locks with
+                    | [] -> protected_fields global
+                    | _ -> List.map (fun lock -> ((global, []), lock)) locks
+                  ) (Concurrency.globals ())
             in
-            let ask: Queries.ask = {f = R.ask_global} in
-            (* Protection of the multi-threaded mode accesses only: weak but not strong protection. *)
-            let protected = List.concat_map (fun global ->
-                if claimable global then
-                  let strong = Concurrency.protecting_locks ~ask Strong global in
-                  List.filter (fun (_, _, (lock: varinfo), _, _) ->
-                      not (List.exists (fun (_, _, (lock': varinfo), _, _) -> CilType.Varinfo.equal lock lock') strong)
-                    ) (Concurrency.protecting_locks ~ask Weak global)
-                else
-                  []
-              ) (Concurrency.globals ())
-            in
+            let protected = List.filter (fun (region, lock) -> not (is_protected region lock)) protected in
             match protected with
             | [] -> None
             | _ ->
@@ -1096,7 +1250,7 @@ struct
       | _ -> None
     in
     let sorted table = List.sort (fun (a, _) (b, _) -> String.compare a b) (Hashtbl.fold (fun id value xs -> (id, value) :: xs) table []) in
-    (sorted thread_fields, sorted point_fields, accesses, thread_facts, shared)
+    (sorted thread_fields, sorted point_fields, accesses, thread_facts, protected, shared)
 
   let write () =
     let input_files = GobConfig.get_string_list "files" in
@@ -1387,8 +1541,8 @@ struct
     let yaml_entries = List.rev_map YamlWitnessType.Entry.to_yaml entries in (* reverse to make entries in file in the same order as generation messages *)
     let yaml_entries =
       if entry_type_enabled Concurrency.entry_type then
-        let threads, points, accesses, thread_facts, shared = concurrency_details () in
-        yaml_entries @ [Concurrency.entry ~task ~ask:{Queries.f = R.ask_global} ~threads ~points ~accesses ~thread_facts ~shared]
+        let threads, points, accesses, thread_facts, protected, shared = concurrency_details () in
+        yaml_entries @ [Concurrency.entry ~task ~threads ~points ~accesses ~thread_facts ~protected ~shared]
       else
         yaml_entries
     in

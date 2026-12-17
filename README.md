@@ -13,8 +13,9 @@ normal SV-COMP YAML 2.1 invariant entries:
 The exporter emits whole-execution facts, and `protects` also for main's
 multi-threaded phase; omission means unknown:
 
-- `protects` for whole global objects when the mutex analysis proves one concrete,
-  zero-offset mutex protects every concurrent read and write. If only the accesses
+- `protects` for whole global objects when the mutex analysis proves one concrete
+  mutex, possibly a struct field or array element, protects every concurrent read
+  and write. If only the accesses
   in multi-threaded mode are protected (Goblint's weak protection), the fact is
   scoped to the `shared` interval epoch of main: from before the line on which main
   starts its threads to before the first line after the joins where it is
@@ -23,6 +24,13 @@ multi-threaded phase; omission means unknown:
   `CHECK(pthread_create(...))`. The epoch is only emitted if these markers alternate
   on all paths of main (thus not for spawns or joins in loops), and a global is only
   claimed if main does not access it in single-threaded mode inside the epoch;
+- `protects` for fields of global structs that are not protected as a whole, e.g.,
+  because they contain the mutex: for the largest fields such that a concrete mutex is
+  held at all accesses that may reach them, including those before the first thread is
+  created and those through unknown pointers. Otherwise, the fact is scoped to the
+  `shared` epoch if that holds for the accesses in it. Arrays and unions are not split,
+  and bit-fields are not exported. A pointer to a field is assumed to only be used for
+  accessing that field, as in the race analysis;
 - `accesses` upper bounds of access kinds per spawned thread and global object,
   distinguishing atomic accesses by library flag or `_Atomic` lvalue type;
 - `must_joined` at the first point where a thread is must-joined (inherited joins included);

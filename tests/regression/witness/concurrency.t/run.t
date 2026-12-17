@@ -70,14 +70,6 @@
             column: 3
             function: worker
       objects:
-        object_shared:
-          kind: global
-          name: shared
-          site:
-            offset: 79
-            text: static int shared;
-          instances: one
-          bytes: 4
         lock_object_lock:
           kind: global
           name: lock
@@ -86,6 +78,14 @@
             text: static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
           instances: one
           bytes: 40
+        object_shared:
+          kind: global
+          name: shared
+          site:
+            offset: 79
+            text: static int shared;
+          instances: one
+          bytes: 4
       regions:
         region_shared:
           object: object_shared
@@ -189,6 +189,14 @@ Only the first instance of the threads created in the loop is unique. Accesses t
             column: 3
             function: reader
       objects:
+        object_counter:
+          kind: global
+          name: counter
+          site:
+            offset: 129
+            text: static _Atomic int counter;
+          instances: one
+          bytes: 4
         object_data:
           kind: global
           name: data
@@ -205,25 +213,17 @@ Only the first instance of the threads created in the loop is unique. Accesses t
             text: static int results[2];
           instances: one
           bytes: 8
-        object_counter:
-          kind: global
-          name: counter
-          site:
-            offset: 129
-            text: static _Atomic int counter;
-          instances: one
-          bytes: 4
       regions:
+        region_counter:
+          object: object_counter
+          offset: 0
+          length:
         region_data:
           object: object_data
           offset: 0
           length:
         region_results:
           object: object_results
-          offset: 0
-          length:
-        region_counter:
-          object: object_counter
           offset: 0
           length:
       locks: {}
@@ -440,3 +440,92 @@ of counter, despite its external linkage. (There is no epoch because main calls 
         kinds:
         - read
         - write
+
+Locks can be struct fields or array elements, and they can protect fields of a struct instead of a whole global.
+The exported regions are the largest parts of which all accesses, including those before the first thread is created,
+hold the lock: data, pos (both its fields), mixed.x but not mixed.y, the array items as a whole, and element.
+In the epoch, also start is protected, which main initializes without the lock before, but not late, which main
+writes without the lock in it. Nothing is claimed for config and by_pointer, which are accessed without the lock, the
+bit-field flag, copied, which is copied without the lock, and overlay, whose other union member is.
+
+  $ goblint --enable witness.yaml.enabled --set 'witness.yaml.entry-types[*]' x_c2rust_concurrency --set witness.yaml.path fields.yml fields.c > /dev/null
+  [Warning] The concurrency witness exporter implicitly activates threadJoins analysis.
+  [Warning] The concurrency witness exporter implicitly activates thread analysis.
+  [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
+  $ sed -n '/^ *regions:/,/^ *epochs:/p' fields.yml | grep -v '^ *epochs:'
+      regions:
+        region_copied:
+          object: object_copied
+          offset: 0
+          length:
+        region_element:
+          object: object_element
+          offset: 0
+          length:
+        region_overlay:
+          object: object_overlay
+          offset: 0
+          length:
+        region_s:
+          object: object_s
+          offset: 0
+          length:
+        region_s.data:
+          object: object_s
+          offset: 4
+          length: 4
+        region_s.items:
+          object: object_s
+          offset: 28
+          length: 16
+        region_s.mixed.x:
+          object: object_s
+          offset: 20
+          length: 4
+        region_s.pos:
+          object: object_s
+          offset: 12
+          length: 8
+        region_s.start:
+          object: object_s
+          offset: 8
+          length: 4
+      locks:
+        lock_locks.1:
+          object: lock_object_locks
+          offset: 40
+          kind: mutex
+        lock_s.m:
+          object: object_s
+          offset: 56
+          kind: mutex
+  $ grep -A3 'predicate: protects' fields.yml
+        predicate: protects
+        during: whole
+        lock: lock_s.m
+        region: region_s.data
+  --
+        predicate: protects
+        during: whole
+        lock: lock_s.m
+        region: region_s.pos
+  --
+        predicate: protects
+        during: whole
+        lock: lock_s.m
+        region: region_s.mixed.x
+  --
+        predicate: protects
+        during: whole
+        lock: lock_s.m
+        region: region_s.items
+  --
+        predicate: protects
+        during: whole
+        lock: lock_locks.1
+        region: region_element
+  --
+        predicate: protects
+        during: shared
+        lock: lock_s.m
+        region: region_s.start
