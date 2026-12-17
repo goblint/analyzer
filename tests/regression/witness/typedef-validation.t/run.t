@@ -7,6 +7,7 @@ The nested typedef also requires its underlying declaration to be registered fir
     location invariants: 3
     loop invariants: 0
     flow-insensitive invariants: 0
+    loop transition invariants: 0
     total generation entries: 1
 
   $ goblint --disable ana.dead-code.lines --enable warn.deterministic --set witness.yaml.validate witness.yml typedef.c
@@ -31,6 +32,7 @@ repeated uses of size_t within a single standalone expression check.
     location invariants: 2
     loop invariants: 0
     flow-insensitive invariants: 0
+    loop transition invariants: 0
     total generation entries: 1
 
   $ yamlWitnessStrip < witness.yml
