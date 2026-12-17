@@ -530,21 +530,10 @@ struct
 
   let relift t = t
 
-  let invariant t =
-    let invariant m =
-      let one_constraint i =
-        let row = Matrix.get_row m i in
-        let coeff_vars = List.map (fun x ->  Coeff.s_of_mpqf @@ Vector.nth row (Environment.dim_of_var t.env x), x) (vars t) in
-        let cst = Coeff.s_of_mpqf @@ Vector.nth row (Vector.length row - 1) in
-        let e1 = Linexpr1.make t.env in
-        Linexpr1.set_list e1 coeff_vars (Some cst);
-        Lincons1.make e1 EQ
-      in
-      List.init (Matrix.num_rows m) one_constraint
-    in
-    BatOption.map_default invariant [] t.d
+  module Invariant = AffineEqualityInvariant.Make (Mpqf) (Vector) (Matrix)
 
-  let cil_exp_of_lincons1 = Convert.cil_exp_of_lincons1
+  let invariant_constraints ~include_one_var ~include_equalities t =
+    Invariant.invariant_constraints ~include_one_var ~include_equalities ~var_of_dim:(Environment.var_of_dim t.env) t.d
 
   let env t = t.env
 
