@@ -16,8 +16,8 @@ module type S =
 sig
   include Lattice.S
   type offs
-  val eval_offset: VDQ.t -> t-> offs -> lval_raw:lval option -> lval option -> typ -> t
-  val update_offset: ?blob_destructive:bool -> VDQ.t -> t -> offs -> t -> lval_raw:lval option -> lval -> typ -> t
+  val eval_offset: VDQ.t -> t-> offs -> lval_raw:lval option -> (varinfo * offset) option -> typ -> t
+  val update_offset: ?blob_destructive:bool -> VDQ.t -> t -> offs -> t -> lval_raw:lval option -> (varinfo * offset) -> typ -> t
   val update_array_lengths: (exp -> t) -> t -> Cil.typ -> t
   val affect_move: ?replace_with_const:bool -> VDQ.t -> t -> varinfo -> (exp -> int option) -> t
   val affecting_vars: t -> varinfo list
@@ -869,19 +869,20 @@ struct
     | Some((Mem(ptr), NoOffset), NoOffset) ->
       begin
         match v with
-        | Some (v') ->
+        | Some (v', o') ->
+          let lv' = (Var v', o') in
           begin
             try
               (* This should mean the entire expression we have here is a pointer into the array *)
-              if Cil.isArrayType (Cilfacade.typeOfLval v') then
+              if Cil.isArrayType (Cilfacade.typeOfLval lv') then
                 let expr = ptr in
-                let start_of_array = StartOf v' in
+                let start_of_array = StartOf lv' in
                 let start_type = typeSigWithoutArraylen (Cilfacade.typeOf start_of_array) in
                 let expr_type = typeSigWithoutArraylen (Cilfacade.typeOf ptr) in
                 (* Comparing types for structural equality is incorrect here, use typeSig *)
                 (* as explained at https://people.eecs.berkeley.edu/~necula/cil/api/Cil.html#TYPEtyp *)
                 if start_type = expr_type then
-                  Some (equiv_expr expr v')
+                  Some (equiv_expr expr lv')
                 else
                   (* If types do not agree here, this means that we were looking at pointers that *)
                   (* contain more than one array access. Those are not supported. *)
@@ -920,7 +921,7 @@ struct
     join malloc calloc
 
   (* Funny, this does not compile without the final type annotation! *)
-  let rec eval_offset (ask: VDQ.t) (x: t) (offs:offs) ~(lval_raw:lval option) (v:lval option) (t:typ): t =
+  let rec eval_offset (ask: VDQ.t) (x: t) (offs:offs) ~(lval_raw:lval option) (v:(varinfo * offset) option) (t:typ): t =
     let rec do_eval_offset (x:t) (offs:offs) (lo: (lval * offset) option): t =
       if M.tracing then M.traceli "eval_offset" "do_eval_offset %a %a (%a)" pretty x Offs.pretty offs (Pretty.docOpt (CilType.Lval.pretty ())) lval_raw;
       let r =
@@ -995,7 +996,7 @@ struct
     in
     do_eval_offset x offs lo
 
-  let update_offset ?(blob_destructive=false) (ask: VDQ.t) (x:t) (offs:offs) (value:t) ~(lval_raw:lval option) (v:lval) (t:typ): t =
+  let update_offset ?(blob_destructive=false) (ask: VDQ.t) (x:t) (offs:offs) (value:t) ~(lval_raw:lval option) (v:(varinfo * offset)) (t:typ): t =
     let rec do_update_offset ?(bitfield:int option=None) (x:t) (offs:offs) (lo: (lval * offset) option):t =
       if M.tracing then M.traceli "update_offset" "do_update_offset %a %a (%a) %a" pretty x Offs.pretty offs (Pretty.docOpt (CilType.Lval.pretty ())) lval_raw pretty value;
       let mu = function Blob (Blob (y, s', zeroinit), s, _) -> Blob (y, SizeDomain.join s s', zeroinit) | x -> x in
@@ -1019,7 +1020,7 @@ struct
             (* Strong update of scalar variable is possible if the variable is unique and size of written value matches size of blob being written to. *)
             let do_strong_update =
               match v with
-              | (Var var, Field (fld,_)) ->
+              | (var, Field (fld,_)) ->
                 let toptype = fld.fcomp in
                 not @@ ask.is_multiple var
                 && not @@ Cil.isVoidType t      (* Size of value is known *)
@@ -1040,18 +1041,15 @@ struct
               let x = zero_init_calloced_memory zeroinit x t in
               (* Strong update of scalar variable is possible if the variable is unique and size of written value matches size of blob being written to. *)
               let do_strong_update =
-                begin match v with
-                  | (Var var, _) ->
-                    let blob_size_opt = SizeDomain.to_int s in
-                    not @@ ask.is_multiple var
-                    (* TODO: could use ID.equal_to, but only if blob_destructive doesn't actually need known (but ignored!) size *)
-                    && GobOption.exists (fun blob_size -> (* Size of blob is known *)
-                        (not @@ Cil.isVoidType t     (* Size of value is known *)
-                         && Z.equal blob_size (Z.of_int @@ Cil.alignOf_int t))
-                        || blob_destructive
-                      ) blob_size_opt
-                  | _ -> false
-                end
+                let (var, _) = v in
+                let blob_size_opt = SizeDomain.to_int s in
+                not @@ ask.is_multiple var
+                (* TODO: could use ID.equal_to, but only if blob_destructive doesn't actually need known (but ignored!) size *)
+                && GobOption.exists (fun blob_size -> (* Size of blob is known *)
+                    (not @@ Cil.isVoidType t     (* Size of value is known *)
+                     && Z.equal blob_size (Z.of_int @@ Cil.alignOf_int t))
+                    || blob_destructive
+                  ) blob_size_opt
               in
               if do_strong_update then
                 Blob ((do_update_offset x offs lo'), s, zeroinit)
