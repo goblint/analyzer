@@ -25,6 +25,8 @@ sig
 
   val get_row: t -> int -> vec
 
+  val rows: t -> vec Seq.t
+
   val remove_row: t -> int -> t
 
   val remove_zero_rows: t -> t

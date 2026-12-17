@@ -562,6 +562,8 @@ struct
           let st = invalidate_one ask man st lv in
           assert_fn {man with local = st} (BinOp (Ge, Lval lv, zero, intType)) true
         ) st r
+    | ThreadCreate _, _ ->
+      st (* result is invalidated by the framework after threadspawn *)
     | _, _ ->
       let st' = special_unknown_invalidate man f args in
       (* invalidate lval if present *)
@@ -608,25 +610,15 @@ struct
       (apr, Fun.id)
     )
 
-  let query_invariant man context =
-    let one_var = GobConfig.get_bool "ana.relation.invariant.one-var" in
-    let exact = GobConfig.get_bool "witness.invariant.exact" in
+  let invariant_exps = RelationCil.invariant_exps (module RV) RD.invariant_constraints
 
+  let query_invariant man context =
     let scope = Node.find_fundec man.node in
 
     let (apr, e_inv) = invariant_state man context in
-    RD.invariant apr
-    |> List.to_seq
-    |> Seq.filter_map (fun (lincons1: Apron.Lincons1.t) ->
-        (* filter one-vars and exact *)
-        (* RD.invariant simplifies two octagon SUPEQ constraints to one EQ, so exact works *)
-        if (one_var || GobApron.Lincons1.num_vars lincons1 >= 2) && (exact || Apron.Lincons1.get_typ lincons1 <> EQ) then
-          RD.cil_exp_of_lincons1 lincons1
-          |> Option.map e_inv
-          |> Option.filter (InvariantCil.exp_is_suitable ~scope)
-        else
-          None
-      )
+    invariant_exps apr
+    |> Seq.map e_inv
+    |> Seq.filter (InvariantCil.exp_is_suitable ~scope)
     |> Seq.fold_left (fun acc x -> Invariant.(acc && of_exp x)) Invariant.none
 
   let transition_state ask apr =
@@ -637,56 +629,44 @@ struct
         | _ -> None
       ) vars
     in
-    let anyprev_vars = List.map (fun var ->
-        match RV.find_metadata var with
-        | Some (Local x) -> RV.local (TransitionInvariant.ExtVarMap.to_varinfo (AnyPrev x))
-        | Some (Global x) -> RV.global (TransitionInvariant.ExtVarMap.to_varinfo (AnyPrev x))
-        | _ -> assert false (* should be filtered out by invariant_state *)
-      ) vars
-    in
-    let anyprev_apr = (* apr, but all vars have been replaced with corresponding AnyPrev vars while maintaining their relations *)
-      let apr' = RD.add_vars apr anyprev_vars in
-      let apr' = RD.assign_var_parallel' apr' anyprev_vars vars in
-      RD.keep_vars apr' anyprev_vars
-    in
-    let unified_apr = RD.unify apr anyprev_apr in (* unified state without relations between original and AnyPrev vars *)
-    let transition_apr = (* unified state with relations between original and AnyPrev vars via termination loop counters *)
-      match loop_counter_vis with
-      | [vi] -> (* currently limited to just one loop counter *) (* TODO: support nested/multiple loops (requires knowing their nesting structure) *)
-        assert (not vi.vglob); (* loop counters should all be local *)
-        let anyprev_vi = TransitionInvariant.ExtVarMap.to_varinfo (AnyPrev vi) in
-        let anyprev_vi' = {anyprev_vi with vglob = false} in (* RichVarinfo-s are all global, so make local for assert_inv check to pass *)
-        let exp = Cilfacade.makeBinOp Lt (Lval (Cil.var anyprev_vi')) (Lval (Cil.var vi)) in
-        let acc' = RD.assert_inv ask unified_apr exp false (lazy false) in
-        RD.remove_vars acc' [RV.local vi; RV.local anyprev_vi] (* project out loop counters *)
-      | _ ->
-        unified_apr
-    in
-    transition_apr
+    match loop_counter_vis with
+    | [vi] -> (* currently limited to just one loop counter *) (* TODO: support nested/multiple loops (requires knowing their nesting structure) *)
+      assert (not vi.vglob); (* loop counters should all be local *)
+      let anyprev_vars = List.map (fun var ->
+          match RV.find_metadata var with
+          | Some (Local x) -> RV.local (TransitionInvariant.ExtVarMap.to_varinfo (AnyPrev x))
+          | Some (Global x) -> RV.global (TransitionInvariant.ExtVarMap.to_varinfo (AnyPrev x))
+          | _ -> assert false (* should be filtered out by invariant_state *)
+        ) vars
+      in
+      let anyprev_apr = (* apr, but all vars have been replaced with corresponding AnyPrev vars while maintaining their relations *)
+        let apr' = RD.add_vars apr anyprev_vars in
+        let apr' = RD.assign_var_parallel' apr' anyprev_vars vars in
+        RD.keep_vars apr' anyprev_vars
+      in
+      let unified_apr = RD.unify apr anyprev_apr in (* unified state without relations between original and AnyPrev vars *)
+
+      let anyprev_vi = TransitionInvariant.ExtVarMap.to_varinfo (AnyPrev vi) in
+      let anyprev_vi' = {anyprev_vi with vglob = false} in (* RichVarinfo-s are all global, so make local for assert_inv check to pass *)
+      let exp = Cilfacade.makeBinOp Lt (Lval (Cil.var anyprev_vi')) (Lval (Cil.var vi)) in
+      let transition_apr = RD.assert_inv ask unified_apr exp false (lazy false) in (* unified state with relations between original and AnyPrev vars via termination loop counters *)
+      RD.remove_vars transition_apr [RV.local vi; RV.local anyprev_vi] (* project out loop counters *)
+    | _ ->
+      (* No point in returning apr/unified_apr because query_invariant_transition only looks for relations that these won't have anyway.
+         So return top, which quickly yields no invariants. *)
+      (* TODO: What about validating transition invariants on non-AnyPrev variables only? *)
+      RD.top ()
 
   let query_invariant_transition man =
-    let one_var = GobConfig.get_bool "ana.relation.invariant.one-var" in
-    let exact = GobConfig.get_bool "witness.invariant.exact" in
-
     let ask = Analyses.ask_of_man man in
     let scope = Node.find_fundec man.node in
 
     let (apr, e_inv) = invariant_state man context in
     let apr' = transition_state ask apr in
-    RD.invariant apr'
-    |> List.to_seq
-    |> Seq.filter_map (fun (lincons1: Apron.Lincons1.t) ->
-        (* filter one-vars and exact *)
-        (* RD.invariant simplifies two octagon SUPEQ constraints to one EQ, so exact works *)
-        if (one_var || GobApron.Lincons1.num_vars lincons1 >= 2) && (exact || Apron.Lincons1.get_typ lincons1 <> EQ) then (
-          RD.cil_exp_of_lincons1 lincons1
-          |> Option.map e_inv
-          |> Option.filter TransitionInvariant.exp_has_transition (* exclude invariants entirely on normal variables (duplicating normal invariants) or entirely on AnyPrev variables (also redundant) *)
-          |> Option.filter (TransitionInvariant.exp_is_suitable ~scope)
-        )
-        else
-          None
-      )
+    invariant_exps apr'
+    |> Seq.map e_inv
+    |> Seq.filter TransitionInvariant.exp_has_transition (* exclude invariants entirely on normal variables or entirely on AnyPrev variables *)
+    |> Seq.filter (TransitionInvariant.exp_is_suitable ~scope)
     |> Seq.fold_left (fun acc x -> Invariant.(acc && of_exp x)) Invariant.none
 
   let query_invariant_global man g =
@@ -762,7 +742,10 @@ struct
       let new_rel = make_callee_rel ~thread:true man fd args in
       [{st' with rel = new_rel}]
     | exception Not_found ->
-      [special_unknown_invalidate man f args]
+      (* Keep the creator state for evaluating the unknown function's arguments.
+         The framework applies its special transfer after constructing the
+         complete spawned state. *)
+      [st]
 
   let threadspawn man ~multiple lval f args fman =
     man.local

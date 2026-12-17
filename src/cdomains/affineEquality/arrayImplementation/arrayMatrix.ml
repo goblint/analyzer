@@ -103,6 +103,8 @@ module ArrayMatrix: ArrayMatrixFunctor =
     let get_row m n =
       V.of_array m.(n)
 
+    let rows m = Array.to_seq m |> Seq.map V.of_array
+
     let remove_row m n =
       let new_matrix = Array.make_matrix (num_rows m - 1) (num_cols m) A.zero in
       if not @@ is_empty new_matrix then
