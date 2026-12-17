@@ -10,11 +10,11 @@ int main() {
   struct S *p; // rand
   int *q;
 
-  q = &p->foo; // TODO NOWARN
+  q = &p->foo; // NOWARN
   __goblint_check(q == NULL); // UNKNOWN!
   *q = 42; // WARN (may deref NULL)
 
-  q = &p->bar; // TODO NOWARN
+  q = &p->bar; // NOWARN
   __goblint_check(q != NULL);
   *q = 42; // NOWARN
 
