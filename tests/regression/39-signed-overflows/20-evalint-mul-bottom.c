@@ -1,4 +1,5 @@
 // SKIP PARAM: --set ana.activated[+] apron --set ana.path_sens[+] base --set ana.activated[+] abortUnless
+// abortUnless is needed such that there is another analysis making EvalInt queries where the crash happens.
 // Reduced with creduce from sv-benchmarks/c/nla-digbench-scaling/egcd-ll_valuebound5.c
 #include <goblint.h>
 
