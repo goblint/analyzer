@@ -27,6 +27,7 @@ let eloc_fallback ~eloc ~loc =
 
 (** Get expression location for [Cil.instr]. *)
 let get_instrLoc = function
+  | Pure (_, loc, eloc) -> eloc_fallback ~eloc ~loc
   | Set (_, _, loc, eloc) -> eloc_fallback ~eloc ~loc
   | Call (_, _, _, loc, eloc) -> eloc_fallback ~eloc ~loc
   | VarDecl (_, loc) -> loc

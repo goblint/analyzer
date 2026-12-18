@@ -8,8 +8,8 @@
   [Info] unrolling loop at 06-simple-cases-unrolled.c:143:2-146:2 with factor 5
   [Info] unrolling loop at 06-simple-cases-unrolled.c:160:9-163:9 with factor 5
   [Info] unrolling loop at 06-simple-cases-unrolled.c:157:2-165:2 with factor 5
-  [Info] unrolling loop at 06-simple-cases-unrolled.c:174:2-178:2 with factor 5
-  [Info] unrolling loop at 06-simple-cases-unrolled.c:187:2-194:2 with factor 5
+  [Info] unrolling loop at 06-simple-cases-unrolled.c:173:2-177:2 with factor 5
+  [Info] unrolling loop at 06-simple-cases-unrolled.c:185:2-192:2 with factor 5
   extern void __goblint_check(_Bool exp ) ;
   extern void __goblint_assume(_Bool exp ) ;
   extern void __goblint_assert(_Bool exp ) ;

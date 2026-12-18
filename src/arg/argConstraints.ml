@@ -190,6 +190,7 @@ struct
     in
     Dom.fold k (fst man.local) a
 
+  let pure man e        = map man Spec.pure    (fun h -> h e)
   let assign man l e    = map man Spec.assign  (fun h -> h l e )
   let vdecl man v       = map man Spec.vdecl   (fun h -> h v)
   let body   man f      = map man Spec.body    (fun h -> h f   )

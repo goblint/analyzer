@@ -63,6 +63,9 @@ struct
   let query man =
     S.query (conv man)
 
+  let pure man e =
+    D.lift @@ S.pure (conv man) e
+
   let assign man lv e =
     D.lift @@ S.assign (conv man) lv e
 
@@ -148,6 +151,9 @@ struct
 
   let query man =
     S.query (conv man)
+
+  let pure man e =
+    S.pure (conv man) e
 
   let assign man lv e =
     S.assign (conv man) lv e
@@ -262,6 +268,9 @@ struct
       let g i (n, c, j) e = f i (n, Obj.repr (C.lift (Obj.obj c)), j) e in
       S.query (conv man) (Queries.IterPrevVars g)
     | _ -> S.query (conv man) q
+
+  let pure man e =
+    S.pure (conv man) e
 
   let assign man lv e =
     S.assign (conv man) lv e
@@ -381,6 +390,7 @@ struct
   let sync man reason = lift_fun man (lift man) S.sync   ((|>) reason)
   let query' man (type a) (q: a Queries.t): a Queries.result =
     lift_fun man identity   S.query  (fun x -> x q)
+  let pure man e      = lift_fun man (lift man) S.pure   ((|>) e)
   let assign man lv e = lift_fun man (lift man) S.assign ((|>) e % (|>) lv)
   let vdecl man v     = lift_fun man (lift man) S.vdecl  ((|>) v)
   let branch man e tv = lift_fun man (lift man) S.branch ((|>) tv % (|>) e)
@@ -505,6 +515,7 @@ struct
 
   let sync man reason = lift_fun man S.sync   ((|>) reason)
   let query man       = S.query (conv man)
+  let pure man e      = lift_fun man S.pure   ((|>) e)
   let assign man lv e = lift_fun man S.assign ((|>) e % (|>) lv)
   let vdecl man v     = lift_fun man S.vdecl  ((|>) v)
   let branch man e tv = lift_fun man S.branch ((|>) tv % (|>) e)
@@ -599,6 +610,7 @@ struct
 
   let query man (type a) (q: a Queries.t): a Queries.result =
     lift_fun man identity S.query (fun (x) -> x q) (Queries.Result.bot q)
+  let pure man e      = lift_fun man D.lift   S.pure   ((|>) e)           `Bot
   let assign man lv e = lift_fun man D.lift   S.assign ((|>) e % (|>) lv) `Bot
   let vdecl man v     = lift_fun man D.lift   S.vdecl  ((|>) v)            `Bot
   let branch man e tv = lift_fun man D.lift   S.branch ((|>) tv % (|>) e) `Bot
@@ -690,6 +702,7 @@ struct
     in
     D.fold k man.local a
 
+  let pure man e        = map man Spec.pure    (fun h -> h e)
   let assign man l e    = map man Spec.assign  (fun h -> h l e )
   let vdecl man v       = map man Spec.vdecl   (fun h -> h v)
   let body   man f      = map man Spec.body    (fun h -> h f   )
@@ -915,6 +928,7 @@ struct
       branch man exp tv
     )
 
+  let pure man = S.pure (conv man)
   let assign man = S.assign (conv man)
   let vdecl man = S.vdecl (conv man)
   let enter man = S.enter (conv man)

@@ -18,6 +18,7 @@ let get_labelLoc = function
 
 (** Get locations for {!Cil.instr}. *)
 let get_instrLoc = function
+  | Pure (_, loc, eloc) -> {loc; eloc}
   | Set (_, _, loc, eloc) -> {loc; eloc}
   | Call (_, _, _, loc, eloc) -> {loc; eloc}
   | VarDecl (_, loc) -> {loc; eloc = locUnknown}

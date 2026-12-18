@@ -89,6 +89,7 @@ struct
     | _ -> S.query (conv man) q
 
   let sync man reason                             = S.sync (conv man) reason, cg_val man
+  let pure man expr                               = S.pure (conv man) expr, cg_val man
   let assign man lval expr                        = S.assign (conv man) lval expr, cg_val man
   let vdecl man v                                 = S.vdecl (conv man) v, cg_val man
   let body man fundec                             = S.body (conv man) fundec, cg_val man

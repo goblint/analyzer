@@ -102,6 +102,9 @@ struct
     | _ -> Queries.Result.top q
 
   (* transfer functions *)
+  let pure man (exp:exp) : D.t =
+    man.local
+
   let assign man (lval:lval) (rval:exp) : D.t =
     (* remove all keys lval may point to, and all exprs that contain the variables (TODO precision) *)
     let d = List.fold_left (fun d (v,o as k) -> D.remove k d |> D.remove_var v) man.local (mayPointTo man (AddrOf lval)) in
