@@ -21,11 +21,11 @@ sig
   val of_elt: elt -> t (** Projection function. *)
 end
 
-(** Elements [E.t] grouped into buckets by [R],
+(** Elements grouped into buckets by [R],
     where each bucket is described by [B].
 
     Handles {!Lattice.BotValue} from [B]. *)
-module ProjectiveCommon (E: Printable.S) (B: Lattice.S) (R: Representative with type elt = E.t) = (* TODO: E is unused *)
+module ProjectiveCommon (B: Lattice.S) (R: Representative) =
 struct
   module M = MapDomain.MapBot (R) (B)
 
@@ -116,11 +116,11 @@ sig
   val choose_elt: t -> elt (** Choose element from bucket. *)
 end
 
-(** Elements [E.t] grouped into buckets by [C],
+(** Elements grouped into buckets by [C],
     where each bucket is described by [B].
 
     Handles {!Lattice.BotValue} from [B]. *)
-module PairwiseCommon (E: Printable.S) (B: PairwiseBucket with type elt = E.t) (C: Congruence with type elt = E.t) = (* TODO: E unused? *)
+module PairwiseCommon (B: PairwiseBucket) (C: Congruence with type elt = B.elt) =
 struct
   module S = SetDomain.Make (B)
 
@@ -262,7 +262,7 @@ end
 struct
   type elt = E.t
 
-  include ProjectiveCommon (E) (B) (R)
+  include ProjectiveCommon (B) (R)
 
   let name () = "ProjectiveSet (" ^ B.name () ^ ")"
 
@@ -396,7 +396,7 @@ struct
     let choose_elt = choose
   end
 
-  include PairwiseCommon (E) (B) (C)
+  include PairwiseCommon (B) (C)
 
   let name () = "PairwiseSet (" ^ B.name () ^ ")"
 
@@ -506,7 +506,7 @@ struct
   type key = E.t
   type value = B.value
 
-  include ProjectiveCommon (E) (B) (R)
+  include ProjectiveCommon (B) (R)
 
   let name () = "ProjectiveMap (" ^ B.name () ^ ")"
 
@@ -626,7 +626,7 @@ struct
     let choose_elt b = fst (choose b)
   end
 
-  include PairwiseCommon (E) (B) (C)
+  include PairwiseCommon (B) (C)
 
   let name () = "PairwiseMap (" ^ B.name () ^ ")"
 
