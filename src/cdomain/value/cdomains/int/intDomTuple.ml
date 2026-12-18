@@ -522,7 +522,11 @@ module IntDomTupleImpl = struct
           IntInvariant.of_excl_list e ik ns &&
           Option.map_default (I4.invariant_ikind e ik) Invariant.none x_cong && (* Output congruence as is. *)
           Option.map_default (I5.invariant_ikind e ik) Invariant.none x_intset && (* Output interval sets as is. *)
-          Option.map_default (I6.invariant_ikind e ik) Invariant.none x_bf (* Output bitmask as is. *)
+          Option.map_default (fun bf ->
+              match I6.to_interval_exact bf with
+              | Some _ -> Invariant.none (* Omit bitmasks exactly representable by intervals, as their bounds are already included above. *)
+              | None -> I6.invariant_ikind e ik bf
+          ) Invariant.none x_bf
         )
     in
     let simplify_none () =
