@@ -36,15 +36,15 @@ sig
   val of_elt: elt -> t (** Projection function. *)
 end
 
-(** Elements [E.t] grouped into buckets by [R],
+(** Elements grouped into buckets by [R],
     where each bucket is described by [B].
 
     Handles {!Lattice.BotValue} from [B]. *)
-module ProjectiveCommon (E: Printable.S) (B: Lattice.S) (R: Representative with type elt = E.t):
+module ProjectiveCommon (B: Lattice.S) (R: Representative):
 sig
   module M: MapDomain.S with type key = R.t and type value = B.t
   include CommonS with type t = M.t and type bucket := B.t
-end = (* TODO: E is unused *)
+end =
 struct
   module M = MapDomain.MapBot (R) (B)
 
@@ -135,15 +135,15 @@ sig
   val choose_elt: t -> elt (** Choose element from bucket. *)
 end
 
-(** Elements [E.t] grouped into buckets by [C],
+(** Elements grouped into buckets by [C],
     where each bucket is described by [B].
 
     Handles {!Lattice.BotValue} from [B]. *)
-module PairwiseCommon (E: Printable.S) (B: PairwiseBucket with type elt = E.t) (C: Congruence with type elt = E.t):
+module PairwiseCommon (B: PairwiseBucket) (C: Congruence with type elt = B.elt):
 sig
   module S: SetDomain.S with type elt = B.t
   include CommonS with type t = S.t and type bucket := B.t
-end = (* TODO: E unused? *)
+end =
 struct
   module S = SetDomain.Make (B)
 
@@ -285,7 +285,7 @@ end
 struct
   type elt = E.t
 
-  include ProjectiveCommon (E) (B) (R)
+  include ProjectiveCommon (B) (R)
 
   let name () = "ProjectiveSet (" ^ B.name () ^ ")"
 
@@ -296,7 +296,13 @@ struct
   let exists p m = M.exists (fun _ e -> B.exists p e) m
   let for_all p m = M.for_all (fun _ e -> B.for_all p e) m
 
-  let singleton e = M.singleton (R.of_elt e) (B.singleton e)
+  let b_nonbot_singleton e =
+    let b' = B.singleton e in
+    if B.is_bot b' then (* forbid bot bucket to preserve invariant *)
+      failwith "DisjointDomain: singleton bucket is bot"; (* could also allow by handling in singleton/add, but that gives unnecessary and surprising behavior *)
+    b'
+
+  let singleton e = M.singleton (R.of_elt e) (b_nonbot_singleton e)
   let choose m = B.choose (snd (M.choose m))
 
   let mem e m =
@@ -307,7 +313,7 @@ struct
     let r = R.of_elt e in
     let b' = match M.find_opt r m with
       | Some b -> B.add e b
-      | None -> B.singleton e
+      | None -> b_nonbot_singleton e
     in
     M.add r b' m
   let remove e m =
@@ -413,7 +419,7 @@ struct
     let choose_elt = choose
   end
 
-  include PairwiseCommon (E) (B) (C)
+  include PairwiseCommon (B) (C)
 
   let name () = "PairwiseSet (" ^ B.name () ^ ")"
 
@@ -424,7 +430,13 @@ struct
   let exists p s = S.exists (fun b -> B.exists p b) s
   let for_all p s = S.for_all (fun b -> B.for_all p b) s
 
-  let singleton e = S.singleton (B.singleton e)
+  let b_nonbot_singleton e =
+    let b' = B.singleton e in
+    if B.is_bot b' then (* forbid bot bucket to preserve invariant *)
+      failwith "DisjointDomain: singleton bucket is bot"; (* could also allow by handling in singleton/add, but that gives unnecessary and surprising behavior *)
+    b'
+
+  let singleton e = S.singleton (b_nonbot_singleton e)
   let choose s = B.choose (S.choose s)
 
   (* based on SetDomain.SensitiveConf *)
@@ -437,7 +449,7 @@ struct
       | b ->
         assert (S.cardinal s_match = 1);
         B.add e b
-      | exception Not_found -> B.singleton e
+      | exception Not_found -> b_nonbot_singleton e
     in
     S.add b' s_rest
   let remove e s =
@@ -517,7 +529,7 @@ struct
   type key = E.t
   type value = B.value
 
-  include ProjectiveCommon (E) (B) (R)
+  include ProjectiveCommon (B) (R)
 
   let name () = "ProjectiveMap (" ^ B.name () ^ ")"
 
@@ -528,7 +540,13 @@ struct
   let exists p m = M.exists (fun _ e -> B.exists p e) m
   let for_all p m = M.for_all (fun _ e -> B.for_all p e) m
 
-  let singleton e v = M.singleton (R.of_elt e) (B.singleton e v)
+  let b_nonbot_singleton e v =
+    let b' = B.singleton e v in
+    if B.is_bot b' then (* forbid bot bucket to preserve invariant *)
+      failwith "DisjointDomain: singleton bucket is bot"; (* could also allow by handling in singleton/add, but that gives unnecessary and surprising behavior *)
+    b'
+
+  let singleton e v = M.singleton (R.of_elt e) (b_nonbot_singleton e v)
   let choose m = B.choose (snd (M.choose m))
 
   let mem e m =
@@ -549,7 +567,7 @@ struct
     let r = R.of_elt e in
     let b' = match M.find_opt r m with
       | Some b -> B.add e v b
-      | None -> B.singleton e v
+      | None -> b_nonbot_singleton e v
     in
     M.add r b' m
   let remove e m =
@@ -566,15 +584,9 @@ struct
       end
     | None -> m
 
-  let add_list evs m = List.fold_left (fun acc (e, v) ->
+  let add_seq evs m = Seq.fold_left (fun acc (e, v) ->
       add e v acc
     ) m evs
-  let add_list_set es v m = List.fold_left (fun acc e ->
-      add e v acc
-    ) m es
-  let add_list_fun es f m = List.fold_left (fun acc e ->
-      add e (f e) acc
-    ) m es
   let bindings m = fold (fun e v acc -> (e, v) :: acc) m [] (* no intermediate per-bucket lists *)
 
   let map f m = M.map (fun b ->
@@ -637,7 +649,7 @@ struct
     let choose_elt b = fst (choose b)
   end
 
-  include PairwiseCommon (E) (B) (C)
+  include PairwiseCommon (B) (C)
 
   let name () = "PairwiseMap (" ^ B.name () ^ ")"
 
@@ -648,7 +660,13 @@ struct
   let exists p s = S.exists (fun b -> B.exists p b) s
   let for_all p s = S.for_all (fun b -> B.for_all p b) s
 
-  let singleton e r = S.singleton (B.singleton e r)
+  let b_nonbot_singleton e v =
+    let b' = B.singleton e v in
+    if B.is_bot b' then (* forbid bot bucket to preserve invariant *)
+      failwith "DisjointDomain: singleton bucket is bot"; (* could also allow by handling in singleton/add, but that gives unnecessary and surprising behavior *)
+    b'
+
+  let singleton e r = S.singleton (b_nonbot_singleton e r)
   let choose s = B.choose (S.choose s)
 
   (* based on SetDomain.SensitiveConf *)
@@ -673,7 +691,7 @@ struct
       | b ->
         assert (S.cardinal s_match = 1);
         B.add e r b
-      | exception Not_found -> B.singleton e r
+      | exception Not_found -> b_nonbot_singleton e r
     in
     S.add b' s_rest
   let remove e s =
@@ -691,15 +709,9 @@ struct
       end
     | exception Not_found -> s
 
-  let add_list ers m = List.fold_left (fun acc (e, r) ->
+  let add_seq ers m = Seq.fold_left (fun acc (e, r) ->
       add e r acc
     ) m ers
-  let add_list_set es r m = List.fold_left (fun acc e ->
-      add e r acc
-    ) m es
-  let add_list_fun es f m = List.fold_left (fun acc e ->
-      add e (f e) acc
-    ) m es
   let bindings m = fold (fun e r acc -> (e, r) :: acc) m [] (* no intermediate per-bucket lists *)
 
   let map f m = S.map (fun b ->

@@ -82,7 +82,7 @@ module CL = MapDomain.MapBot_LiftTop (ThreadIdDomain.Thread) (LockDomain.MustLoc
 
 module LH =
 struct
-  include MapDomain.MapTop (LockDomain.MustLock) (SetDomain.Reverse (ConcDomain.ThreadSet))
+  include MapDomain.MapTop_LiftBot (LockDomain.MustLock) (SetDomain.Reverse (ConcDomain.ThreadSet))
   let name () = "lock history"
 end
 
