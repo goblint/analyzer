@@ -364,48 +364,27 @@ module BitfieldFunctor (Ints_t : IntOps.IntOps): Bitfield_SOverflow with type in
 
   (* Conversions *)
 
-  type bit_status = Zero | One | Top
-
+  (* Constructs a bitfield from an interval using a constant number of integer operations,
+     without iterating over individual bits. *)
   let of_interval ik (x,y) =
-    let (min_ik, max_ik) = Size.range ik in
+    let min_ik, max_ik = Size.range ik in
     let startv = Ints_t.max x (Ints_t.of_bigint min_ik) in
-    let endv= Ints_t.min y (Ints_t.of_bigint max_ik) in
-
-    (* constructs a bitfield of the interval: for each bit check if the smallest number that is greater than startv and has the bit flipped is still in the interval *)
-    (* If the flipped value is still in the interval, the bit can be 0 or 1 which means it must be described as top, otherwise the bit can't change and is the same as in startv *)
-    (* Runtime: O(bits) *)
-    let rec construct_bitfield pos (acc_z, acc_o) =
-      if pos < 0 then (acc_z, acc_o)
+    let endv = Ints_t.min y (Ints_t.of_bigint max_ik) in
+    let unknown_mask =
+      (* Preserve the existing behavior for empty intervals.
+         Singleton intervals have no unknown bits. *)
+      if not (startv <: endv) then Ints_t.zero
       else
-        let position_mask = Ints_t.shift_left Ints_t.one pos in
-        let mask = Ints_t.sub position_mask Ints_t.one in
-        let remainder = Ints_t.logand startv mask in
-
-        let smallest_number_with_flipped_bit = Ints_t.add (Ints_t.sub startv remainder) position_mask in
-
-        let bit_status =
-          if Ints_t.compare smallest_number_with_flipped_bit endv <= 0 then
-            Top
-          else
-            (* bit can't change inside the interval -> it's the same as in startv *)
-          if Ints_t.equal (Ints_t.logand (Ints_t.shift_right startv pos) Ints_t.one) Ints_t.one then
-            One
-          else
-            Zero
-        in
-
-        (* set bit in masks depending on bit_status *)
-        let new_acc =
-          match bit_status with
-          | Top-> (Ints_t.logor position_mask acc_z, Ints_t.logor position_mask acc_o)
-          | One-> (Ints_t.logand (Ints_t.lognot position_mask) acc_z, Ints_t.logor position_mask acc_o)
-          | Zero-> (Ints_t.logor position_mask acc_z, Ints_t.logand (Ints_t.lognot position_mask) acc_o)
-        in
-        construct_bitfield (pos - 1) new_acc
+        (* Restrict the XOR to the integer kind's width to discard sign extension. *)
+        let differing_bits = Z.extract (Ints_t.to_bigint (startv ^: endv)) 0 (Size.bit ik) in
+        (* The common prefix of the endpoints is fixed throughout the interval,
+           while all bits in the remaining suffix may vary.
+           Construct a mask of the form 2^k - 1 to mark these unknown bits. *)
+        Ints_t.of_bigint (Z.pred (Z.shift_left Z.one (Z.numbits differing_bits)))
     in
-    let result = construct_bitfield (Size.bit ik - 1) (bot()) in
-    let casted = (Ints_t.of_bigint (Size.cast ik ((Ints_t.to_bigint (fst result)))), Ints_t.of_bigint (Size.cast ik ((Ints_t.to_bigint (snd result)))))
-    in (wrap ik casted, {underflow=false; overflow=false})
+    (* Allow unknown bits to be both zero and one, preserving the fixed bits. *)
+    let result = (!:startv |: unknown_mask, startv |: unknown_mask) in
+    (wrap ik result, {underflow=false; overflow=false})
 
   let of_bool _ik = function true -> BArith.one | false -> BArith.zero
 
