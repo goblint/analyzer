@@ -529,3 +529,121 @@ bit-field flag, copied, which is copied without the lock, and overlay, whose oth
         during: shared
         lock: lock_s.m
         region: region_s.start
+
+If main initializes a region without the lock, before it starts the threads, but never joins them, there is no shared
+epoch. Instead, the fact is scoped to an interval epoch of main without an exit, which lasts until the end of the
+execution: from the entry point after which main accesses the region only with the lock. Main's accesses before it,
+also in the helper setup, happen before it and are not in the epoch. Of the valid entry points, the one dominating the
+most nodes of main is chosen, i.e., the earliest one, and each distinct entry point gets its own epoch. Nothing is
+claimed for racy, which main also writes without the lock while the worker runs.
+
+  $ goblint --enable witness.yaml.enabled --set 'witness.yaml.entry-types[*]' x_c2rust_concurrency --set witness.yaml.path initialization.yml initialization.c > /dev/null
+  [Warning] The concurrency witness exporter implicitly activates threadJoins analysis.
+  [Warning] The concurrency witness exporter implicitly activates thread analysis.
+  [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
+  $ sed -n '/main_at_\(29\|30\)_3:$/,/function:/p;/    epochs:/,/- id: accesses_1/{/- id: accesses_1/!p}' initialization.yml
+        main_at_29_3:
+          thread: main
+          side: before
+          location:
+            file_name: initialization.c
+            line: 29
+            column: 3
+            function: main
+        main_at_30_3:
+          thread: main
+          side: before
+          location:
+            file_name: initialization.c
+            line: 30
+            column: 3
+            function: main
+      epochs:
+        whole:
+          kind: whole
+        initialized_29_3:
+          kind: interval
+          thread: main
+          entry: main_at_29_3
+          bindings: []
+        initialized_30_3:
+          kind: interval
+          thread: main
+          entry: main_at_30_3
+          bindings: []
+      facts:
+      - id: protects_1
+        predicate: protects
+        during: initialized_29_3
+        lock: lock_m
+        region: region_table
+      - id: protects_2
+        predicate: protects
+        during: initialized_30_3
+        lock: lock_m
+        region: region_config
+
+The initialization can also happen after other threads have been started, as long as these do not access the region.
+
+  $ goblint --enable witness.yaml.enabled --set 'witness.yaml.entry-types[*]' x_c2rust_concurrency --set witness.yaml.path late.yml late.c > /dev/null
+  [Warning] The concurrency witness exporter implicitly activates threadJoins analysis.
+  [Warning] The concurrency witness exporter implicitly activates thread analysis.
+  [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
+  $ sed -n '/    epochs:/,/- id: accesses_1/{/- id: accesses_1/!p}' late.yml
+      epochs:
+        whole:
+          kind: whole
+        initialized_26_3:
+          kind: interval
+          thread: main
+          entry: main_at_26_3
+          bindings: []
+      facts:
+      - id: protects_1
+        predicate: protects
+        during: initialized_26_3
+        lock: lock_m
+        region: region_ready
+
+pthread_once calls its init routine in the same thread, so main's accesses in init happen both at the direct call and
+at the pthread_once call, and the epoch starts after the latter.
+
+  $ goblint --enable witness.yaml.enabled --set 'witness.yaml.entry-types[*]' x_c2rust_concurrency --set witness.yaml.path once.yml once.c > /dev/null
+  [Warning] The concurrency witness exporter implicitly activates threadJoins analysis.
+  [Warning] The concurrency witness exporter implicitly activates thread analysis.
+  [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
+  $ sed -n '/    epochs:/,/- id: accesses_1/{/- id: accesses_1/!p}' once.yml
+      epochs:
+        whole:
+          kind: whole
+        initialized_25_3:
+          kind: interval
+          thread: main
+          entry: main_at_25_3
+          bindings: []
+      facts:
+      - id: protects_1
+        predicate: protects
+        during: initialized_25_3
+        lock: lock_m
+        region: region_config
+
+The entry point must be visited at most once. Here, all points after the initialization are in the loop, so nothing
+is claimed. (The format would also allow the point after the initialization, which the exporter does not use yet.)
+
+  $ goblint --enable witness.yaml.enabled --set 'witness.yaml.entry-types[*]' x_c2rust_concurrency --set witness.yaml.path loop.yml loop.c > /dev/null
+  [Warning] The concurrency witness exporter implicitly activates threadJoins analysis.
+  [Warning] The concurrency witness exporter implicitly activates thread analysis.
+  [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
+  $ grep -A4 'predicate: protects' loop.yml
+  [1]
+
+Facts for whole objects consider accesses through unknown pointers, too: the worker's unlocked write through the result
+of lookup may write table, so table is not protected by m.
+
+  $ goblint --enable witness.yaml.enabled --set 'witness.yaml.entry-types[*]' x_c2rust_concurrency --set witness.yaml.path lookup.yml lookup.c > /dev/null
+  [Warning] The concurrency witness exporter implicitly activates threadJoins analysis.
+  [Warning] The concurrency witness exporter implicitly activates thread analysis.
+  [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
+  $ grep -A4 'predicate: protects' lookup.yml
+  [1]

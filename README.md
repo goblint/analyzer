@@ -10,27 +10,33 @@ normal SV-COMP YAML 2.1 invariant entries:
   --set 'witness.yaml.entry-types[*]' x_c2rust_concurrency program.c
 ```
 
-The exporter emits whole-execution facts, and `protects` also for main's
-multi-threaded phase; omission means unknown:
+The exporter emits whole-execution facts, and `protects` also for parts of main's
+execution; omission means unknown:
 
-- `protects` for whole global objects when the mutex analysis proves one concrete
-  mutex, possibly a struct field or array element, protects every concurrent read
-  and write. If only the accesses
-  in multi-threaded mode are protected (Goblint's weak protection), the fact is
-  scoped to the `shared` interval epoch of main: from before the line on which main
-  starts its threads to before the first line after the joins where it is
-  single-threaded again. A marker's visits are the feasible CFG edges entering its
-  line from elsewhere, so markers also work on lines with macros such as
-  `CHECK(pthread_create(...))`. The epoch is only emitted if these markers alternate
-  on all paths of main (thus not for spawns or joins in loops), and a global is only
-  claimed if main does not access it in single-threaded mode inside the epoch;
-- `protects` for fields of global structs that are not protected as a whole, e.g.,
-  because they contain the mutex: for the largest fields such that a concrete mutex is
-  held at all accesses that may reach them, including those before the first thread is
-  created and those through unknown pointers. Otherwise, the fact is scoped to the
-  `shared` epoch if that holds for the accesses in it. Arrays and unions are not split,
-  and bit-fields are not exported. A pointer to a field is assumed to only be used for
-  accessing that field, as in the race analysis;
+- `protects` for the largest regions of global objects, whole objects or fields of
+  structs, such that a concrete mutex, possibly a struct field or array element, is held
+  at all accesses that may reach them, including those before the first thread is created
+  and those through unknown pointers. Arrays and unions are not split, and bit-fields are
+  not exported. A pointer to a field is assumed to only be used for accessing that field,
+  as in the race analysis;
+- otherwise, `protects` scoped to the `shared` interval epoch of main, if that holds for
+  the accesses in it: from before the line on which main starts its threads to before the
+  first line after the joins where it is single-threaded again. These are all accesses in
+  multi-threaded mode and main's accesses in single-threaded mode inside the epoch. A
+  marker's visits are the feasible CFG edges entering its line from elsewhere, so markers
+  also work on lines with macros such as `CHECK(pthread_create(...))`. The epoch is only
+  emitted if these markers alternate on all paths of main (thus not for spawns or joins in
+  loops);
+- otherwise, `protects` scoped to an interval epoch of main without an exit, which lasts
+  until the end of the execution, for regions that main initializes without the mutex.
+  It starts at a marker after which main accesses the region only with the mutex, which
+  other threads always hold. Main's accesses are those in single-threaded mode or at nodes
+  that only main reaches, and one in a callee happens at all calls in main that may lead to
+  it, including through function pointers. Main's accesses without the mutex must happen
+  before the threads accessing the region are started (Goblint's MHP information). The
+  marker must not be visited twice: nothing else may call main, main must not call
+  `setjmp`, and the marker cannot be in a loop. Of the valid markers, the one dominating
+  the most nodes of main is chosen, and each distinct marker gets its own epoch;
 - `accesses` upper bounds of access kinds per spawned thread and global object,
   distinguishing atomic accesses by library flag or `_Atomic` lvalue type;
 - `must_joined` at the first point where a thread is must-joined (inherited joins included);

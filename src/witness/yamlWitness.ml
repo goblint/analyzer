@@ -415,57 +415,59 @@ struct
         | _ -> None
       ) !Cilfacade.current_file.globals
 
+  (** The exportable locks among must-held ones that can protect a region, with the must-held lock each one is. *)
+  let exportable_locks region (locks: LockDomain.MustLock.t list) =
+    List.filter_map (fun must_lock ->
+        match Lock.of_must_lock must_lock with
+        | Some lock when source_anchor lock.var <> None && not (Lock.is_in region lock) (* a lock cannot protect itself *) ->
+          Some (must_lock, lock)
+        | _ -> None
+      ) locks
+
   (** The exportable locks of a must-lockset that can protect a region. *)
   let region_locks region locks =
     if LockDomain.MustLockset.is_all locks then [] (* never accessed *)
-    else
-      List.filter (fun (lock: Lock.t) ->
-          source_anchor lock.var <> None && not (Lock.is_in region lock) (* a lock cannot protect itself *)
-        ) (List.filter_map Lock.of_must_lock (LockDomain.MustLockset.elements locks))
+    else List.map snd (exportable_locks region (LockDomain.MustLockset.elements locks))
 
-  (** The concrete locks with which Goblint proves that a global object is protected:
-      for all of its accesses with [Strong] protection, and for those in multi-threaded mode with [Weak] protection. *)
-  let protecting_locks ~(ask: Queries.ask) protection global =
-    if source_anchor global = None then []
-    else region_locks (global, []) (ask.f (MustProtectingLocks {global; kind = Queries.ProtectionKind.ReadWrite; protection}))
-
-  (** The largest proper parts of a global struct that are protected by common locks at all given accesses to them,
-      with these locks. Each access consists of the accessed fields and the locks held.
-      Parts with synchronization objects are not data regions and bit-fields share memory locations with others. *)
-  let protected_fields (global: varinfo) accesses =
-    let rec protected fields t accesses =
+  (** The facts that [protect] finds for the largest regions of a global, top-down from the whole object. Each access
+      consists of the accessed fields and some data. [protect region accesses] gives the facts for a data region with
+      the accesses that may reach it, and whether no part of it needs to be considered. A part with a synchronization
+      object is not a data region, and a bit-field shares its memory location with others. *)
+  let fold_regions (global: varinfo) accesses protect =
+    let rec regions fields t accesses =
       let region = (global, List.rev fields) in
-      let locks =
-        match fields with
-        | {fbitfield = None; _} :: _ when not (contains_sync_type t) && byte_range global (Region.offset (List.rev fields)) <> None ->
-          region_locks region (List.fold_left (fun acc (_, locks) ->
-              LockDomain.MustLockset.join acc locks (* join of must set is intersection *)
-            ) (LockDomain.MustLockset.all ()) accesses)
-        | _ -> []
+      let is_data = match fields with
+        | [] | {fbitfield = None; _} :: _ -> not (contains_sync_type t) && byte_range global (Region.offset (List.rev fields)) <> None
+        | _ -> false
       in
-      match locks, unrollType t with
-      | _ :: _, _ -> List.map (fun lock -> (region, lock)) locks
-      | [], TComp ({cstruct = true; cfields; _}, _) ->
-        List.concat_map (fun f ->
-            protected (f :: fields) f.ftype (List.filter_map (fun (accessed, locks) ->
+      let (facts, done_) = if is_data then protect region accesses else ([], false) in
+      match unrollType t with
+      | TComp ({cstruct = true; cfields; _}, _) when not done_ ->
+        facts @ List.concat_map (fun f ->
+            regions (f :: fields) f.ftype (List.filter_map (fun (accessed, data) ->
                 match accessed with
-                | [] -> Some ([], locks)
-                | f' :: accessed when CilType.Fieldinfo.equal f f' -> Some (accessed, locks)
+                | [] -> Some ([], data)
+                | f' :: accessed when CilType.Fieldinfo.equal f f' -> Some (accessed, data)
                 | _ -> None
               ) accesses)
           ) cfields
-      | [], _ -> []
+      | _ -> facts
     in
-    if source_anchor global = None then [] else protected [] global.vtype accesses
+    if source_anchor global = None then [] else regions [] global.vtype accesses
 
-  (** [protected] are the regions protected by locks in the whole execution. [shared] is the multi-threaded phase
-      epoch, if exported, with the protected regions that it scopes. *)
-  let entry ~task ~threads ~points ~accesses ~thread_facts ~protected ~shared =
-    let shared_epoch, shared_protected = match shared with
-      | Some (epoch, protected) -> [("shared", epoch)], protected
-      | None -> [], []
-    in
-    let protected = List.map (fun p -> (p, "whole")) protected @ List.map (fun p -> (p, "shared")) shared_protected in
+  (** The largest regions of a global, the whole object or parts of a struct, that are protected by common locks at
+      all given accesses to them, with these locks. Each access consists of the accessed fields and the locks held. *)
+  let protected_fields (global: varinfo) accesses =
+    fold_regions global accesses (fun region accesses ->
+        let locks = region_locks region (List.fold_left (fun acc (_, locks) ->
+            LockDomain.MustLockset.join acc locks (* join of must set is intersection *)
+          ) (LockDomain.MustLockset.all ()) accesses)
+        in
+        (List.map (fun lock -> (region, lock)) locks, locks <> [])
+      )
+
+  (** [epochs] are the epochs besides [whole], and [protected] the protected regions with the epochs that scope them. *)
+  let entry ~task ~threads ~points ~accesses ~thread_facts ~epochs ~protected =
     let accesses = List.filter (fun (global, _, _) -> source_anchor global <> None) accesses in
     let regions = Hashtbl.create 17 in (* by name *)
     let region_vars = Hashtbl.create 17 in
@@ -552,7 +554,7 @@ struct
             ]);
           ("threads", `O (("main", `O [("kind", `String "main"); ("entry", `String main_entry)]) :: threads));
           ("points", `O points); ("objects", `O (sorted object_fields)); ("regions", `O (sorted region_fields));
-          ("locks", `O (sorted lock_fields)); ("epochs", `O (("whole", `O [("kind", `String "whole")]) :: shared_epoch));
+          ("locks", `O (sorted lock_fields)); ("epochs", `O (("whole", `O [("kind", `String "whole")]) :: epochs));
           ("facts", `A facts);
         ]);
     ]
@@ -723,6 +725,14 @@ struct
     thread: string;
     mhp: MHP.t;
     locks: LockDomain.MustLockset.t;
+  }
+
+  (** An access to a global, with the locks held and the MHP information of the threads that may make it.
+      If main makes it, [main_sources] are the nodes of main on whose outgoing edges it may be made. *)
+  type located_access = {
+    held: LockDomain.MustLockset.t;
+    main_sources: Node.t list option;
+    mhps: MHP.t list;
   }
 
   let concurrency_details () =
@@ -1018,10 +1028,9 @@ struct
     in
     let accesses = List.sort (fun (g1, t1, _) (g2, t2, _) -> compare (t1, g1.vname) (t2, g2.vname)) accesses in
 
-    (* protects: for whole globals by Goblint's protection, otherwise for fields by the locks held at all accesses that
-       may reach them. In contrast to the former, these include accesses before the first thread is created and
-       accesses through unknown pointers. *)
-    let ask: Queries.ask = {f = R.ask_global} in
+    (* protects: for the largest regions of globals, whole objects or parts of structs, by the locks held at all
+       accesses that may reach them. These include accesses before the first thread is created and accesses through
+       unknown pointers. *)
     let events_known = NH.fold (fun _ (events, _) known -> known && not (AccessDomain.EventSet.is_top events)) node_events true in
     let is_access ({kind; _}: AccessDomain.Event.t) = match kind with
       | Read | Write | Free -> true
@@ -1053,57 +1062,44 @@ struct
       else
         fun _ -> []
     in
-    let protected =
-      let protected_fields = protected_fields all_events in
-      List.concat_map (fun global ->
-          match Concurrency.protecting_locks ~ask Strong global with
-          | [] -> protected_fields global
-          | locks -> List.map (fun lock -> ((global, []), lock)) locks
-        ) (Concurrency.globals ())
-    in
-    (* Whether a region is already protected by the lock in the whole execution. *)
-    let is_protected ((global, fields): Concurrency.Region.t) lock =
+    let protected = List.concat_map (protected_fields all_events) (Concurrency.globals ()) in
+    (* Whether a region is protected by the lock according to some facts, possibly as a part of a larger region. *)
+    let covers facts ((global, fields): Concurrency.Region.t) lock =
       List.exists (fun ((global', fields'), lock') ->
           CilType.Varinfo.equal global global' && Concurrency.Region.is_prefix fields' fields && String.equal (Concurrency.Lock.name lock) (Concurrency.Lock.name lock')
-        ) protected
+        ) facts
     in
 
-    (* shared: the multi-threaded phase of main, as an interval epoch of main from before the line on which main
-       starts its threads to before the first line on which it is single-threaded again after joining them.
-       A marker at a line denotes the boundary before the statement at its first token. That statement, even a
-       macro expansion, is entered by edges from outside the line, so its visits are the feasible edges entering
-       the line from elsewhere, which must all target the same node. Feasibility excludes, e.g., the back edge
-       of a do-while(0) loop from a CHECK-style macro, which is inside the line anyway. On all paths of main's
-       function, markers must alternate, starting with the entry marker.
-       The window contains the events of other threads and those of main after an entry and before the next exit
-       marker visit. Goblint's weak protection covers all accesses in multi-threaded mode, which includes all
-       accesses of other threads, but not main's accesses in single-threaded mode in the window: after the entry
-       marker and before the spawn, and after the last join and before the exit marker. These are checked here. *)
-    let shared =
-      let contexts n = Option.value (NH.find_opt (Lazy.force node_contexts) n) ~default:[] in
-      let mode n =
-        match contexts n with
-        | [] -> `Dead
-        | contexts ->
-          let modes = List.map (fun (lvar, local) ->
-              match R.ask_local lvar ~local CurrentThreadId with
-              | `Lifted tid when ThreadIdDomain.Thread.is_main tid ->
-                if R.ask_local lvar ~local (MustBeSingleThreaded {since_start = false}) then `Single else `Multi
-              | _ -> `Mixed
-            ) contexts
-          in
-          if List.for_all ((=) `Single) modes then `Single
-          else if List.for_all ((=) `Multi) modes then `Multi
-          else `Mixed
-      in
-      let in_main n = String.equal (Node.find_fundec n).svar.vname main_entry in
-      let main_nodes = NH.fold (fun n _ acc -> if in_main n then n :: acc else acc) (Lazy.force node_contexts) [] in
-      let modes = NH.create 64 in
-      List.iter (fun n -> NH.replace modes n (mode n)) main_nodes;
-      let mode n = Option.value (NH.find_opt modes n) ~default:`Dead in
-      (* Feasible edges to live nodes: a branch is infeasible if its condition has the other truth value in all contexts. *)
-      let successors u =
-        List.filter (fun (edges, v) ->
+    (* The live nodes of main's function, with the mode in which main visits them, and the feasible edges between them. *)
+    let contexts n = Option.value (NH.find_opt (Lazy.force node_contexts) n) ~default:[] in
+    let mode n =
+      match contexts n with
+      | [] -> `Dead
+      | contexts ->
+        let modes = List.map (fun (lvar, local) ->
+            match R.ask_local lvar ~local CurrentThreadId with
+            | `Lifted tid when ThreadIdDomain.Thread.is_main tid ->
+              if R.ask_local lvar ~local (MustBeSingleThreaded {since_start = false}) then `Single else `Multi
+            | _ -> `Mixed
+          ) contexts
+        in
+        if List.for_all ((=) `Single) modes then `Single
+        else if List.for_all ((=) `Multi) modes then `Multi
+        else `Mixed
+    in
+    let in_main n = String.equal (Node.find_fundec n).svar.vname main_entry in
+    let main_nodes = NH.fold (fun n _ acc -> if in_main n then n :: acc else acc) (Lazy.force node_contexts) [] in
+    let modes = NH.create 64 in
+    List.iter (fun n -> NH.replace modes n (mode n)) main_nodes;
+    let mode n = Option.value (NH.find_opt modes n) ~default:`Dead in
+    let entry_node = List.find_opt (function Node.FunctionEntry _ -> true | _ -> false) main_nodes in
+    (* Feasible edges to live nodes: a branch is infeasible if its condition has the other truth value in all contexts. *)
+    let feasible = NH.create 64 in
+    let successors u =
+      match NH.find_opt feasible u with
+      | Some edges -> edges
+      | None ->
+        let edges = List.filter (fun (edges, v) ->
             mode v <> `Dead && List.for_all (fun (_, (edge: Edge.t)) ->
                 match edge with
                 | Test (exp, branch) ->
@@ -1115,27 +1111,66 @@ struct
                 | _ -> true
               ) edges
           ) (FileCfg.Cfg.next u)
-      in
-      let line_of = function
-        | Node.Statement s -> let loc = (CilLocation.get_stmtLoc s).loc in Some (loc.file, loc.line)
-        | _ -> None
-      in
-      let on_line line n = line_of n = Some line in
-      (* A marker at a line: its location at the line's first token and the node that all edges entering the line target. *)
-      let marker ((file, line_number) as line) =
-        let entries = List.concat_map (fun u ->
-            if on_line line u then [] else List.filter_map (fun (_, v) -> if on_line line v then Some v else None) (successors u)
-          ) main_nodes
         in
-        match Concurrency.line_start_column file line_number, entries with
-        | Some column, n :: rest when List.for_all (Node.equal n) rest ->
-          let loc = match n with
-            | Statement s -> (CilLocation.get_stmtLoc s).loc
-            | _ -> assert false (* on the line *)
-          in
-          Some ({loc with column}, n)
-        | _ -> None
+        NH.replace feasible u edges;
+        edges
+    in
+    let line_of = function
+      | Node.Statement s -> let loc = (CilLocation.get_stmtLoc s).loc in Some (loc.file, loc.line)
+      | _ -> None
+    in
+    let on_line line n = line_of n = Some line in
+    (* The targets of the feasible edges entering each line from elsewhere. *)
+    let line_entries = lazy (
+      let table = Hashtbl.create 64 in
+      List.iter (fun u ->
+          List.iter (fun (_, v) ->
+              match line_of v with
+              | Some line when not (on_line line u) -> Hashtbl.add table line v
+              | _ -> ()
+            ) (successors u)
+        ) main_nodes;
+      table
+    )
+    in
+    (* A marker at a line: its location at the line's first token and the node that all edges entering the line target.
+       A marker at a line denotes the boundary before the statement at its first token. That statement, even a macro
+       expansion, is entered by edges from outside the line, so its visits are the feasible edges entering the line
+       from elsewhere, which must all target the same node. Feasibility excludes, e.g., the back edge of a do-while(0)
+       loop from a CHECK-style macro, which is inside the line anyway. *)
+    let marker ((file, line_number) as line) =
+      match Concurrency.line_start_column file line_number, Hashtbl.find_all (Lazy.force line_entries) line with
+      | Some column, n :: rest when List.for_all (Node.equal n) rest ->
+        let loc = match n with
+          | Node.Statement s -> (CilLocation.get_stmtLoc s).loc
+          | _ -> assert false (* on the line *)
+        in
+        Some ({loc with column}, n)
+      | _ -> None
+    in
+    (* The nodes reachable from some nodes by feasible edges, including these nodes, avoiding a node. *)
+    let reachable ?avoid starts =
+      let seen = NH.create 64 in
+      let rec visit u =
+        if not (NH.mem seen u) && not (BatOption.map_default (Node.equal u) false avoid) then (
+          NH.replace seen u ();
+          List.iter (fun (_, v) -> visit v) (successors u)
+        )
       in
+      List.iter visit starts;
+      seen
+    in
+    let defined = Hashtbl.create 17 in
+    List.iter (function GFun (fd, _) -> Hashtbl.replace defined fd.svar.vid fd | _ -> ()) !Cilfacade.current_file.globals;
+
+    (* shared: the multi-threaded phase of main, as an interval epoch of main from before the line on which main
+       starts its threads to before the first line on which it is single-threaded again after joining them.
+       On all paths of main's function, markers must alternate, starting with the entry marker.
+       The window contains the events of other threads and those of main after an entry and before the next exit
+       marker visit. These are all accesses in multi-threaded mode, which includes all accesses of other threads, and
+       main's accesses in single-threaded mode in the window: after the entry marker and before the spawn, and after
+       the last join and before the exit marker. *)
+    let shared =
       let transitions from into = List.concat_map (fun u ->
           if mode u = from then List.filter_map (fun (_, v) -> if mode v = into then Some (u, v) else None) (successors u) else []
         ) main_nodes
@@ -1182,8 +1217,6 @@ struct
         if !error || List.exists (fun n -> state n = 0) main_nodes then None
         else Some (fun n -> state n land opened <> 0)
       in
-      let defined = Hashtbl.create 17 in
-      List.iter (function GFun (fd, _) -> Hashtbl.replace defined fd.svar.vid () | _ -> ()) !Cilfacade.current_file.globals;
       (* Accesses of main in single-threaded mode in an open activation, or None if it may access any global there. *)
       let uncovered is_open =
         let uncovered = ref [] in
@@ -1194,7 +1227,13 @@ struct
                   if mode u = `Single || mode v = `Single then (
                     List.iter (fun (_, (edge: Edge.t)) ->
                         match edge with
-                        | Proc (_, Lval (Var f, NoOffset), _) when not (Hashtbl.mem defined f.vid) -> () (* library accesses are events at v *)
+                        | Proc (_, Lval (Var f, NoOffset), args) when not (Hashtbl.mem defined f.vid) ->
+                          (* Library accesses are events at v, but pthread_once calls its init routine. *)
+                          begin match (LibraryFunctions.find f).special args with
+                            | Once _ -> any := true
+                            | _ -> ()
+                            | exception _ -> any := true
+                          end
                         | Proc _ -> any := true (* accesses in callees are not events of this function *)
                         | _ -> ()
                       ) edges;
@@ -1208,7 +1247,6 @@ struct
           ) main_nodes;
         if !any then None else Some !uncovered
       in
-      let entry_node = List.find_opt (function Node.FunctionEntry _ -> true | _ -> false) main_nodes in
       match entry_node, entry_marker with
       | Some entry, Some (b_line, entry_loc, b) when not (List.exists (fun n -> mode n = `Mixed) main_nodes) ->
         let exit_marker = List.find_map (fun z_line ->
@@ -1220,25 +1258,15 @@ struct
           ) exit_candidates
         in
         Option.bind exit_marker (fun (exit_loc, z, is_open) ->
-            (* Protection of the accesses in the window only: weak protection for globals that are not accessed
-               in single-threaded mode there, otherwise for fields by all accesses in multi-threaded mode and
-               those in single-threaded mode there. *)
-            let protected = match uncovered is_open with
+            let in_window = match uncovered is_open with
               | None -> []
               | Some uncovered ->
-                let uncovered_to = accesses_to uncovered in
-                let protected_fields = protected_fields (uncovered @ List.filter (fun ({multi; _}: AccessDomain.Event.t) -> multi) all_events) in
-                List.concat_map (fun global ->
-                    let locks = if uncovered_to global = [] then Concurrency.protecting_locks ~ask Weak global else [] in
-                    match locks with
-                    | [] -> protected_fields global
-                    | _ -> List.map (fun lock -> ((global, []), lock)) locks
-                  ) (Concurrency.globals ())
+                let multi = List.filter (fun ({multi; _}: AccessDomain.Event.t) -> multi) all_events in
+                List.concat_map (protected_fields (uncovered @ multi)) (Concurrency.globals ())
             in
-            let protected = List.filter (fun (region, lock) -> not (is_protected region lock)) protected in
-            match protected with
+            match List.filter (fun (region, lock) -> not (covers protected region lock)) in_window with
             | [] -> None
-            | _ ->
+            | protected ->
               let entry_point = point ~thread:"main" entry_loc [b] in
               let exit_point = point ~thread:"main" exit_loc [z] in
               Some (`O [
@@ -1249,8 +1277,303 @@ struct
           )
       | _ -> None
     in
+    let shared_protected = match shared with Some (_, protected) -> protected | None -> [] in
+
+    (* initialized: interval epochs of main without an exit, which last until the end of the execution. Each one
+       starts at an entry point b in main after which main accesses a region only with the lock, which other threads
+       always hold when accessing it. This scopes facts to after main initializes a region without the lock, even if
+       main never joins the other threads, or starts some before the initialization.
+       The window E(b) contains all events that do not happen before b. If main visits b at most once, which requires
+       that nothing else calls main and that it does not call setjmp, its accesses before b are not in the window: an
+       access in main's function is made on an edge entering its node, and one in a callee on a call edge in main that
+       may lead to it. An access is main's if it is made single-threaded or at a node that only main reaches.
+       Main's accesses without the lock must happen before the other threads that access the region are started:
+       otherwise they may race with them, or the epoch may only start after the threads are joined. *)
+    let initialized =
+      match entry_node with
+      | Some (Node.FunctionEntry main_fundec as entry) when events_known ->
+        (* Whether nothing else calls main, i.e., the file never uses it as a value, and main does not call setjmp. *)
+        let main_once =
+          let used = ref false in
+          Cil.visitCilFileSameGlobals (object
+            inherit Cil.nopCilVisitor
+            method! vvrbl v =
+              if CilType.Varinfo.equal v main_fundec.svar then used := true;
+              SkipChildren
+          end) !Cilfacade.current_file;
+          let setjmp = ref false in
+          let visitor = object
+            inherit Cil.nopCilVisitor
+            method! vinst = function
+              | Call (_, Lval (Var f, NoOffset), args, _, _) ->
+                begin match (LibraryFunctions.find f).special args with
+                  | Setjmp _ -> setjmp := true
+                  | _ -> ()
+                  | exception _ -> setjmp := true
+                end;
+                SkipChildren
+              | _ -> SkipChildren
+          end in
+          ignore (Cil.visitCilFunction visitor main_fundec);
+          not !used && not !setjmp
+        in
+        if not main_once then []
+        else
+          (* The defined functions that a node's call edges may call, or None if they may call any. A pthread_once
+             call calls its init routine in the same thread. *)
+          let callees u =
+            let functions fexp =
+              match fexp with
+              | Lval (Var f, NoOffset) -> Some [f.vid]
+              | _ ->
+                let targets = List.map (fun (lvar, local) -> R.ask_local lvar ~local (EvalFunvar fexp)) (contexts u) in
+                if List.exists (fun ad -> Queries.AD.is_top ad || Queries.AD.mem Queries.AD.Addr.UnknownPtr ad) targets then None
+                else Some (List.concat_map (fun ad -> List.map (fun (f: varinfo) -> f.vid) (Queries.AD.to_var_may ad)) targets)
+            in
+            let append vids = Option.map (fun vids' -> vids' @ vids) in
+            List.fold_left (fun acc (edges, _) ->
+                List.fold_left (fun acc (_, (edge: Edge.t)) ->
+                    match acc, edge with
+                    | None, _ -> None
+                    | Some vids, Proc (_, (Lval (Var f, NoOffset) as fexp), args) when not (Hashtbl.mem defined f.vid) ->
+                      begin match (LibraryFunctions.find f).special args with
+                        | Once {init_routine; _} -> append vids (functions init_routine)
+                        | _ -> append vids (functions fexp)
+                        | exception _ -> None
+                      end
+                    | Some vids, Proc (_, fexp, _) -> append vids (functions fexp)
+                    | Some _, _ -> acc
+                  ) acc edges
+              ) (Some []) (FileCfg.Cfg.next u)
+            |> Option.map (List.filter (Hashtbl.mem defined))
+          in
+          (* The call graph of the defined functions, from the call edges of their live nodes. *)
+          let calls = Hashtbl.create 113 in
+          let calls_any = Hashtbl.create 17 in
+          NH.iter (fun u _ ->
+              let caller = (Node.find_fundec u).svar.vid in
+              match callees u with
+              | None -> Hashtbl.replace calls_any caller ()
+              | Some vids -> List.iter (Hashtbl.add calls caller) vids
+            ) (Lazy.force node_contexts);
+          (* The functions that a call edge in main may lead to, by vid, with the source nodes of these edges. *)
+          let main_callers = Hashtbl.create 113 in
+          List.iter (fun u ->
+              let reached = match callees u with
+                | None -> None
+                | Some [] -> Some []
+                | Some vids ->
+                  let seen = Hashtbl.create 17 in
+                  let any = ref false in
+                  let rec visit vid =
+                    if not (Hashtbl.mem seen vid) then (
+                      Hashtbl.replace seen vid ();
+                      if Hashtbl.mem calls_any vid then any := true;
+                      List.iter visit (Hashtbl.find_all calls vid)
+                    )
+                  in
+                  List.iter visit vids;
+                  if !any then None else Some (Hashtbl.fold (fun vid () acc -> vid :: acc) seen [])
+              in
+              let reached = match reached with
+                | Some vids -> vids
+                | None -> Hashtbl.fold (fun vid _ acc -> vid :: acc) defined []
+              in
+              List.iter (fun vid -> Hashtbl.add main_callers vid u) reached
+            ) main_nodes;
+          (* The predecessors of the nodes of main by feasible edges. *)
+          let preds = NH.create 64 in
+          List.iter (fun u -> List.iter (fun (_, v) -> NH.add preds v u) (successors u)) main_nodes;
+          (* The nodes on whose outgoing edges an access at a node may be made: for a node of main, only those with a
+             feasible edge to it, which excludes, e.g., the back edge of a do-while(0) loop, if there are any. *)
+          let accessing v all_preds =
+            if in_main v then match NH.find_all preds v with [] -> all_preds | preds -> preds
+            else all_preds
+          in
+          (* The nodes of main on whose outgoing edges an access of main at a node may be made, or None if it cannot
+             be located. An access at the entry of main is before every entry point. *)
+          let sources v preds =
+            let fundec = Node.find_fundec v in
+            if CilType.Fundec.equal fundec main_fundec then
+              match v, preds with
+              | Node.FunctionEntry _, [] -> Some []
+              | _, [] -> None
+              | _, preds -> Some preds
+            else
+              match Hashtbl.find_all main_callers fundec.svar.vid with
+              | [] -> None
+              | us -> Some us
+          in
+          let is_main_tid = function
+            | `Lifted tid -> ThreadIdDomain.Thread.is_main tid
+            | _ -> false
+          in
+          (* The accesses to each global, by vid, and those through unknown pointers. Each one has the locks held, the
+             MHP information of the threads that make it, and if it is main's, the nodes of main it is made after. *)
+          let located = Hashtbl.create 113 in
+          let unknown = ref [] in
+          NH.iter (fun v (events, preds) ->
+              match events with
+              | `Top -> () (* not events_known *)
+              | `Lifted _ ->
+                let preds = accessing v preds in
+                let mhps = List.sort_uniq MHP.compare (List.concat_map mhps_at (v :: preds)) in
+                let only_main = mhps <> [] && List.for_all (fun (mhp: MHP.t) -> is_main_tid mhp.tid) mhps in
+                let main_sources = lazy (sources v preds) in
+                let main_mhps = List.filter (fun (mhp: MHP.t) -> is_main_tid mhp.tid) mhps in
+                let seen = ref [] in (* to skip duplicates at this node *)
+                AccessDomain.EventSet.iter (fun ({var_opt; offs_opt; locks; multi; _} as event: AccessDomain.Event.t) ->
+                    if is_access event then (
+                      let is_main = not multi || only_main in
+                      let target = Option.map (fun (global: varinfo) ->
+                          (global.vid, BatOption.map_default (Concurrency.Region.accessed_fields global) [] offs_opt)
+                        ) var_opt
+                      in
+                      let same (target', is_main', locks') =
+                        Option.equal (fun (vid, fields) (vid', fields') -> vid = vid' && List.equal CilType.Fieldinfo.equal fields fields') target target'
+                        && Bool.equal is_main is_main' && LockDomain.MustLockset.equal locks locks'
+                      in
+                      if not (List.exists same !seen) then (
+                        seen := (target, is_main, locks) :: !seen;
+                        let access =
+                          if is_main then {held = locks; main_sources = Lazy.force main_sources; mhps = main_mhps}
+                          else {held = locks; main_sources = None; mhps}
+                        in
+                        match target with
+                        | Some (vid, fields) -> Hashtbl.add located vid (fields, access)
+                        | None -> unknown := access :: !unknown
+                      )
+                    )
+                  ) events
+            ) node_events;
+          let accesses_to (global: varinfo) =
+            Hashtbl.find_all located global.vid
+            @ List.concat_map (fun fields -> List.map (fun access -> (fields, access)) !unknown) (may_point_to global)
+          in
+          (* Entry points: the markers in main that main visits at most once, in source order. Main's entry is not
+             visited again, so a marker is visited again if a node reachable from it has an edge entering its line. *)
+          let entry_points = lazy (
+            let lines = List.sort_uniq compare (List.filter_map line_of main_nodes) in
+            List.filter_map (fun line ->
+                Option.bind (marker line) (fun (loc, b) ->
+                    let reached = reachable [b] in
+                    let again = NH.fold (fun u () again ->
+                        again || (not (on_line line u) && List.exists (fun (_, v) -> Node.equal v b) (successors u))
+                      ) reached false
+                    in
+                    if again then None else Some (loc, b)
+                  )
+              ) lines
+          )
+          in
+          (* The number of nodes of main that an entry point dominates. *)
+          let all_reached = NH.length (reachable [entry]) in
+          let dominated_counts = NH.create 17 in
+          let dominated b =
+            match NH.find_opt dominated_counts b with
+            | Some n -> n
+            | None ->
+              let n = all_reached - NH.length (reachable ~avoid:b [entry]) in
+              NH.replace dominated_counts b n;
+              n
+          in
+          (* The best entry point after which no edge leaving the sources is taken: the one dominating the most nodes,
+             which prefers the earliest point after initialization over, e.g., an error exit, and the first in the source
+             on a tie. *)
+          let first_after sources =
+            let before = NH.create 64 in (* the nodes that can reach a source *)
+            let rec visit v =
+              if not (NH.mem before v) then (
+                NH.replace before v ();
+                List.iter visit (NH.find_all preds v)
+              )
+            in
+            List.iter visit sources;
+            List.fold_left (fun best (loc, b) ->
+                if NH.mem before b then best
+                else
+                  match best with
+                  | Some (_, b') when dominated b' >= dominated b -> best
+                  | _ -> Some (loc, b)
+              ) None (Lazy.force entry_points)
+          in
+          (* Whether main's accesses can only happen before the threads making the others are started. *)
+          let before_started main_accesses others =
+            let others = List.sort_uniq MHP.compare (List.concat_map (fun (access: located_access) -> access.mhps) others) in
+            List.for_all (fun (access: located_access) ->
+                access.mhps <> [] && List.for_all (fun (mhp: MHP.t) ->
+                    match mhp.tid with
+                    | `Lifted main_tid ->
+                      List.for_all (fun (other: MHP.t) ->
+                          match other.tid with
+                          | `Lifted tid -> ThreadIdDomain.Thread.is_main tid || MHP.definitely_not_started (main_tid, mhp.created) tid
+                          | _ -> false
+                        ) others
+                    | _ -> false
+                  ) access.mhps
+              ) main_accesses
+          in
+          let facts = List.concat_map (fun global ->
+              Concurrency.fold_regions global (accesses_to global) (fun region accesses ->
+                  let accesses = List.map snd accesses in
+                  let others = List.filter (fun (access: located_access) -> access.main_sources = None) accesses in
+                  let held = List.fold_left (fun acc (access: located_access) ->
+                      LockDomain.MustLockset.join acc access.held (* join of must set is intersection *)
+                    ) (LockDomain.MustLockset.all ()) others
+                  in
+                  let locks =
+                    if others = [] || LockDomain.MustLockset.is_all held then [] (* only main accesses it *)
+                    else Concurrency.exportable_locks region (LockDomain.MustLockset.elements held)
+                  in
+                  List.fold_left (fun (facts, whole) (must_lock, lock) ->
+                      let without = List.filter (fun (access: located_access) -> not (LockDomain.MustLockset.mem must_lock access.held)) accesses in
+                      if without = [] then (facts, true)
+                      else if List.exists (fun (access: located_access) -> access.main_sources = None) without then (facts, whole)
+                      else if not (before_started without others) then (facts, whole)
+                      else
+                        match first_after (List.concat_map (fun (access: located_access) -> Option.get access.main_sources) without) with
+                        | Some (loc, b) -> (((region, lock), (loc, b)) :: facts, whole)
+                        | None -> (facts, whole)
+                    ) ([], false) locks
+                )
+            ) (Concurrency.globals ())
+          in
+          (* Prefer whole, then shared, and do not repeat a fact for a part of a region in the same epoch. *)
+          let facts = List.filter (fun ((((global, fields) as region), lock), (_, b)) ->
+              not (covers protected region lock || covers shared_protected region lock)
+              && not (List.exists (fun (((global', fields'), lock'), (_, b')) ->
+                  Node.equal b b' && CilType.Varinfo.equal global global' && List.compare_lengths fields' fields < 0
+                  && Concurrency.Region.is_prefix fields' fields && String.equal (Concurrency.Lock.name lock) (Concurrency.Lock.name lock')
+                ) facts)
+            ) facts
+          in
+          (* One epoch per distinct entry point, in source order. *)
+          let epochs = List.filter_map (fun (loc, b) ->
+              match List.filter_map (fun (fact, (_, b')) -> if Node.equal b b' then Some fact else None) facts with
+              | [] -> None
+              | protected ->
+                let entry_point = point ~thread:"main" loc [b] in
+                let epoch = `O [
+                    ("kind", `String "interval"); ("thread", `String "main");
+                    ("entry", `String entry_point); ("bindings", `A []);
+                  ]
+                in
+                Some (Printf.sprintf "initialized_%d_%d" loc.line loc.column, epoch, protected)
+            ) (if facts = [] then [] else Lazy.force entry_points)
+          in
+          epochs
+      | _ -> []
+    in
+
+    let epochs, scoped = match shared with
+      | Some (epoch, protected) -> [("shared", epoch)], List.map (fun fact -> (fact, "shared")) protected
+      | None -> [], []
+    in
+    let epochs = epochs @ List.map (fun (name, epoch, _) -> (name, epoch)) initialized in
+    let scoped = scoped @ List.concat_map (fun (name, _, protected) -> List.map (fun fact -> (fact, name)) protected) initialized in
+    let protected = List.map (fun fact -> (fact, "whole")) protected @ scoped in
     let sorted table = List.sort (fun (a, _) (b, _) -> String.compare a b) (Hashtbl.fold (fun id value xs -> (id, value) :: xs) table []) in
-    (sorted thread_fields, sorted point_fields, accesses, thread_facts, protected, shared)
+    (sorted thread_fields, sorted point_fields, accesses, thread_facts, epochs, protected)
 
   let write () =
     let input_files = GobConfig.get_string_list "files" in
@@ -1541,8 +1864,8 @@ struct
     let yaml_entries = List.rev_map YamlWitnessType.Entry.to_yaml entries in (* reverse to make entries in file in the same order as generation messages *)
     let yaml_entries =
       if entry_type_enabled Concurrency.entry_type then
-        let threads, points, accesses, thread_facts, protected, shared = concurrency_details () in
-        yaml_entries @ [Concurrency.entry ~task ~threads ~points ~accesses ~thread_facts ~protected ~shared]
+        let threads, points, accesses, thread_facts, epochs, protected = concurrency_details () in
+        yaml_entries @ [Concurrency.entry ~task ~threads ~points ~accesses ~thread_facts ~epochs ~protected]
       else
         yaml_entries
     in
