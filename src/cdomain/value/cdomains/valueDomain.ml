@@ -16,8 +16,8 @@ module type S =
 sig
   include Lattice.S
   type offs
-  val eval_offset: VDQ.t -> t-> offs -> exp option -> lval option -> typ -> t
-  val update_offset: ?blob_destructive:bool -> VDQ.t -> t -> offs -> t -> exp option -> lval -> typ -> t
+  val eval_offset: VDQ.t -> t-> offs -> lval_raw:lval option -> (varinfo * offset) option -> typ -> t
+  val update_offset: ?blob_destructive:bool -> VDQ.t -> t -> offs -> t -> lval_raw:lval option -> (varinfo * offset) -> typ -> t
   val update_array_lengths: (exp -> t) -> t -> Cil.typ -> t
   val affect_move: ?replace_with_const:bool -> VDQ.t -> t -> varinfo -> (exp -> int option) -> t
   val affecting_vars: t -> varinfo list
@@ -800,9 +800,8 @@ struct
 
 
   (* take the last offset in offset and move it over to left *)
-  let shift_one_over left offset =
-    match left, offset with
-    | Some(left), Some(offset) ->
+  let shift_one_over = function
+    | Some(left, offset) ->
       begin
         (* Remove the first part of an offset, returns (removedPart, remainingOffset) *)
         let removeFirstOffset offset =
@@ -811,11 +810,11 @@ struct
           | Index(exp, o) -> Index(exp, NoOffset), o
           | NoOffset -> offset, offset in
         let removed, remaining = removeFirstOffset offset in
-        Some (Cil.addOffsetLval removed left), Some(remaining)
+        Some (Cil.addOffsetLval removed left, remaining)
       end
-    | _ -> None, None
+    | _ -> None
 
-  let determine_offset (ask: VDQ.t) left offset exp v =
+  let determine_offset (ask: VDQ.t) lo v =
     let rec contains_pointer exp = (* CIL offsets containing pointers is no issue here, as pointers can only occur in `Index and the domain *)
       match exp with               (* does not partition according to expressions having `Index in them *)
       |	Const _
@@ -861,28 +860,29 @@ struct
       in
       typeSigWithAttrs (List.filter attrFilter) t
     in
-    match left, offset with
-    | Some(Var(_), _), Some(Index(exp, _)) -> (* The offset does not matter here, exp is used to index into this array *)
+    match lo with
+    | Some((Var(_), _), Index(exp, _)) -> (* The offset does not matter here, exp is used to index into this array *)
       if not (contains_pointer exp) then
         Some exp
       else
         None
-    | Some((Mem(ptr), NoOffset)), Some(NoOffset) ->
+    | Some((Mem(ptr), NoOffset), NoOffset) ->
       begin
         match v with
-        | Some (v') ->
+        | Some (v', o') ->
+          let lv' = (Var v', o') in
           begin
             try
               (* This should mean the entire expression we have here is a pointer into the array *)
-              if Cil.isArrayType (Cilfacade.typeOfLval v') then
+              if Cil.isArrayType (Cilfacade.typeOfLval lv') then
                 let expr = ptr in
-                let start_of_array = StartOf v' in
+                let start_of_array = StartOf lv' in
                 let start_type = typeSigWithoutArraylen (Cilfacade.typeOf start_of_array) in
                 let expr_type = typeSigWithoutArraylen (Cilfacade.typeOf ptr) in
                 (* Comparing types for structural equality is incorrect here, use typeSig *)
                 (* as explained at https://people.eecs.berkeley.edu/~necula/cil/api/Cil.html#TYPEtyp *)
                 if start_type = expr_type then
-                  Some (equiv_expr expr v')
+                  Some (equiv_expr expr lv')
                 else
                   (* If types do not agree here, this means that we were looking at pointers that *)
                   (* contain more than one array access. Those are not supported. *)
@@ -894,7 +894,7 @@ struct
         | _ ->
           None
       end
-    | _, _ ->  None
+    | _ ->  None
 
   let zero_init_calloced_memory zeroinit x t =
     let malloc =
@@ -921,27 +921,27 @@ struct
     join malloc calloc
 
   (* Funny, this does not compile without the final type annotation! *)
-  let rec eval_offset (ask: VDQ.t) (x: t) (offs:offs) (exp:exp option) (v:lval option) (t:typ): t =
-    let rec do_eval_offset (x:t) (offs:offs) (l:lval option) (o:offset option): t =
-      if M.tracing then M.traceli "eval_offset" "do_eval_offset %a %a (%a)" pretty x Offs.pretty offs (Pretty.docOpt (CilType.Exp.pretty ())) exp;
+  let rec eval_offset (ask: VDQ.t) (x: t) (offs:offs) ~(lval_raw:lval option) (v:(varinfo * offset) option) (t:typ): t =
+    let rec do_eval_offset (x:t) (offs:offs) (lo: (lval * offset) option): t =
+      if M.tracing then M.traceli "eval_offset" "do_eval_offset %a %a (%a)" pretty x Offs.pretty offs (Pretty.docOpt (CilType.Lval.pretty ())) lval_raw;
       let r =
         match x, offs with
         | Blob((va, _, zeroinit) as c), `Index (_, ox) ->
           begin
-            let l', o' = shift_one_over l o in
-            let ev = do_eval_offset (Blobs.value c) ox l' o' in
+            let lo' = shift_one_over lo in
+            let ev = do_eval_offset (Blobs.value c) ox lo' in
             zero_init_calloced_memory zeroinit ev t
           end
         | Blob((va, _, zeroinit) as c), `Field _ ->
           begin
-            let l', o' = shift_one_over l o in
-            let ev = do_eval_offset (Blobs.value c) offs l' o' in
+            let lo' = shift_one_over lo in
+            let ev = do_eval_offset (Blobs.value c) offs lo' in
             zero_init_calloced_memory zeroinit ev t
           end
         | Blob((va, _, zeroinit) as c), `NoOffset ->
           begin
-            let l', o' = shift_one_over l o in
-            let ev = do_eval_offset (Blobs.value c) offs l' o' in
+            let lo' = shift_one_over lo in
+            let ev = do_eval_offset (Blobs.value c) offs lo' in
             zero_init_calloced_memory zeroinit ev t
           end
         | Bot, _ -> Bot
@@ -952,8 +952,8 @@ struct
               match x with
               | Struct str ->
                 let x = Structs.get str fld in
-                let l', o' = shift_one_over l o in
-                do_eval_offset x offs l' o'
+                let lo' = shift_one_over lo in
+                do_eval_offset x offs lo'
               | Top -> M.info ~category:Imprecise "Trying to read a field, but the struct is unknown"; top ()
               | _ -> M.warn ~category:Imprecise ~tags:[Category Program] "Trying to read a field, but was not given a struct"; top ()
             end
@@ -967,22 +967,22 @@ struct
                  | _, TFloat(fkind, _)  when not (Cilfacade.isComplexFKind fkind)-> Float (FD.top_of fkind)
                  | _ ->
                    let x = cast ~kind:Internal fld.ftype value in (* TODO: proper castkind *)
-                   let l', o' = shift_one_over l o in
-                   do_eval_offset x offs l' o')
+                   let lo' = shift_one_over lo in
+                   do_eval_offset x offs lo')
               | Top -> M.info ~category:Imprecise "Trying to read a field, but the union is unknown"; top ()
               | _ -> M.warn ~category:Imprecise ~tags:[Category Program] "Trying to read a field, but was not given a union"; top ()
             end
           | `Index (idx, offs) -> begin
-              let l', o' = shift_one_over l o in
+              let lo' = shift_one_over lo in
               match x with
               | Array x ->
-                let e = determine_offset ask l o exp v in
-                do_eval_offset (CArrays.get ask x (e, idx)) offs l' o'
+                let e = determine_offset ask lo v in
+                do_eval_offset (CArrays.get ask x (e, idx)) offs lo'
               | Address _ ->
                 begin
-                  do_eval_offset x offs l' o' (* this used to be `blob `address -> we ignore the index *)
+                  do_eval_offset x offs lo' (* this used to be `blob `address -> we ignore the index *)
                 end
-              | x when IndexDomain.equal_to Z.zero idx = `Eq -> eval_offset ask x offs exp v t (* TODO: why recursive call to outer function? *)
+              | x when IndexDomain.equal_to Z.zero idx = `Eq -> eval_offset ask x offs ~lval_raw v t (* TODO: why recursive call to outer function? *)
               | Top -> M.info ~category:Imprecise "Trying to read an index, but the array is unknown"; top ()
               | _ -> M.warn ~category:Imprecise ~tags:[Category Program] "Trying to read an index, but was not given an array (%a)" pretty x; top ()
             end
@@ -990,15 +990,15 @@ struct
       if M.tracing then M.traceu "eval_offset" "do_eval_offset -> %a" pretty r;
       r
     in
-    let l, o = match exp with
-      | Some(Lval (x,o)) -> Some ((x, NoOffset)), Some(o)
-      | _ -> None, None
+    let lo = match lval_raw with
+      | Some (x, o) -> Some ((x, NoOffset), o)
+      | _ -> None
     in
-    do_eval_offset x offs l o
+    do_eval_offset x offs lo
 
-  let update_offset ?(blob_destructive=false) (ask: VDQ.t) (x:t) (offs:offs) (value:t) (exp:exp option) (v:lval) (t:typ): t =
-    let rec do_update_offset ?(bitfield:int option=None) (x:t) (offs:offs) (l:lval option) (o:offset option):t =
-      if M.tracing then M.traceli "update_offset" "do_update_offset %a %a (%a) %a" pretty x Offs.pretty offs (Pretty.docOpt (CilType.Exp.pretty ())) exp pretty value;
+  let update_offset ?(blob_destructive=false) (ask: VDQ.t) (x:t) (offs:offs) (value:t) ~(lval_raw:lval option) (v:(varinfo * offset)) (t:typ): t =
+    let rec do_update_offset ?(bitfield:int option=None) (x:t) (offs:offs) (lo: (lval * offset) option):t =
+      if M.tracing then M.traceli "update_offset" "do_update_offset %a %a (%a) %a" pretty x Offs.pretty offs (Pretty.docOpt (CilType.Lval.pretty ())) lval_raw pretty value;
       let mu = function Blob (Blob (y, s', zeroinit), s, _) -> Blob (y, SizeDomain.join s s', zeroinit) | x -> x in
       let r =
         match x, offs with
@@ -1006,21 +1006,21 @@ struct
           Mutex
         | Blob (x,s,zeroinit), `Index (_,ofs) ->
           begin
-            let l', o' = shift_one_over l o in
+            let lo' = shift_one_over lo in
             let x = zero_init_calloced_memory zeroinit x t in
-            mu (Blob (join x (do_update_offset x ofs l' o'), s, zeroinit))
+            mu (Blob (join x (do_update_offset x ofs lo'), s, zeroinit))
           end
         | Blob (x,s,zeroinit), `Field(f, _) ->
           begin
             (* We only have Blob for dynamically allocated memory. In these cases t is the type of the lval used to access it, i.e. for a struct s {int x; int y;} a; accessed via a->x     *)
             (* will be int. Here, we need a zero_init of the entire contents of the blob though, which we get by taking the associated f.fcomp. Putting [] for attributes is ok, as we don't *)
             (* consider them in VD *)
-            let l', o' = shift_one_over l o in
+            let lo' = shift_one_over lo in
             let x = zero_init_calloced_memory zeroinit x (TComp (f.fcomp, [])) in
             (* Strong update of scalar variable is possible if the variable is unique and size of written value matches size of blob being written to. *)
             let do_strong_update =
               match v with
-              | (Var var, Field (fld,_)) ->
+              | (var, Field (fld,_)) ->
                 let toptype = fld.fcomp in
                 not @@ ask.is_multiple var
                 && not @@ Cil.isVoidType t      (* Size of value is known *)
@@ -1028,36 +1028,33 @@ struct
               | _ -> false
             in
             if do_strong_update then
-              Blob ((do_update_offset x offs l' o'), s, zeroinit)
+              Blob ((do_update_offset x offs lo'), s, zeroinit)
             else
-              mu (Blob (join x (do_update_offset x offs l' o'), s, zeroinit))
+              mu (Blob (join x (do_update_offset x offs lo'), s, zeroinit))
           end
         | Blob (x,s,zeroinit), `NoOffset -> (* `NoOffset is only remaining possibility for Blob here *)
           begin
             match value with
             | Blob (x2, s2, zeroinit2) -> mu (Blob (join x x2, SizeDomain.join s s2, zeroinit))
             | _ ->
-              let l', o' = shift_one_over l o in
+              let lo' = shift_one_over lo in
               let x = zero_init_calloced_memory zeroinit x t in
               (* Strong update of scalar variable is possible if the variable is unique and size of written value matches size of blob being written to. *)
               let do_strong_update =
-                begin match v with
-                  | (Var var, _) ->
-                    let blob_size_opt = SizeDomain.to_int s in
-                    not @@ ask.is_multiple var
-                    (* TODO: could use ID.equal_to, but only if blob_destructive doesn't actually need known (but ignored!) size *)
-                    && GobOption.exists (fun blob_size -> (* Size of blob is known *)
-                        (not @@ Cil.isVoidType t     (* Size of value is known *)
-                         && Z.equal blob_size (Z.of_int @@ Cil.alignOf_int t))
-                        || blob_destructive
-                      ) blob_size_opt
-                  | _ -> false
-                end
+                let (var, _) = v in
+                let blob_size_opt = SizeDomain.to_int s in
+                not @@ ask.is_multiple var
+                (* TODO: could use ID.equal_to, but only if blob_destructive doesn't actually need known (but ignored!) size *)
+                && GobOption.exists (fun blob_size -> (* Size of blob is known *)
+                    (not @@ Cil.isVoidType t     (* Size of value is known *)
+                     && Z.equal blob_size (Z.of_int @@ Cil.alignOf_int t))
+                    || blob_destructive
+                  ) blob_size_opt
               in
               if do_strong_update then
-                Blob ((do_update_offset x offs l' o'), s, zeroinit)
+                Blob ((do_update_offset x offs lo'), s, zeroinit)
               else
-                mu (Blob (join x (do_update_offset x offs l' o'), s, zeroinit))
+                mu (Blob (join x (do_update_offset x offs lo'), s, zeroinit))
           end
         | Thread _, _ ->
           (* hack for pthread_t variables *)
@@ -1098,8 +1095,8 @@ struct
                 match x with
                 | Struct str ->
                   begin
-                    let l', o' = shift_one_over l o in
-                    let value' = do_update_offset ~bitfield:fld.fbitfield (Structs.get str fld) offs l' o' in
+                    let lo' = shift_one_over lo in
+                    let value' = do_update_offset ~bitfield:fld.fbitfield (Structs.get str fld) offs lo' in
                     Struct (Structs.replace str fld value')
                   end
                 | Bot ->
@@ -1109,13 +1106,13 @@ struct
                     List.fold_left init_field nstruct compinfo.cfields
                   in
                   let strc = init_comp fld.fcomp in
-                  let l', o' = shift_one_over l o in
-                  Struct (Structs.replace strc fld (do_update_offset Bot offs l' o'))
+                  let lo' = shift_one_over lo in
+                  Struct (Structs.replace strc fld (do_update_offset Bot offs lo'))
                 | Top -> M.warn ~category:Imprecise "Trying to update a field, but the struct is unknown"; top ()
                 | _ -> M.warn ~category:Imprecise "Trying to update a field, but was not given a struct"; top ()
               end
             | `Field (fld, offs) -> begin
-                let l', o' = shift_one_over l o in
+                let lo' = shift_one_over lo in
                 match x with
                 | Union (last_fld, prev_val) ->
                   let tempval, tempoffs =
@@ -1142,17 +1139,17 @@ struct
                         top (), offs
                     end
                   in
-                  Union (`Lifted fld, do_update_offset tempval tempoffs l' o')
-                | Bot -> Union (`Lifted fld, do_update_offset Bot offs l' o')
+                  Union (`Lifted fld, do_update_offset tempval tempoffs lo')
+                | Bot -> Union (`Lifted fld, do_update_offset Bot offs lo')
                 | Top -> M.warn ~category:Imprecise "Trying to update a field, but the union is unknown"; top ()
                 | _ -> M.warn ~category:Imprecise "Trying to update a field, but was not given a union"; top ()
               end
             | `Index (idx, offs) -> begin
-                let l', o' = shift_one_over l o in
+                let lo' = shift_one_over lo in
                 match x with
                 | Array x' ->
-                  let e = determine_offset ask l o exp (Some v) in
-                  let new_value_at_index = do_update_offset (CArrays.get ask x' (e,idx)) offs l' o' in
+                  let e = determine_offset ask lo (Some v) in
+                  let new_value_at_index = do_update_offset (CArrays.get ask x' (e,idx)) offs lo' in
                   let new_array_value = CArrays.set ask x' (e, idx) new_value_at_index in
                   Array new_array_value
                 | Bot ->
@@ -1160,8 +1157,8 @@ struct
                       | TArray(t1 ,len,_) -> t1, len
                       | _ -> t, None) in (* This is necessary because t is not a TArray in case of calloc *)
                   let x' = CArrays.bot () in
-                  let e = determine_offset ask l o exp (Some v) in
-                  let new_value_at_index = do_update_offset Bot offs l' o' in
+                  let e = determine_offset ask lo (Some v) in
+                  let new_value_at_index = do_update_offset Bot offs lo' in
                   let new_array_value =  CArrays.set ask x' (e, idx) new_value_at_index in
                   let len_ci = BatOption.bind len (fun e -> Cil.getInteger @@ Cil.constFold true e) in
                   let len_id = BatOption.map SizeDomain.of_int len_ci in
@@ -1169,7 +1166,7 @@ struct
                   let new_array_value = CArrays.update_length newl new_array_value in
                   Array new_array_value
                 | Top -> M.warn ~category:Imprecise "Trying to update an index, but the array is unknown"; top ()
-                | x when IndexDomain.equal_to Z.zero idx = `Eq -> do_update_offset x offs l' o'
+                | x when IndexDomain.equal_to Z.zero idx = `Eq -> do_update_offset x offs lo'
                 | _ -> M.warn ~category:Imprecise "Trying to update an index, but was not given an array(%a)" pretty x; top ()
               end
           in mu result
@@ -1177,11 +1174,11 @@ struct
       if M.tracing then M.traceu "update_offset" "do_update_offset -> %a" pretty r;
       r
     in
-    let l, o = match exp with
-      | Some(Lval (x,o)) -> Some ((x, NoOffset)), Some(o)
-      | _ -> None, None
+    let lo = match lval_raw with
+      | Some (x, o) -> Some ((x, NoOffset), o)
+      | _ -> None
     in
-    do_update_offset x offs l o
+    do_update_offset x offs lo
 
   let rec affect_move ?(replace_with_const=false) ask (x:t) (v:varinfo) movement_for_expr:t =
     let move_fun x = affect_move ~replace_with_const:replace_with_const ask x v movement_for_expr in
