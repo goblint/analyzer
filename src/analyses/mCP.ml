@@ -390,6 +390,23 @@ struct
     ; sideg  = (fun v g    -> man.sideg (v_of n v) (g_of n g))
     }
 
+  and pure (man:(D.t, G.t, C.t, V.t) man) e =
+    let spawns = ref [] in
+    let splits = ref [] in
+    let sides  = ref [] in
+    let emits = ref [] in
+    let man'' = outer_man "pure" ~spawns ~sides ~emits man in
+    let f (n,(module S:MCPSpec),d) =
+      let man' : (S.D.t, S.G.t, S.C.t, S.V.t) man = inner_man "pure" ~splits man'' n d in
+      n, Obj.repr @@ S.pure man' e
+    in
+    let d, q = map_deadcode f @@ spec_list man.local in
+    do_sideg man !sides;
+    do_spawns man !spawns;
+    do_splits man d !splits !emits;
+    let d = do_emits man !emits d q in
+    if q then raise Deadcode else d
+
   and assign (man:(D.t, G.t, C.t, V.t) man) l e =
     let spawns = ref [] in
     let splits = ref [] in

@@ -66,6 +66,10 @@ struct
     access_one_top man Read false (SizeOf v.vtype);
     man.local
 
+  let pure man exp : D.t =
+    access_one_top man Read false exp;
+    man.local
+
   let assign man lval rval : D.t =
     (* ignore global inits *)
     if !AnalysisState.global_initialization then man.local else begin

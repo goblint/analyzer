@@ -14,6 +14,9 @@ struct
   module C = Printable.Unit
 
   (* transfer functions *)
+  let pure man (exp:exp) : D.t =
+    man.local
+
   let assign man (lval:lval) (rval:exp) : D.t =
     man.local
 

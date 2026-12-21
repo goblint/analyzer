@@ -117,6 +117,7 @@ struct
     | _ -> S.query (conv man) q
 
   let branch man = S.branch (conv man)
+  let pure man = S.pure (conv man)
   let assign man = S.assign (conv man)
   let vdecl man = S.vdecl (conv man)
 

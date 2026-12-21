@@ -17,6 +17,9 @@ struct
   let startcontext () = ()
 
   (* transfer functions *)
+  let pure man (exp:exp) : D.t =
+    false (* TODO: allow? *)
+
   let assign man (lval:lval) (rval:exp) : D.t =
     false
 

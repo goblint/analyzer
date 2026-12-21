@@ -47,6 +47,9 @@ struct
   let step_man man = step man.local man.prev_node man.node
 
   (* transfer functions *)
+  let pure man (exp:exp) : D.t =
+    step_man man
+
   let assign man (lval:lval) (rval:exp) : D.t =
     step_man man
 
