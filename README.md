@@ -46,6 +46,19 @@ execution; omission means unknown:
   access a common global, at least one of them writing it, and between a joined
   thread's first point and the `must_joined` point.
 
+An access through an unknown pointer may reach a global only if its address escapes, or if
+it has external linkage and the file uses functions or objects that are neither defined in
+it nor known to Goblint as library ones: their source file may name it. An address does not
+escape if pointers derived from it are only kept in local variables and parameters whose
+address is not taken, and only dereferenced, compared, or passed to the file's functions or
+to library functions that neither keep nor return them. Everything else lets it escape, e.g.,
+storing it, returning it, casting it to an integer or to a pointer to a float, or passing it
+to unknown code or through a function pointer. With
+`--enable witness.yaml.concurrency.whole-program`, the file is assumed to be the whole
+program, so everything it does not define comes from libraries, which cannot name its
+globals. Calls of another source file's functions that access a global by name are not
+accesses for Goblint, so without this option such functions must not access globals.
+
 Thread selectors are only exported for unique (history-based) thread IDs whose
 creations are direct `pthread_create` calls naming the entry function, as their
 `instance: 0`. Points are only exported at a line's first statement, and only if

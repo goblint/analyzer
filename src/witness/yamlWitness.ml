@@ -415,6 +415,183 @@ struct
         | _ -> None
       ) !Cilfacade.current_file.globals
 
+  (** Library functions without a special that neither keep nor return pointers from their arguments. *)
+  let non_capturing = [
+    "printf"; "fprintf"; "dprintf"; "sprintf"; "snprintf"; "vprintf"; "vfprintf"; "vsprintf"; "vsnprintf";
+    "puts"; "fputs"; "fputc"; "putc"; "fwrite"; "fread"; "scanf"; "fscanf"; "sscanf";
+    "read"; "write"; "pread"; "pwrite"; "recv"; "recvfrom"; "send"; "sendto";
+    "memcmp"; "bcmp"; "strcasecmp"; "strncasecmp"; "strspn"; "strcspn"; "strnlen"; "strdup"; "strndup";
+    "atoi"; "atol"; "atoll"; "atof"; "time"; "gettimeofday"; "clock_gettime"; "nanosleep";
+    "stat"; "fstat"; "lstat"; "open"; "fopen";
+    "sigemptyset"; "sigfillset"; "sigaddset"; "sigdelset"; "sigprocmask"; "pthread_sigmask"; "sigaction";
+    "select"; "poll"; "pipe";
+  ]
+
+  (** The name of a library function without the prefixes and suffixes of its builtin and fortified variants. *)
+  let library_name name =
+    let chop_prefix p s = if String.starts_with ~prefix:p s then String.sub s (String.length p) (String.length s - String.length p) else s in
+    let chop_suffix p s = if String.ends_with ~suffix:p s then String.sub s 0 (String.length s - String.length p) else s in
+    let name = chop_prefix "__builtin_" name in
+    if String.ends_with ~suffix:"_chk" name then chop_prefix "__" (chop_suffix "_chk" name) else name
+
+  (** The addresses of globals, as the global and the accessed fields, that may escape: only these can be the target
+      of an unknown pointer. A pointer derived from the address of a global is contained if it only flows
+      - into local variables and parameters of pointer type whose address is not taken, by assignments, by calls of
+        the file's functions and by thread creations,
+      - and from them only into dereferences, comparisons, and arguments of library functions that neither keep it
+        nor return it, unless their result is contained, too.
+
+      Such pointers only exist in variables whose values Goblint tracks, so it attributes all accesses through them to
+      the global. Any other use lets the address escape, e.g., storing it in memory or a global, returning it, casting
+      it to an integer, passing it to unknown code or a function pointer, or as a variadic argument of the file's
+      functions. Since Goblint does not track casts to or from pointers to floats, the address of a float always
+      escapes, and so does every address cast to a pointer to a float. *)
+  let escaping_addresses (file: file): (varinfo * fieldinfo list) list =
+    let fundecs = Hashtbl.create 113 in
+    List.iter (function GFun (fd, _) -> Hashtbl.replace fundecs fd.svar.vid fd | _ -> ()) file.globals;
+    let global_escapes = ref [] in
+    let global_flows = Hashtbl.create 17 in (* the addresses of globals that flow into a local, by its vid *)
+    let local_escapes = Hashtbl.create 113 in
+    let local_flows = Hashtbl.create 113 in (* the locals that flow into a local, by vid *)
+    let candidate (x: varinfo) = not x.vglob && Cil.isPointerType x.vtype in
+    let is_float t = match Cil.unrollType t with TFloat _ -> true | _ -> false in
+    let escape = List.iter (function
+        | `Global g -> global_escapes := g :: !global_escapes
+        | `Local (x: varinfo) -> Hashtbl.replace local_escapes x.vid ()
+      )
+    in
+    let flow sources (x: varinfo) =
+      if candidate x then
+        List.iter (function
+            | `Global g -> Hashtbl.add global_flows x.vid g
+            | `Local (y: varinfo) -> Hashtbl.add local_flows x.vid y.vid
+          ) sources
+      else
+        escape sources
+    in
+    (* The addresses and locals that the value of an expression may be derived from. *)
+    let rec value = function
+      | Const _ | SizeOf _ | SizeOfE _ | SizeOfStr _ | AlignOf _ | AlignOfE _ | AddrOfLabel _ -> []
+      | Lval (Var x, NoOffset) when candidate x -> [`Local x]
+      | Lval lv -> access lv; []
+      | AddrOf lv | StartOf lv -> address lv
+      | Real e | Imag e | UnOp (_, e, _) -> ignore (value e); [] (* numbers, or the negation of a pointer *)
+      | BinOp ((PlusPI | IndexPI | MinusPI), p, i, _) -> ignore (value i); value p
+      | BinOp (_, a, b, _) -> ignore (value a); ignore (value b); [] (* comparisons and differences of pointers *)
+      | Question (c, a, b, _) -> ignore (value c); value a @ value b
+      | CastE (_, t, e) ->
+        let sources = value e in
+        begin match Cil.unrollType t with
+          | TPtr (pointee, _) when not (is_float pointee) -> sources
+          | _ -> escape sources; [] (* Goblint also turns addresses cast to pointers to floats into unknown pointers *)
+        end
+    and address = function
+      | Var v, offset when v.vglob ->
+        offsets offset;
+        if Cil.isFunctionType v.vtype then []
+        else if is_float v.vtype then (escape [`Global (v, offset)]; []) (* Goblint loses it when cast to another type *)
+        else [`Global (v, offset)]
+      | Var x, offset -> offsets offset; escape [`Local x]; [] (* the local's value is no longer tracked *)
+      | Mem e, offset -> offsets offset; value e
+    and access = function
+      | Var _, offset -> offsets offset
+      | Mem e, offset -> ignore (value e); offsets offset
+    and offsets = function
+      | NoOffset -> ()
+      | Field (_, offset) -> offsets offset
+      | Index (e, offset) -> ignore (value e); offsets offset
+    in
+    let assign lv sources =
+      match lv with
+      | Var x, NoOffset -> flow sources x
+      | _ -> access lv; escape sources
+    in
+    let call ret fexp args =
+      let result sources = Option.iter (fun lv -> assign lv sources) ret in
+      let contained () = List.iter (fun a -> ignore (value a)) args in
+      let escaping () = List.iter (fun a -> escape (value a)) args; result [] in
+      match fexp with
+      | Lval (Var f, NoOffset) when Hashtbl.mem fundecs f.vid ->
+        let rec pass formals args =
+          match formals, args with
+          | x :: formals, a :: args -> flow (value a) x; pass formals args
+          | [], args -> List.iter (fun a -> escape (value a)) args (* variadic *)
+          | _, [] -> ()
+        in
+        pass (Hashtbl.find fundecs f.vid).sformals args;
+        result [] (* the callee's results escape at its return *)
+      | Lval (Var f, NoOffset) when Cil.isFunctionType f.vtype ->
+        let open LibraryDesc in
+        begin match (LibraryFunctions.find ~nowarn:true f).special args with
+          | ThreadCreate {start_routine; arg; _} ->
+            contained ();
+            begin match Cil.stripCasts start_routine with
+              | AddrOf (Var s, NoOffset) | Lval (Var s, NoOffset) when Hashtbl.mem fundecs s.vid ->
+                begin match (Hashtbl.find fundecs s.vid).sformals with
+                  | x :: _ -> flow (value arg) x
+                  | [] -> ()
+                end
+              | _ -> escape (value arg)
+            end;
+            result []
+          | Memcpy {dest; _} | Memset {dest; _} | Strcpy {dest; _} | Strcat {dest; _} -> contained (); result (value dest)
+          | Strstr {haystack; _} -> contained (); result (value haystack)
+          | Identity e -> contained (); result (value e)
+          | Realloc {ptr; _} -> contained (); result (value ptr)
+          | Unknown when library_name f.vname = "fgets" -> contained (); result (match args with s :: _ -> value s | [] -> [])
+          | Unknown when List.mem (library_name f.vname) non_capturing -> contained (); result []
+          | Unknown | ThreadExit _ | Globalize _ -> escaping ()
+          | Malloc _ | Calloc _ | Alloca _ | Free _ | Bzero _ | Strlen _ | Strcmp _ | Math _ | Assert _ | Bounded _
+          | Lock _ | Unlock _ | ThreadJoin _ | ThreadSelf | Signal _ | Broadcast _ | MutexAttrSetType _ | MutexInit _
+          | SemInit _ | SemWait _ | SemPost _ | SemDestroy _ | Wait _ | TimedWait _ | BarrierWait _ | BarrierInit _
+          | Setjmp _ | Longjmp _ | Once _ | Abort | Rand ->
+            contained (); result []
+          | exception _ -> escaping ()
+        end
+      | _ -> ignore (value fexp); escaping ()
+    in
+    let rec init = function
+      | SingleInit e -> escape (value e)
+      | CompoundInit (_, inits) -> List.iter (fun (_, i) -> init i) inits
+    in
+    let visitor = object
+      inherit Cil.nopCilVisitor
+      method! vinst = function
+        | Set (lv, e, _, _) -> assign lv (value e); SkipChildren
+        | Call (ret, fexp, args, _, _) -> call ret fexp args; SkipChildren
+        | VarDecl _ -> SkipChildren
+      method! vstmt s =
+        begin match s.skind with
+          | Return (Some e, _, _) -> escape (value e)
+          | If (e, _, _, _, _) | Switch (e, _, _, _, _) | ComputedGoto (e, _) -> ignore (value e)
+          | Asm {outputs; inputs; _} ->
+            List.iter (fun (_, _, lv) -> access lv) outputs;
+            List.iter (fun (_, _, e) -> escape (value e)) inputs
+          | _ -> ()
+        end;
+        DoChildren
+    end
+    in
+    List.iter (function
+        | GFun (fd, _) -> ignore (Cil.visitCilBlock visitor fd.sbody)
+        | GVar (_, {init = Some i}, _) -> init i
+        | _ -> ()
+      ) file.globals;
+    (* A local escapes if something it flows into escapes. *)
+    let worklist = Queue.create () in
+    Hashtbl.iter (fun x () -> Queue.add x worklist) local_escapes;
+    while not (Queue.is_empty worklist) do
+      let x = Queue.pop worklist in
+      global_escapes := Hashtbl.find_all global_flows x @ !global_escapes;
+      List.iter (fun y ->
+          if not (Hashtbl.mem local_escapes y) then (
+            Hashtbl.replace local_escapes y ();
+            Queue.add y worklist
+          )
+        ) (Hashtbl.find_all local_flows x)
+    done;
+    List.map (fun ((v: varinfo), offset) -> (v, Region.accessed_fields v offset)) !global_escapes
+
   (** The exportable locks among must-held ones that can protect a region, with the must-held lock each one is. *)
   let exportable_locks region (locks: LockDomain.MustLock.t list) =
     List.filter_map (fun must_lock ->
@@ -702,7 +879,7 @@ struct
     | Statement {skind = Instr instrs; _} ->
       let creates = List.filter_map (function
           | Call (_, Lval (Var f, NoOffset), args, loc, eloc) ->
-            begin match (LibraryFunctions.find f).special args with
+            begin match (LibraryFunctions.find ~nowarn:true f).special args with
               | ThreadCreate {start_routine; multiple; _} -> Some (f, start_routine, multiple, Cilfacade.eloc_fallback ~eloc ~loc)
               | _ -> None
             end
@@ -878,12 +1055,19 @@ struct
           Hashtbl.replace file_globals v.vid ()
         | _ -> ()
       ) !Cilfacade.current_file.globals;
-    (* Globals that an unknown pointer may point to, all others can only be accessed by name:
-       - globals whose address the file takes, in code or initializers, including by array-to-pointer decay;
+    (* Globals that an unknown pointer may point to, all others can only be accessed by name or through pointers
+       whose targets Goblint tracks:
+       - globals whose address may escape, see Concurrency.escaping_addresses;
        - globals with external linkage if the file uses a function or object of another source file, i.e., one that
-         is neither defined nor known to be from a library: that source file may also take their address.
+         is neither defined nor known to be from a library: that source file may also take their address. With
+         witness.yaml.concurrency.whole-program, there is no other source file: all of them are from libraries.
+
        A pointer to a field is assumed to only be used for accessing that field. *)
     let address_taken = Hashtbl.create 17 in (* the fields, with multiple bindings per global *)
+    List.iter (fun ((v: varinfo), fields) ->
+        if not (List.exists (List.equal CilType.Fieldinfo.equal fields) (Hashtbl.find_all address_taken v.vid)) then
+          Hashtbl.add address_taken v.vid fields
+      ) (Concurrency.escaping_addresses !Cilfacade.current_file);
     let defined = Hashtbl.create 113 in
     List.iter (function
         | GVar (v, _, _) | GFun ({svar = v; _}, _) -> Hashtbl.replace defined v.vid ()
@@ -893,19 +1077,13 @@ struct
       if Cil.isFunctionType v.vtype then LibraryFunctions.has_desc v else LibraryFunctions.is_std_global v
     in
     let uses_other_files = ref false in
-    Cil.visitCilFileSameGlobals (object
-      inherit Cil.nopCilVisitor
-      method! vexpr = function
-        | AddrOf (Var v, offset) | StartOf (Var v, offset) when v.vglob ->
-          let fields = Concurrency.Region.accessed_fields v offset in
-          if not (List.exists (List.equal CilType.Fieldinfo.equal fields) (Hashtbl.find_all address_taken v.vid)) then
-            Hashtbl.add address_taken v.vid fields;
-          DoChildren
-        | _ -> DoChildren
-      method! vvrbl v =
-        if v.vglob && not (Hashtbl.mem defined v.vid) && not (is_library v) then uses_other_files := true;
-        SkipChildren
-    end) !Cilfacade.current_file;
+    if not (GobConfig.get_bool "witness.yaml.concurrency.whole-program") then
+      Cil.visitCilFileSameGlobals (object
+        inherit Cil.nopCilVisitor
+        method! vvrbl v =
+          if v.vglob && not (Hashtbl.mem defined v.vid) && not (is_library v) then uses_other_files := true;
+          SkipChildren
+      end) !Cilfacade.current_file;
     let may_point_to (v: varinfo) = if !uses_other_files && v.vstorage <> Static then [[]] else Hashtbl.find_all address_taken v.vid in
     let may_be_pointed_to v = may_point_to v <> [] in
 
@@ -1229,7 +1407,7 @@ struct
                         match edge with
                         | Proc (_, Lval (Var f, NoOffset), args) when not (Hashtbl.mem defined f.vid) ->
                           (* Library accesses are events at v, but pthread_once calls its init routine. *)
-                          begin match (LibraryFunctions.find f).special args with
+                          begin match (LibraryFunctions.find ~nowarn:true f).special args with
                             | Once _ -> any := true
                             | _ -> ()
                             | exception _ -> any := true
@@ -1306,7 +1484,7 @@ struct
             inherit Cil.nopCilVisitor
             method! vinst = function
               | Call (_, Lval (Var f, NoOffset), args, _, _) ->
-                begin match (LibraryFunctions.find f).special args with
+                begin match (LibraryFunctions.find ~nowarn:true f).special args with
                   | Setjmp _ -> setjmp := true
                   | _ -> ()
                   | exception _ -> setjmp := true
@@ -1336,7 +1514,7 @@ struct
                     match acc, edge with
                     | None, _ -> None
                     | Some vids, Proc (_, (Lval (Var f, NoOffset) as fexp), args) when not (Hashtbl.mem defined f.vid) ->
-                      begin match (LibraryFunctions.find f).special args with
+                      begin match (LibraryFunctions.find ~nowarn:true f).special args with
                         | Once {init_routine; _} -> append vids (functions init_routine)
                         | _ -> append vids (functions fexp)
                         | exception _ -> None

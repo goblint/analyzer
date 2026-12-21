@@ -370,9 +370,9 @@ in the epoch, but late is not: main writes it single-threaded after the last joi
         lock: lock_m
         region: region_counter
 
-An access through an unknown pointer can only reach globals whose address is taken, here table by array-to-pointer
-decay. The worker's unknown write therefore only suppresses its accesses fact for table, not for counter, and main's
-unknown write in the epoch does not prevent claiming counter in the epoch either.
+An access through an unknown pointer can only reach globals whose address escapes, here table, whose address main
+stores in a global. The worker's unknown write therefore only suppresses its accesses fact for table, not for counter,
+and main's unknown write in the epoch does not prevent claiming counter in the epoch either.
 
   $ goblint --enable witness.yaml.enabled --set 'witness.yaml.entry-types[*]' x_c2rust_concurrency --set witness.yaml.path pointers.yml pointers.c > /dev/null
   [Warning] The concurrency witness exporter implicitly activates threadJoins analysis.
@@ -440,6 +440,62 @@ of counter, despite its external linkage. (There is no epoch because main calls 
         kinds:
         - read
         - write
+
+With witness.yaml.concurrency.whole-program, the file is assumed to be the whole program, so lookup is from a library,
+which cannot take the address of counter either. The facts are the same as for pointers.c.
+
+  $ goblint --enable witness.yaml.enabled --set 'witness.yaml.entry-types[*]' x_c2rust_concurrency --enable witness.yaml.concurrency.whole-program --set witness.yaml.path whole-program.yml external.c > /dev/null
+  [Warning] The concurrency witness exporter implicitly activates threadJoins analysis.
+  [Warning] The concurrency witness exporter implicitly activates thread analysis.
+  [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
+  $ sed -n '/    epochs:/,/- id: must_joined_1/{/- id: must_joined_1/!p}' whole-program.yml
+      epochs:
+        whole:
+          kind: whole
+        shared:
+          kind: interval
+          thread: main
+          entry: main_at_24_3
+          exit: main_at_26_3
+          bindings: []
+      facts:
+      - id: protects_1
+        predicate: protects
+        during: shared
+        lock: lock_m
+        region: region_counter
+      - id: accesses_1
+        predicate: accesses
+        during: whole
+        thread: main_worker_24_13
+        region: region_counter
+        kinds:
+        - read
+        - write
+
+An address that is taken does not escape if it is only kept in local variables, whose values Goblint tracks, and only
+passed to the file's functions or to library functions that do not keep it. Here, this holds for tx and name, so the
+worker's unknown write cannot reach them, but not for the address of published, which main passes to the undefined
+publish, nor for those of returned and stored, which get returns and main stores in a global. Nor does it hold for
+the address of the float level, which the worker casts to a pointer to unsigned char to write one of its bytes
+without the lock: Goblint does not track such casts, which turn the write into an access through an unknown pointer,
+so the address of a float always escapes. Only tx and name are protected.
+
+  $ goblint --enable witness.yaml.enabled --set 'witness.yaml.entry-types[*]' x_c2rust_concurrency --set witness.yaml.path contained.yml contained.c > /dev/null
+  [Warning] The concurrency witness exporter implicitly activates threadJoins analysis.
+  [Warning] The concurrency witness exporter implicitly activates thread analysis.
+  [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
+  $ grep -A4 'predicate: protects' contained.yml
+        predicate: protects
+        during: whole
+        lock: lock_m
+        region: region_tx
+      - id: protects_2
+        predicate: protects
+        during: whole
+        lock: lock_m
+        region: region_name
+      - id: accesses_1
 
 Locks can be struct fields or array elements, and they can protect fields of a struct instead of a whole global.
 The exported regions are the largest parts of which all accesses, including those before the first thread is created,

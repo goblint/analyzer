@@ -2895,6 +2895,19 @@
                 "invariant_set"
               ]
             },
+            "concurrency": {
+              "title": "witness.yaml.concurrency",
+              "type": "object",
+              "properties": {
+                "whole-program": {
+                  "title": "witness.yaml.concurrency.whole-program",
+                  "description": "For x_c2rust_concurrency entries: assume that the file is the whole program, so every function or object it declares but does not define belongs to a library. Such code cannot refer to the program's globals by name, so unknown pointers can only reach globals whose address escapes. Otherwise, it may come from another source file of the program, which may take the address of every global with external linkage.",
+                  "type": "boolean",
+                  "default": false
+                }
+              },
+              "additionalProperties": false
+            },
             "invariant-types": {
               "title": "witness.yaml.invariant-types",
               "description": "YAML witness invariant types to output/input.",
