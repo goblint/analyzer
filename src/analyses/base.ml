@@ -1788,11 +1788,11 @@ struct
           let t = Cilfacade.typeOf currentE' in
           let ik = Cilfacade.get_ikind t in
           let newE = Basetype.CilExp.replace l' r' currentE' in
-          let currentEPlusOne = BinOp (PlusA, currentE', Cil.kinteger ik 1, t) in
+          let currentEPlusOne = Cilfacade.makeBinOp PlusA currentE' (Cil.kinteger ik 1) in
           if are_equal newE currentEPlusOne then
             Some 1
           else
-            let currentEMinusOne = BinOp (MinusA, currentE', Cil.kinteger ik 1, t) in
+            let currentEMinusOne = Cilfacade.makeBinOp MinusA currentE' (Cil.kinteger ik 1) in
             if are_equal newE currentEMinusOne then
               Some (-1)
             else
