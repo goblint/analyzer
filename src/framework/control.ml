@@ -176,9 +176,9 @@ struct
       StringMap.iter (fun function_name lines ->
           BatISet.iter (fun line ->
               let loc = Hashtbl.find line_locations (file, function_name, line) in
-              Checks.safe_msg Checks.Category.Exists ~loc "This line exists";
+              Checks.safe_msg Checks.Category.Executable ~loc "This line is executable";
               if reachable then
-                Checks.safe_msg Checks.Category.Reachability ~loc "This line may be reachable"
+                Checks.safe_msg Checks.Category.Reachable ~loc "This line may be reachable"
             ) lines
         ) function_lines
     in
@@ -655,7 +655,7 @@ struct
           let cnt = List.length line_locations in
           uncalled_dead := !uncalled_dead + cnt;
           List.iter (fun loc ->
-              Checks.safe_msg Checks.Category.Exists ~loc "This line exists"
+              Checks.safe_msg Checks.Category.Executable ~loc "This line is executable"
             ) line_locations;
           if get_bool "ana.dead-code.functions" then
             M.warn ~loc:(CilLocation loc) ~category:Deadcode "Function '%a' is uncalled: %d LLoC" CilType.Fundec.pretty fn cnt  (* CilLocation is fine because always printed from scratch *)
