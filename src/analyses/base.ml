@@ -1596,7 +1596,7 @@ struct
       end
     | Q.EvalThread e -> begin
         let v = eval_rv ~man man.local e in
-        (* ignore (Pretty.eprintf "evalthread %a (%a): %a" d_exp e d_plainexp e VD.pretty v); *)
+        (* Pretty.eprintf "evalthread %a (%a): %a" d_exp e d_plainexp e VD.pretty v; *)
         match v with
         | Thread a -> a
         | Bot -> Queries.Result.bot q (* TODO: remove *)

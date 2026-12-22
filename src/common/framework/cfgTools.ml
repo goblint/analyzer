@@ -686,7 +686,7 @@ let dead_code_cfg ~path (module FileCfg: MyCFG.FileCfg) live =
   iterGlobals FileCfg.file (fun glob ->
       match glob with
       | GFun (fd,loc) ->
-        (* ignore (Printf.printf "fun: %s\n" fd.svar.vname); *)
+        (* Printf.printf "fun: %s\n" fd.svar.vname; *)
         let base_dir = GobSys.mkdir_or_exists_absolute path in
         let c_file_name = Str.global_substitute (Str.regexp Filename.dir_sep) (fun _ -> "%2F") loc.file in
         let dot_file_name = fd.svar.vname^".dot" in

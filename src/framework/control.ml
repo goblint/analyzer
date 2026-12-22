@@ -363,7 +363,7 @@ struct
 
     let print_globals glob =
       let print_one v st =
-        ignore (Pretty.fprintf !M.out "%a -> %a\n" EQSys.GVar.pretty_trace v EQSys.G.pretty st)
+        Pretty.fprintf !M.out "%a -> %a\n" EQSys.GVar.pretty_trace v EQSys.G.pretty st
       in
       GHT.iter print_one glob
     in

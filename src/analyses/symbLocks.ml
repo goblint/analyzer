@@ -135,11 +135,11 @@ struct
        the longest common prefix till a dereference and check if the rest is "concrete".
     *)
     let one_perelem (e,a,l) xs =
-      (* ignore (printf "one_perelem (%a,%a,%a)\n" Exp.pretty e Exp.pretty a Exp.pretty l); *)
+      (* printf "one_perelem (%a,%a,%a)\n" Exp.pretty e Exp.pretty a Exp.pretty l; *)
       if M.tracing then M.tracel "symb_locks" "one_perelem (%a,%a,%a)" Exp.pretty e Exp.pretty a Exp.pretty l;
       match Exp.fold_offs (Exp.replace_base (dummyFunDec.svar,`NoOffset) e l) with
       | Some (v, o) ->
-        (* ignore (printf "adding lock %s\n" l); *)
+        (* printf "adding lock %s\n" l; *)
         A.add (`Left o) xs
       | None -> xs
     in
