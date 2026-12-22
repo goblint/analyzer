@@ -425,6 +425,11 @@ struct
     "stat"; "fstat"; "lstat"; "open"; "fopen";
     "sigemptyset"; "sigfillset"; "sigaddset"; "sigdelset"; "sigprocmask"; "pthread_sigmask"; "sigaction";
     "select"; "poll"; "pipe";
+    "pthread_mutex_destroy"; "pthread_mutexattr_init"; "pthread_mutexattr_destroy";
+    "pthread_cond_init"; "pthread_cond_destroy"; "pthread_condattr_init"; "pthread_condattr_destroy";
+    "pthread_rwlock_init"; "pthread_rwlock_destroy"; "pthread_rwlockattr_init"; "pthread_rwlockattr_destroy";
+    "pthread_spin_init"; "pthread_spin_destroy"; "pthread_barrier_destroy";
+    "pthread_attr_init"; "pthread_attr_destroy"; "pthread_attr_setstacksize"; "pthread_attr_setdetachstate";
   ]
 
   (** The name of a library function without the prefixes and suffixes of its builtin and fortified variants. *)

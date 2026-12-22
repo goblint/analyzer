@@ -69,7 +69,7 @@ struct
   let return man e fundec =
     S.return (conv man) man.local e fundec
 
-  let asm man =
+  let asm man _ _ _ =
     man.local
 
   let skip man =

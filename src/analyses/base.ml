@@ -2191,6 +2191,19 @@ struct
     in
     List.fold_left f st invalids'
 
+  let asm man outs ins clobbers =
+    if asm_ignored () then
+      DefaultSpec.asm man outs ins clobbers
+    else (
+      (* The outputs get unknown values, like the lval of a call to an unknown function. *)
+      let st = invalidate ~must:true ~deep:false ~man man.local (List.map Cil.mkAddrOrStartOf outs) in
+      (* With a "memory" clobber, the memory reachable from the inputs may change, like the arguments of an unknown function. *)
+      if asm_clobbers_memory clobbers then
+        invalidate ~must:false ~deep:true ~man st ins
+      else
+        st
+    )
+
 
   let make_entry ?(thread=false) (man:(D.t, G.t, C.t, V.t) Analyses.man) fundec args: D.t =
     let ask = Analyses.ask_of_man man in

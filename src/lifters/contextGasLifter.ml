@@ -94,7 +94,7 @@ struct
   let body man fundec                             = S.body (conv man) fundec, cg_val man
   let branch man e tv                             = S.branch (conv man) e tv, cg_val man
   let return man r f                              = S.return (conv man) r f, cg_val man
-  let asm man                                     = S.asm (conv man), cg_val man
+  let asm man outs ins clobbers                   = S.asm (conv man) outs ins clobbers, cg_val man
   let skip man                                    = S.skip (conv man), cg_val man
   let special man r f args                        = S.special (conv man) r f args, cg_val man
   let combine_env man r fe f args fc es f_ask     = S.combine_env (conv man) r fe f args (Option.bind fc Fun.id) (fst es) f_ask, cg_val man

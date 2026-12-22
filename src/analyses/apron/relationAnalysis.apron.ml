@@ -533,6 +533,16 @@ struct
     List.fold_left (invalidate_one (Analyses.ask_of_man man) man) st' shallow_lvals
 
 
+  let asm man outs ins clobbers =
+    if asm_ignored () then
+      DefaultSpec.asm man outs ins clobbers
+    else (
+      let ask = Analyses.ask_of_man man in
+      (* With a "memory" clobber, the memory reachable from the inputs may change, like the arguments of an unknown function. *)
+      let st = if asm_clobbers_memory clobbers then forget_reachable man man.local ins else man.local in
+      List.fold_left (invalidate_one ask man) st outs
+    )
+
   let special man r f args =
     let ask = Analyses.ask_of_man man in
     let st = man.local in

@@ -195,7 +195,7 @@ struct
   let body   man f      = map man Spec.body    (fun h -> h f   )
   let return man e f    = map man Spec.return  (fun h -> h e f )
   let branch man e tv   = map man Spec.branch  (fun h -> h e tv)
-  let asm man           = map man Spec.asm     identity
+  let asm man o i c     = map man Spec.asm     (fun h -> h o i c)
   let skip man          = map man Spec.skip    identity
   let special man l f a = map man Spec.special (fun h -> h l f a)
   let event man e oman = map_event man e (* TODO: ???? *)

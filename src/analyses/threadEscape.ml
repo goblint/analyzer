@@ -143,6 +143,20 @@ struct
       man.local
     end
 
+  let asm man outs ins clobbers : D.t =
+    if asm_ignored () then
+      IdentitySpec.asm man outs ins clobbers
+    else (
+      let ask = Analyses.ask_of_man man in
+      let is_escaping vs = D.exists (fun v -> v.vglob || has_escaped ask v) vs in
+      (* An output may get a pointer from the inputs, and with a "memory" clobber, so may the memory reachable from the inputs. *)
+      if List.exists (fun lval -> is_escaping (mpt ask (AddrOf lval))) outs
+      || (asm_clobbers_memory clobbers && List.exists (fun e -> is_escaping (reachable ask e)) ins) then
+        List.fold_left (fun st e -> D.join st (escape_rval man ask e)) man.local ins
+      else
+        man.local
+    )
+
   let combine_assign man (lval:lval option) (fexp:exp) f args fc au f_ask : D.t =
     let ask = Analyses.ask_of_man man in
     match lval with

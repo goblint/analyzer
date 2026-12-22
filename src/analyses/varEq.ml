@@ -545,6 +545,18 @@ struct
       |> remove_reachable ~deep:false ask shallow_args
       |> remove_reachable ~deep:true ask deep_args
 
+  let asm man outs ins clobbers =
+    if asm_ignored () then
+      DefaultSpec.asm man outs ins clobbers
+    else (
+      let ask = Analyses.ask_of_man man in
+      let st = List.fold_left (fun st lval -> remove ask lval st) man.local outs in
+      if asm_clobbers_memory clobbers then
+        remove_reachable ~deep:true ask ins st
+      else
+        st
+    )
+
   (* remove all variables that are reachable from arguments *)
   let special man lval f args =
     let desc = LibraryFunctions.find f in

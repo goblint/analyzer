@@ -297,8 +297,8 @@ let createCFG (file: file) =
               | _ -> failwith "MyCFG.createCFG: >1 Instr [] succ"
             end
 
-          | Asm {template; outputs; inputs; loc; _} ->
-            let edge = (loc, ASM (template, outputs, inputs)) in
+          | Asm {template; outputs; inputs; clobbers; loc; _} ->
+            let edge = (loc, ASM (template, outputs, inputs, clobbers)) in
             List.iter (fun (succ, skippedStatements) ->
                 addEdge ~skippedStatements (Statement stmt) edge (Statement succ)
               ) (real_succs ())

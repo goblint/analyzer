@@ -180,7 +180,7 @@ struct
   let branch man e tv = lift_fun man lift'   S.branch ((|>) tv % (|>) e)
   let body man f      = lift_fun man lift'   S.body   ((|>) f)
   let return man r f  = lift_fun man lift'   S.return ((|>) f % (|>) r)
-  let asm man         = lift_fun man lift'   S.asm    identity
+  let asm man outs ins clobbers = lift_fun man lift' S.asm ((|>) clobbers % (|>) ins % (|>) outs)
   let skip man        = lift_fun man lift'   S.skip   identity
   let special man r f args       = lift_fun man lift' S.special ((|>) args % (|>) f % (|>) r)
   let combine_env man r fe f args fc es f_ask = lift_fun man lift' S.combine_env (fun p -> p r fe f args fc (D.unlift es) f_ask) (* TODO: use tokens from es *)

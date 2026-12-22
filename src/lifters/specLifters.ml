@@ -78,8 +78,8 @@ struct
   let return man r f =
     D.lift @@ S.return (conv man) r f
 
-  let asm man =
-    D.lift @@ S.asm (conv man)
+  let asm man outs ins clobbers =
+    D.lift @@ S.asm (conv man) outs ins clobbers
 
   let skip man =
     D.lift @@ S.skip (conv man)
@@ -164,8 +164,8 @@ struct
   let return man r f =
     S.return (conv man) r f
 
-  let asm man =
-    S.asm (conv man)
+  let asm man outs ins clobbers =
+    S.asm (conv man) outs ins clobbers
 
   let skip man =
     S.skip (conv man)
@@ -278,8 +278,8 @@ struct
   let return man r f =
     S.return (conv man) r f
 
-  let asm man =
-    S.asm (conv man)
+  let asm man outs ins clobbers =
+    S.asm (conv man) outs ins clobbers
 
   let skip man =
     S.skip (conv man)
@@ -386,7 +386,7 @@ struct
   let branch man e tv = lift_fun man (lift man) S.branch ((|>) tv % (|>) e)
   let body man f      = lift_fun man (lift man) S.body   ((|>) f)
   let return man r f  = lift_fun man (lift man) S.return ((|>) f % (|>) r)
-  let asm man         = lift_fun man (lift man) S.asm    identity
+  let asm man outs ins clobbers = lift_fun man (lift man) S.asm ((|>) clobbers % (|>) ins % (|>) outs)
   let skip man        = lift_fun man (lift man) S.skip   identity
   let special man r f args        = lift_fun man (lift man) S.special ((|>) args % (|>) f % (|>) r)
   let combine_env' man r fe f args fc es f_ask = lift_fun man (lift man) S.combine_env (fun p -> p r fe f args fc (fst es) f_ask)
@@ -510,7 +510,7 @@ struct
   let branch man e tv = lift_fun man S.branch ((|>) tv % (|>) e)
   let body man f      = lift_fun man S.body   ((|>) f)
   let return man r f  = lift_fun man S.return ((|>) f % (|>) r)
-  let asm man         = lift_fun man S.asm    identity
+  let asm man outs ins clobbers = lift_fun man S.asm ((|>) clobbers % (|>) ins % (|>) outs)
   let skip man        = lift_fun man S.skip   identity
   let special man r f args       = lift_fun man S.special ((|>) args % (|>) f % (|>) r)
 
@@ -606,7 +606,7 @@ struct
   let branch man e tv = lift_fun man D.lift   S.branch ((|>) tv % (|>) e) `Bot
   let body man f      = lift_fun man D.lift   S.body   ((|>) f)            `Bot
   let return man r f  = lift_fun man D.lift   S.return ((|>) f % (|>) r)  `Bot
-  let asm man         = lift_fun man D.lift   S.asm    identity           `Bot
+  let asm man outs ins clobbers = lift_fun man D.lift S.asm ((|>) clobbers % (|>) ins % (|>) outs) `Bot
   let skip man        = lift_fun man D.lift   S.skip   identity           `Bot
   let special man r f args       = lift_fun man D.lift S.special ((|>) args % (|>) f % (|>) r)        `Bot
   let combine_env man r fe f args fc es f_ask = lift_fun man D.lift S.combine_env (fun p -> p r fe f args fc (D.unlift es) f_ask) `Bot
@@ -697,7 +697,7 @@ struct
   let body   man f      = map man Spec.body    (fun h -> h f   )
   let return man e f    = map man Spec.return  (fun h -> h e f )
   let branch man e tv   = map man Spec.branch  (fun h -> h e tv)
-  let asm man           = map man Spec.asm     identity
+  let asm man o i c     = map man Spec.asm     (fun h -> h o i c)
   let skip man          = map man Spec.skip    identity
   let special man l f a = map man Spec.special (fun h -> h l f a)
 

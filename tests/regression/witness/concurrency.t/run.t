@@ -2,6 +2,7 @@
   [Warning] The concurrency witness exporter implicitly activates threadJoins analysis.
   [Warning] The concurrency witness exporter implicitly activates thread analysis.
   [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
+  [Warning] The concurrency witness exporter implicitly disables sem.asm.ignore: its facts must also hold for inline assembly.
   [Info][Deadcode] Logical lines of code (LLoC) summary:
     live: 12
     dead: 0
@@ -136,6 +137,7 @@ Only the first instance of the threads created in the loop is unique. Accesses t
   [Warning] The concurrency witness exporter implicitly activates threadJoins analysis.
   [Warning] The concurrency witness exporter implicitly activates thread analysis.
   [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
+  [Warning] The concurrency witness exporter implicitly disables sem.asm.ignore: its facts must also hold for inline assembly.
 
   $ sed -n '/  content:/,$p' threads.yml
     content:
@@ -288,6 +290,7 @@ as main never joins the worker), but not for the racing unprotected writes.
   [Warning] The concurrency witness exporter implicitly activates threadJoins analysis.
   [Warning] The concurrency witness exporter implicitly activates thread analysis.
   [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
+  [Warning] The concurrency witness exporter implicitly disables sem.asm.ignore: its facts must also hold for inline assembly.
   $ sed -n '/    facts:/,$p' locks.yml
       facts:
       - id: protects_1
@@ -337,6 +340,7 @@ in the epoch, but late is not: main writes it single-threaded after the last joi
   [Warning] The concurrency witness exporter implicitly activates threadJoins analysis.
   [Warning] The concurrency witness exporter implicitly activates thread analysis.
   [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
+  [Warning] The concurrency witness exporter implicitly disables sem.asm.ignore: its facts must also hold for inline assembly.
   $ sed -n '/main_at_2[15]_3:$/,/function:/p;/    epochs:/,/- id: accesses_1/{/- id: accesses_1/!p}' epoch.yml
         main_at_21_3:
           thread: main
@@ -378,6 +382,7 @@ and main's unknown write in the epoch does not prevent claiming counter in the e
   [Warning] The concurrency witness exporter implicitly activates threadJoins analysis.
   [Warning] The concurrency witness exporter implicitly activates thread analysis.
   [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
+  [Warning] The concurrency witness exporter implicitly disables sem.asm.ignore: its facts must also hold for inline assembly.
   $ sed -n '/    epochs:/,/- id: must_joined_1/{/- id: must_joined_1/!p}' pointers.yml
       epochs:
         whole:
@@ -411,6 +416,7 @@ holds for counter as for table: no fact is claimed for it.
   [Warning] The concurrency witness exporter implicitly activates threadJoins analysis.
   [Warning] The concurrency witness exporter implicitly activates thread analysis.
   [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
+  [Warning] The concurrency witness exporter implicitly disables sem.asm.ignore: its facts must also hold for inline assembly.
   $ grep -A4 'predicate: \(protects\|accesses\)' external.yml
   [1]
 
@@ -421,6 +427,7 @@ Likewise if the unknown pointer is not returned by a function, but stored in an 
   [Warning] The concurrency witness exporter implicitly activates threadJoins analysis.
   [Warning] The concurrency witness exporter implicitly activates thread analysis.
   [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
+  [Warning] The concurrency witness exporter implicitly disables sem.asm.ignore: its facts must also hold for inline assembly.
   $ grep -A4 'predicate: \(protects\|accesses\)' external-object.yml
   [1]
 
@@ -432,6 +439,7 @@ of counter, despite its external linkage. (There is no epoch because main calls 
   [Warning] The concurrency witness exporter implicitly activates threadJoins analysis.
   [Warning] The concurrency witness exporter implicitly activates thread analysis.
   [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
+  [Warning] The concurrency witness exporter implicitly disables sem.asm.ignore: its facts must also hold for inline assembly.
   $ grep -A6 'predicate: \(protects\|accesses\)' complete.yml
         predicate: accesses
         during: whole
@@ -448,6 +456,7 @@ which cannot take the address of counter either. The facts are the same as for p
   [Warning] The concurrency witness exporter implicitly activates threadJoins analysis.
   [Warning] The concurrency witness exporter implicitly activates thread analysis.
   [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
+  [Warning] The concurrency witness exporter implicitly disables sem.asm.ignore: its facts must also hold for inline assembly.
   $ sed -n '/    epochs:/,/- id: must_joined_1/{/- id: must_joined_1/!p}' whole-program.yml
       epochs:
         whole:
@@ -485,6 +494,7 @@ so the address of a float always escapes. Only tx and name are protected.
   [Warning] The concurrency witness exporter implicitly activates threadJoins analysis.
   [Warning] The concurrency witness exporter implicitly activates thread analysis.
   [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
+  [Warning] The concurrency witness exporter implicitly disables sem.asm.ignore: its facts must also hold for inline assembly.
   $ grep -A4 'predicate: protects' contained.yml
         predicate: protects
         during: whole
@@ -508,6 +518,7 @@ bit-field flag, copied, which is copied without the lock, and overlay, whose oth
   [Warning] The concurrency witness exporter implicitly activates threadJoins analysis.
   [Warning] The concurrency witness exporter implicitly activates thread analysis.
   [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
+  [Warning] The concurrency witness exporter implicitly disables sem.asm.ignore: its facts must also hold for inline assembly.
   $ sed -n '/^ *regions:/,/^ *epochs:/p' fields.yml | grep -v '^ *epochs:'
       regions:
         region_copied:
@@ -597,6 +608,7 @@ claimed for racy, which main also writes without the lock while the worker runs.
   [Warning] The concurrency witness exporter implicitly activates threadJoins analysis.
   [Warning] The concurrency witness exporter implicitly activates thread analysis.
   [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
+  [Warning] The concurrency witness exporter implicitly disables sem.asm.ignore: its facts must also hold for inline assembly.
   $ sed -n '/main_at_\(29\|30\)_3:$/,/function:/p;/    epochs:/,/- id: accesses_1/{/- id: accesses_1/!p}' initialization.yml
         main_at_29_3:
           thread: main
@@ -645,6 +657,7 @@ The initialization can also happen after other threads have been started, as lon
   [Warning] The concurrency witness exporter implicitly activates threadJoins analysis.
   [Warning] The concurrency witness exporter implicitly activates thread analysis.
   [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
+  [Warning] The concurrency witness exporter implicitly disables sem.asm.ignore: its facts must also hold for inline assembly.
   $ sed -n '/    epochs:/,/- id: accesses_1/{/- id: accesses_1/!p}' late.yml
       epochs:
         whole:
@@ -668,6 +681,7 @@ at the pthread_once call, and the epoch starts after the latter.
   [Warning] The concurrency witness exporter implicitly activates threadJoins analysis.
   [Warning] The concurrency witness exporter implicitly activates thread analysis.
   [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
+  [Warning] The concurrency witness exporter implicitly disables sem.asm.ignore: its facts must also hold for inline assembly.
   $ sed -n '/    epochs:/,/- id: accesses_1/{/- id: accesses_1/!p}' once.yml
       epochs:
         whole:
@@ -691,6 +705,7 @@ is claimed. (The format would also allow the point after the initialization, whi
   [Warning] The concurrency witness exporter implicitly activates threadJoins analysis.
   [Warning] The concurrency witness exporter implicitly activates thread analysis.
   [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
+  [Warning] The concurrency witness exporter implicitly disables sem.asm.ignore: its facts must also hold for inline assembly.
   $ grep -A4 'predicate: protects' loop.yml
   [1]
 
@@ -701,5 +716,32 @@ of lookup may write table, so table is not protected by m.
   [Warning] The concurrency witness exporter implicitly activates threadJoins analysis.
   [Warning] The concurrency witness exporter implicitly activates thread analysis.
   [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
+  [Warning] The concurrency witness exporter implicitly disables sem.asm.ignore: its facts must also hold for inline assembly.
   $ grep -A4 'predicate: protects' lookup.yml
   [1]
+
+Inline assembly is not ignored. The worker takes a spinlock whose word is exchanged in assembly. If Goblint ignored the
+assembly, fas would return the 1 it got, the worker would spin forever, and its unlocked write to data would be dead,
+so m would wrongly protect data. Instead, the outputs of the assembly get unknown values and are accessed: the worker
+reads and writes spin, and m protects nothing.
+
+  $ goblint --enable witness.yaml.enabled --set 'witness.yaml.entry-types[*]' x_c2rust_concurrency --set witness.yaml.path asm.yml asm.c > /dev/null
+  [Warning] The concurrency witness exporter implicitly activates threadJoins analysis.
+  [Warning] The concurrency witness exporter implicitly activates thread analysis.
+  [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
+  [Warning] The concurrency witness exporter implicitly disables sem.asm.ignore: its facts must also hold for inline assembly.
+  $ grep -A6 'predicate: \(protects\|accesses\)' asm.yml
+        predicate: accesses
+        during: whole
+        thread: main_worker_23_3
+        region: region_data
+        kinds:
+        - write
+      - id: accesses_2
+        predicate: accesses
+        during: whole
+        thread: main_worker_23_3
+        region: region_spin
+        kinds:
+        - read
+        - write

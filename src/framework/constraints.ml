@@ -334,9 +334,13 @@ struct
     end else
       common_joins man funs !r !spawns
 
-  let tf_asm var edge prev_node getl sidel demandl getg sideg d =
+  let tf_asm var edge prev_node outs ins clobbers getl sidel demandl getg sideg d =
     let man, r, spawns = common_man var edge prev_node d getl sidel demandl getg sideg in
-    let d = S.asm man in (* Force transfer function to be evaluated before dereferencing in common_join argument. *)
+    (* Read-write outputs (constraint "+...") are also inputs. *)
+    let read_outs = List.filter_map (fun (_, constr, lval) -> if String.contains constr '+' then Some (Lval lval) else None) outs in
+    let outs = List.map Tuple3.third outs in
+    let ins = read_outs @ List.map Tuple3.third ins in
+    let d = S.asm man outs ins clobbers in (* Force transfer function to be evaluated before dereferencing in common_join argument. *)
     common_join man d !r !spawns
 
   let tf_skip var edge prev_node getl sidel demandl getg sideg d =
@@ -352,7 +356,7 @@ struct
       | Entry f        -> tf_entry var edge prev_node f
       | Ret (r,fd)     -> tf_ret var edge prev_node r fd
       | Test (p,b)     -> tf_test var edge prev_node p b
-      | ASM (_, _, _)  -> tf_asm var edge prev_node (* TODO: use ASM fields for something? *)
+      | ASM (_, outs, ins, clobbers) -> tf_asm var edge prev_node outs ins clobbers
       | Skip           -> tf_skip var edge prev_node
     end getl sidel demandl getg sideg d
 

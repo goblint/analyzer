@@ -86,6 +86,20 @@ struct
   let body man f : D.t =
     man.local
 
+  let asm man outs ins clobbers : D.t =
+    if asm_ignored () then
+      DefaultSpec.asm man outs ins clobbers
+    else (
+      List.iter (fun lval -> access_one_top ~deref:true man Write false (AddrOf lval)) outs;
+      List.iter (access_one_top man Read false) ins;
+      (* With a "memory" clobber, the memory reachable from the inputs may be read and written, like the arguments of an unknown function. *)
+      if asm_clobbers_memory clobbers then (
+        List.iter (access_one_top ~deref:true man Read true) ins;
+        List.iter (access_one_top ~deref:true man Write true) ins
+      );
+      man.local
+    )
+
   let special man lv f arglist : D.t =
     let desc = LF.find f in
     match desc.special arglist with

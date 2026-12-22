@@ -1783,6 +1783,19 @@
             }
           },
           "additionalProperties": false
+        },
+        "asm": {
+          "title": "sem.asm",
+          "type": "object",
+          "properties": {
+            "ignore": {
+              "title": "sem.asm.ignore",
+              "description": "Ignore inline assembly statements (unsound). Otherwise the output operands of an inline assembly statement get unknown values and are written, its input operands are read, and with a \"memory\" clobber it may also read and write the memory reachable from its input operands. Assembly is still assumed not to access memory in other ways.",
+              "type": "boolean",
+              "default": true
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false

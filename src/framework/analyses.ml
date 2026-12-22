@@ -170,6 +170,13 @@ let man_failwith s = raise (Man_failure s) (* TODO: use everywhere in man *)
 (** Convert [man] to [Queries.ask]. *)
 let ask_of_man man: Queries.ask = { Queries.f = man.ask }
 
+(** Whether inline assembly is ignored (option [sem.asm.ignore]). *)
+let asm_ignored () = get_bool "sem.asm.ignore"
+
+(** Whether an inline assembly statement with these clobbers may also access memory
+    that is not one of its operands. Analyses assume that this is the memory reachable from its inputs. *)
+let asm_clobbers_memory clobbers = List.mem "memory" clobbers
+
 
 module type Spec =
 sig
@@ -238,10 +245,13 @@ sig
       @raise Deadcode if resulting state is unreachable. *)
   val return: (D.t, G.t, C.t, V.t) man -> exp option  -> fundec -> D.t
 
-  (** A transfer function meant to handle inline assembler program points
+  (** A transfer function meant to handle inline assembler program points.
+      It gets the output operands, which the assembly writes, the input operands,
+      which it reads (including the read-write outputs), and the clobbers.
+      See [asm_ignored] and [asm_clobbers_memory].
 
       @raise Deadcode if resulting state is unreachable. *)
-  val asm   : (D.t, G.t, C.t, V.t) man -> D.t
+  val asm   : (D.t, G.t, C.t, V.t) man -> lval list -> exp list -> string list -> D.t
 
   (** A transfer function which works as the identity function, i.e., it skips and does nothing.
       Used for empty loops.
@@ -395,10 +405,12 @@ struct
 
   let vdecl man _ = man.local
 
-  let asm x =
-    M.msg_final Info ~category:Unsound "ASM ignored";
-    M.info ~category:Unsound "ASM statement ignored.";
-    x.local (* Just ignore. *)
+  let asm x _ _ _ =
+    if asm_ignored () then (
+      M.msg_final Info ~category:Unsound "ASM ignored";
+      M.info ~category:Unsound "ASM statement ignored."
+    );
+    x.local (* Just ignore: an analysis that tracks what inline assembly can change must override this. *)
 
   let skip x = x.local (* Just ignore. *)
 

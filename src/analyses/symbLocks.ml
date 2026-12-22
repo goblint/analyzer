@@ -41,6 +41,19 @@ struct
 
   let assign man lval rval = invalidate_lval (Analyses.ask_of_man man) lval man.local
 
+  let asm man outs ins clobbers =
+    if asm_ignored () then
+      DefaultSpec.asm man outs ins clobbers
+    else (
+      let ask = Analyses.ask_of_man man in
+      let st = List.fold_left (fun st lval -> invalidate_lval ask lval st) man.local outs in
+      if asm_clobbers_memory clobbers then
+        let ptr_ins = List.filter (fun e -> Cil.isPointerType (Cilfacade.typeOf e)) ins in
+        List.fold_left (fun st e -> invalidate_exp ask e st) st ptr_ins
+      else
+        st
+    )
+
   let return man exp fundec =
     let rm list acc = List.fold_left (Fun.flip D.remove_var) acc list in
     rm fundec.slocals (rm fundec.sformals man.local)

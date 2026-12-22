@@ -132,6 +132,22 @@ struct
     man.sideg () regpart;
     reg
 
+  let asm man outs ins clobbers =
+    if asm_ignored () then
+      DefaultSpec.asm man outs ins clobbers
+    else (
+      (* A local variable that is an output gets an unknown value, so its region becomes unknown.
+         Writes to other outputs and through the "memory" clobber are handled like writes by unknown functions, i.e., ignored. *)
+      let forget (lval: lval) st =
+        match Reg.eval_exp (Lval lval) with
+        | Some (false, ((x, _) as vf), _) when not x.vglob ->
+          let (p, m) = Reg.kill x st in
+          (p, RegMap.remove vf m)
+        | _ -> st
+      in
+      snd (List.fold_right forget outs (man.global (), man.local))
+    )
+
   let special man (lval: lval option) (f:varinfo) (arglist:exp list) : D.t =
     let desc = LibraryFunctions.find f in
     match desc.special arglist with

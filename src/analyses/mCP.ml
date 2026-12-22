@@ -460,7 +460,7 @@ struct
     if q then raise Deadcode else d
 
 
-  let asm (man:(D.t, G.t, C.t, V.t) man) =
+  let asm (man:(D.t, G.t, C.t, V.t) man) outs ins clobbers =
     let spawns = ref [] in
     let splits = ref [] in
     let sides  = ref [] in
@@ -468,7 +468,7 @@ struct
     let man'' = outer_man "asm" ~spawns ~sides ~emits man in
     let f (n,(module S:MCPSpec),d) =
       let man' : (S.D.t, S.G.t, S.C.t, S.V.t) man = inner_man "asm" ~splits man'' n d in
-      n, Obj.repr @@ S.asm man'
+      n, Obj.repr @@ S.asm man' outs ins clobbers
     in
     let d, q = map_deadcode f @@ spec_list man.local in
     do_sideg man !sides;

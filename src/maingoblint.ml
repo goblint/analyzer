@@ -153,6 +153,11 @@ let check_arguments () =
     if get_bool "sem.thread.fail" then (
       set_bool "sem.thread.fail" false;
       warn "The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls."
+    );
+    (* Ignoring inline assembly is unsound, e.g., a spinlock implemented with it never returns. *)
+    if get_bool "sem.asm.ignore" then (
+      set_bool "sem.asm.ignore" false;
+      warn "The concurrency witness exporter implicitly disables sem.asm.ignore: its facts must also hold for inline assembly."
     )
   );
   if not (get_bool "ana.opt.hashcons") then (

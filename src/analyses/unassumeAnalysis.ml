@@ -244,7 +244,7 @@ struct
   let body man fd =
     emit_unassume man
 
-  let asm man =
+  let asm man _ _ _ =
     emit_unassume man
 
   let skip man =

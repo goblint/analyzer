@@ -65,7 +65,12 @@ creations are direct `pthread_create` calls naming the entry function, as their
 all statements on that line start there: CIL columns after macro expansions do
 not match the source. The exporter implicitly activates the `threadJoins` and
 `thread` analyses, and disables `sem.thread.fail`: like the extension's profile,
-it assumes that `pthread_create` and `pthread_join` succeed (return zero). Existing
+it assumes that `pthread_create` and `pthread_join` succeed (return zero). It also
+disables `sem.asm.ignore`, under which Goblint ignores inline assembly, so that, e.g.,
+a spinlock implemented in assembly does not make the code after it dead. Instead, the
+output operands of inline assembly get unknown values and are written, its input operands
+are read, and with a `"memory"` clobber, the memory reachable from its inputs may be read
+and written. Assembly that accesses memory in any other way is not supported. Existing
 witness output is unchanged unless the extension entry type is requested.
 Use `entry-types[+]` instead to append it to ordinary invariant entries.
 [![GitHub release status](https://img.shields.io/github/v/release/goblint/analyzer)](https://github.com/goblint/analyzer/releases)
