@@ -165,7 +165,7 @@ post-messages: [
 pin-depends: [
   [
     "goblint-cil.2.2.1"
-    "git+https://github.com/goblint/cil.git#7c18f59eb0da72313c5191984398828cdc7c405c"
+    "git+https://github.com/goblint/cil.git#7a2d16a82e6de5472171615a70303910bc356edb"
   ]
   [
     "batteries.3.11.0"
