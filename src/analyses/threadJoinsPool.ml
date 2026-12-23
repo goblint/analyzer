@@ -40,6 +40,12 @@ struct
     | `Bot -> TIDs.empty ()
     | `Lifted tids -> tids
 
+  let empty () = `Lifted (TIDs.empty ())
+
+  let materialize = function
+    | `Bot -> empty ()
+    | slot -> slot
+
   let name () = "outstanding thread joins"
   let invalidate_abstract_value _ = top ()
   let smart_join _ _ = join
@@ -159,8 +165,13 @@ struct
       | None when TIDs.is_empty tids -> TIDs.empty (), st
       | current ->
         let a = match current with
-          | Some a -> a
-          | None -> PoolArray.make (ValueDomain.SizeDomain.of_int length) (`Lifted (TIDs.empty ()))
+          | None -> PoolArray.make (ValueDomain.SizeDomain.of_int length) (Slot.empty ())
+          | Some a when TIDs.is_empty tids -> a
+          | Some a ->
+            (* The map is sparse. A path without an array binding can join
+               one where a segment had no indices. That segment can now
+               contain slots, so a weak create must be able to write it. *)
+            PoolArray.map Slot.materialize a
         in
         let vdask = Queries.to_value_domain_ask ask in
         let ai = Some index, index_value ask index in
@@ -213,9 +224,16 @@ struct
       let ik = Cilfacade.get_ikind typ in
       let moved = Basetype.CilExp.replace variable rhs pivot in
       let one = Cil.kinteger ik 1 in
-      if Queries.must_be_equal ask moved (BinOp (PlusA, pivot, one, typ)) then
+      (* Equality in C arithmetic alone does not establish a unit move in
+         index order. For example, 0u - 1 is larger than every valid index. *)
+      let min, max = IntDomain.Size.range ik in
+      let step op bound =
+        not (Queries.may_be_equal ask pivot (Cil.kintegerCilint ik bound))
+        && Queries.must_be_equal ask moved (BinOp (op, pivot, one, typ))
+      in
+      if step PlusA max then
         Some 1
-      else if Queries.must_be_equal ask moved (BinOp (MinusA, pivot, one, typ)) then
+      else if step MinusA min then
         Some (-1)
       else
         None
@@ -385,15 +403,26 @@ struct
     let outstanding = all_outstanding man in
     if TIDs.is_top created || TIDs.is_top outstanding then
       MustTIDs.empty ()
-    else
+    else begin
+      (* In the history domain a recursive descendant can share an ID with
+         a direct child. Even a joined child can leave descendants running
+         unless its exit summary establishes that it joined them all. *)
+      let unresolved = TIDs.fold (fun tid acc ->
+          if TIDs.mem tid acc || tid_exited_cleanly man tid then acc
+          else TIDs.add tid acc
+        ) created outstanding
+      in
+      let covered tid =
+        TID.must_be_ancestor current tid
+        && not (TIDs.mem tid unresolved)
+        && not (TIDs.exists (fun parent -> TID.may_be_ancestor parent tid) unresolved)
+      in
       TIDs.fold (fun tid joined ->
           match tid with
-          | ThreadIdDomain.Thread ft when TID.must_be_ancestor current tid
-                                       && not (TIDs.mem tid outstanding)
-                                       && tid_exited_cleanly man tid ->
-            MustTIDs.add ft joined
+          | ThreadIdDomain.Thread ft when covered tid -> MustTIDs.add ft joined
           | _ -> joined
         ) created (MustTIDs.empty ())
+    end
 
   let record_thread_exit man =
     match man.ask Queries.CurrentThreadId with
