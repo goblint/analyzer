@@ -146,7 +146,7 @@ end
 
 module D(Vc: SparseVectorFunctor) (Mx: SparseMatrixFunctor) =
 struct
-  include Printable.Std
+  include Printable.StdLeaf
   include RatOps.ConvenienceOps (Q)
   include VarManagement (Vc) (Mx)
 
@@ -466,11 +466,6 @@ struct
   let unify a b =
     meet a b
 
-  let unify a b =
-    let res = unify a b  in
-    if M.tracing then M.tracel "ops" "unify: %a %a -> %a" pretty a pretty b pretty res;
-    res
-
   let assert_constraint ask d e negate no_ov =
     if M.tracing then M.tracel "assert_constraint" "assert_constraint with expr: %a %b" d_exp e (Lazy.force no_ov);
     match Convert.tcons1_of_cil_exp ask d d.env e negate no_ov with
@@ -479,15 +474,7 @@ struct
 
   let assert_constraint ask d e negate no_ov = timing_wrap "assert_constraint" (assert_constraint ask d e negate) no_ov
 
-  let relift t = t
-
   let env t = t.env
-
-  type marshal = t
-
-  let marshal t = t
-
-  let unmarshal t = t
 end
 
 module D2(Vc: SparseVectorFunctor) (Mx: SparseMatrixFunctor): RelationDomain.RD with type var = Var.t =

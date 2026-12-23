@@ -370,7 +370,7 @@ end
 
 module D =
 struct
-  include Printable.Std
+  include Printable.StdLeaf
   include RatOps.ConvenienceOps (Q)
   include VarManagement
 
@@ -762,11 +762,6 @@ struct
   let unify a b =
     meet a b
 
-  let unify a b =
-    let res = unify a b in
-    if M.tracing then M.tracel "ops" "unify: %a\n    U\n %a -> %a" pretty a pretty b pretty res;
-    res
-
   (** Assert a constraint expression. Defined in apronDomain.apron.ml
 
       If the constraint is never fulfilled, then return bottom.
@@ -785,16 +780,7 @@ struct
 
   let assert_constraint ask d e negate no_ov = Timing.wrap "assert_constraint" (assert_constraint ask d e negate) no_ov
 
-  let relift t = t
-
   let env t = t.env
-
-  type marshal = t
-  (* marshal is not compatible with apron, therefore we don't have to implement it *)
-  let marshal t = t
-
-  let unmarshal t = t
-
 end
 
 module D2: RelationDomain.RD with type var = Var.t =
