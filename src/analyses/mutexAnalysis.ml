@@ -204,12 +204,12 @@ struct
     num_mutexes := 0;
     sum_protected := 0
 
-  let to_must_lockset man ls =
+  let to_must_lockset ?(read=false) man ls =
     let ask = Analyses.ask_of_man man in
     ls
     |> MustLocksetRW.filter (function
         | ((v, _), true) -> BaseUtil.is_globally_unique ask v (* keep globally unique write locks *)
-        | (_, false) -> false
+        | ((v, _), false) -> read && BaseUtil.is_globally_unique ask v (* and with read, read locks *)
       )
     |> MustLocksetRW.to_must_lockset
 
@@ -248,6 +248,8 @@ struct
     | Queries.MustLockset ->
       let held_locks = to_must_lockset man ls in
       held_locks
+    | Queries.MustReadLockset ->
+      to_must_lockset ~read:true man ls
     | Queries.MustBeAtomic ->
       let held_locks = to_must_lockset man ls in
       MustLockset.mem (LF.verifier_atomic_var, `NoOffset) held_locks (* TODO: Mval.of_var *)

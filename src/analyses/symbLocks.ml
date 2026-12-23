@@ -98,7 +98,7 @@ struct
   let special man lval f arglist =
     let desc = LF.find f in
     match desc.special arglist, f.vname with
-    | Lock { lock; _ }, _ ->
+    | Lock { lock; try_ = false; _ }, _ -> (* a trylock may fail *)
       D.add (Analyses.ask_of_man man) lock man.local
     | Unlock lock, _ ->
       D.remove (Analyses.ask_of_man man) lock man.local
@@ -204,6 +204,52 @@ struct
     in
     Queries.ES.fold do_lockstep matching_exps
       (Queries.ES.fold do_perel matching_exps (A.empty ()))
+
+  (** The per-element locks held at an access to the pointee of an address: the offsets of the accessed part and of
+      the lock relative to their common element, for the address and the expressions that must be equal to it. Both
+      offsets consist of fields, and the accessed part's also of indices, so that the lock is in the same element,
+      e.g., the same instance of a struct. *)
+  let per_element_locks (ask: Queries.ask) e st =
+    let exps =
+      match ask.f (Queries.EqualSet e) with
+      | a when not (Queries.ES.is_bot a) -> Queries.ES.add e a
+      | _ -> Queries.ES.singleton e
+    in
+    (* The path of an address, i.e., with a final [EAddr]: a pointer [p] is the address [&*p]. *)
+    let address e =
+      match List.rev (LP.toEl e) with
+      | [] -> []
+      | LP.EAddr :: _ as path -> List.rev path
+      | path -> List.rev (LP.EAddr :: LP.EDeref :: path)
+    in
+    let rec common a l =
+      match a, l with
+      | x :: a, y :: l when LP.ee_equal x y -> common a l
+      | _ -> (a, l)
+    in
+    let rec offset ~indices = function
+      | [LP.EAddr] -> Some NoOffset
+      | LP.EField f :: path -> Option.map (fun o -> Field (f, o)) (offset ~indices path)
+      | LP.EIndex i :: path when indices -> Option.map (fun o -> Index (i, o)) (offset ~indices path)
+      | _ -> None
+    in
+    let add exp lock acc =
+      match address exp, address lock with
+      | (x :: _ as a), (y :: _ as l) when LP.ee_equal x y ->
+        let (a, l) = common a l in
+        begin match offset ~indices:true a, offset ~indices:false l with
+          | Some access, Some lock -> AccessDomain.PerElementLocks.add (access, lock) acc
+          | _ -> acc
+        end
+      | _ -> acc
+    in
+    if D.is_bot st then AccessDomain.PerElementLocks.bot ()
+    else D.fold (fun lock acc -> Queries.ES.fold (fun exp acc -> add exp lock acc) exps acc) st (AccessDomain.PerElementLocks.empty ())
+
+  let query man (type a) (q: a Queries.t): a Queries.result =
+    match q with
+    | Queries.PerElementLocks e -> per_element_locks (Analyses.ask_of_man man) e man.local
+    | _ -> Queries.Result.top q
 
   let access man (a: Queries.access) =
     match a with

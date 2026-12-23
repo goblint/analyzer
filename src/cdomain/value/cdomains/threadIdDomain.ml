@@ -95,6 +95,9 @@ module type ConfiguredStateful =
 sig
   include Stateful
   val creation_chain: t -> FunNode.t list option
+
+  (** The creations of the thread and of its ancestors, also non-unique ones, or None if unknown. *)
+  val creations: t -> FunNode.t list option
 end
 
 
@@ -148,6 +151,7 @@ struct
     S.is_empty s
 
   let creation_chain (p, _) = List.rev p
+  let creations (p, s) = List.rev p @ S.elements s
 
   let must_be_ancestor ((p, s) as t) ((p', s') as t') =
     if not (is_unique t) then
@@ -275,6 +279,11 @@ struct
     | None, Some x -> Some [x]
     | _ -> None
 
+  let creations = function
+    | Some x, None -> Some (H.creations x)
+    | None, Some x -> Some [x]
+    | _ -> None
+
   let created x d =
     let lifth x' d' =
       let hres = H.created x' d' in
@@ -328,6 +337,7 @@ module type ThreadStateful =
 sig
   include Stateful with type t = thread
   val creation_chain: t -> FunNode.t list option
+  val creations: t -> FunNode.t list option
 end
 
 module Thread : ThreadStateful =
@@ -387,6 +397,10 @@ struct
 
   let creation_chain = function
     | Thread tid -> FlagConfiguredTID.creation_chain tid
+    | UnknownThread -> None
+
+  let creations = function
+    | Thread tid -> FlagConfiguredTID.creations tid
     | UnknownThread -> None
 
   module D = FlagConfiguredTID.D

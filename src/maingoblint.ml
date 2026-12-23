@@ -158,6 +158,12 @@ let check_arguments () =
     if get_bool "sem.asm.ignore" then (
       set_bool "sem.asm.ignore" false;
       warn "The concurrency witness exporter implicitly disables sem.asm.ignore: its facts must also hold for inline assembly."
+    );
+    (* Only a unique heap variable can denote an allocation of one generation, and only its locks are must-locks.
+       The locks of allocations of many generations are per-instance locks, from symb_locks. *)
+    if get_int "ana.malloc.unique_address_count" < 1 then (
+      set_int "ana.malloc.unique_address_count" 1;
+      warn "The concurrency witness exporter implicitly sets ana.malloc.unique_address_count to 1: only an allocation of one generation has concrete locks."
     )
   );
   if not (get_bool "ana.opt.hashcons") then (

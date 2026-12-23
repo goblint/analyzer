@@ -13,30 +13,36 @@ normal SV-COMP YAML 2.1 invariant entries:
 The exporter emits whole-execution facts, and `protects` also for parts of main's
 execution; omission means unknown:
 
-- `protects` for the largest regions of global objects, whole objects or fields of
-  structs, such that a concrete mutex, possibly a struct field or array element, is held
+- `protects` for the largest regions of global objects and allocations, whole objects or
+  fields of structs, such that a concrete or per-instance mutex, possibly a struct field or array element, is held
   at all accesses that may reach them, including those before the first thread is created
-  and those through unknown pointers. Arrays and unions are not split, and bit-fields are
+  and those through unknown pointers, an rwlock at least in read mode for reads. Arrays and unions are not split, and bit-fields are
   not exported. A pointer to a field is assumed to only be used for accessing that field,
   as in the race analysis;
 - otherwise, `protects` scoped to the `shared` interval epoch of main, if that holds for
   the accesses in it: from before the line on which main starts its threads to before the
   first line after the joins where it is single-threaded again. These are all accesses in
   multi-threaded mode and main's accesses in single-threaded mode inside the epoch. A
-  marker's visits are the feasible CFG edges entering its line from elsewhere, so markers
-  also work on lines with macros such as `CHECK(pthread_create(...))`. The epoch is only
+  marker's visits are the feasible CFG edges entering its line from elsewhere, other than
+  those entering it again from within, e.g., from a `for` loop's body to its increment, so
+  markers also work on lines with macros such as `CHECK(pthread_create(...))`. The epoch is only
   emitted if these markers alternate on all paths of main (thus not for spawns or joins in
   loops);
-- otherwise, `protects` scoped to an interval epoch of main without an exit, which lasts
-  until the end of the execution, for regions that main initializes without the mutex.
-  It starts at a marker after which main accesses the region only with the mutex, which
-  other threads always hold. Main's accesses are those in single-threaded mode or at nodes
-  that only main reaches, and one in a callee happens at all calls in main that may lead to
-  it, including through function pointers. Main's accesses without the mutex must happen
-  before the threads accessing the region are started (Goblint's MHP information). The
-  marker must not be visited twice: nothing else may call main, main must not call
-  `setjmp`, and the marker cannot be in a loop. Of the valid markers, the one dominating
-  the most nodes of main is chosen, and each distinct marker gets its own epoch;
+- otherwise, `protects` scoped to an interval epoch of main that excludes main's accesses
+  without the mutex, e.g., its initialization of the region, which other threads always
+  access with the mutex. It starts at a marker after which main accesses the region only
+  with the mutex until its exit, if it has one; without one, it lasts until the end of
+  the execution. A marker is before a line or after a line of instructions that only
+  leads to a loop head, in main or in a function that main calls once (at call sites of
+  which each path takes at most one; static or in the whole program, not used as a value,
+  no `setjmp`). Markers are not in loops, and the exit is in the function of the entry,
+  following it on all paths. Main's accesses are those in single-threaded mode or at
+  nodes that only main reaches; one in a callee happens at all calls that may lead to it,
+  including through function pointers, and one at a node on the feasible edges entering
+  it that may make it. Of the valid epochs in which another thread may run, the one with
+  the most nodes at which one may run is chosen, and of these the smallest one, so the
+  entry is usually right before the first thread creation. Each distinct epoch is
+  emitted once;
 - `accesses` upper bounds of access kinds per spawned thread and global object,
   distinguishing atomic accesses by library flag or `_Atomic` lvalue type;
 - `must_joined` at the first point where a thread is must-joined (inherited joins included);
@@ -58,6 +64,19 @@ to unknown code or through a function pointer. With
 program, so everything it does not define comes from libraries, which cannot name its
 globals. Calls of another source file's functions that access a global by name are not
 accesses for Goblint, so without this option such functions must not access globals.
+
+Allocations are objects, one per allocating call (`malloc`, `calloc`, `realloc`,
+`posix_memalign`, or a wrapper of them). Their type is the struct whose fields the accesses
+and locks name, otherwise bytes of the allocated size; without either, they are not exported.
+An allocation has one generation if a unique thread calls it at most once, as Goblint's
+unique heap variable tells (the exporter sets `ana.malloc.unique_address_count` to 1 if it
+is 0), and then its locks are concrete. In an allocation of many generations, a lock in the
+same instance of a struct as the accessed field, as in `pthread_mutex_lock(&a->m);
+a->balance++;`, is a per-instance lock: it only protects regions of its own allocation, in
+each generation the lock of that generation. Such locks come from the `symb_locks` analysis
+(with `var_eq`), at offsets of fields, also for accesses to arrays in them; trylocks do not count, and writes need a mutex, as
+an rwlock may be held for reading. Like other heap memory, allocations may be the target of
+unknown pointers, but a field of a null pointer is no object's memory.
 
 Thread selectors are only exported for unique (history-based) thread IDs whose
 creations are direct `pthread_create` calls naming the entry function, as their

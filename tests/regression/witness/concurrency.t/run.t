@@ -3,6 +3,7 @@
   [Warning] The concurrency witness exporter implicitly activates thread analysis.
   [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
   [Warning] The concurrency witness exporter implicitly disables sem.asm.ignore: its facts must also hold for inline assembly.
+  [Warning] The concurrency witness exporter implicitly sets ana.malloc.unique_address_count to 1: only an allocation of one generation has concrete locks.
   [Info][Deadcode] Logical lines of code (LLoC) summary:
     live: 12
     dead: 0
@@ -138,6 +139,7 @@ Only the first instance of the threads created in the loop is unique. Accesses t
   [Warning] The concurrency witness exporter implicitly activates thread analysis.
   [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
   [Warning] The concurrency witness exporter implicitly disables sem.asm.ignore: its facts must also hold for inline assembly.
+  [Warning] The concurrency witness exporter implicitly sets ana.malloc.unique_address_count to 1: only an allocation of one generation has concrete locks.
 
   $ sed -n '/  content:/,$p' threads.yml
     content:
@@ -291,6 +293,7 @@ as main never joins the worker), but not for the racing unprotected writes.
   [Warning] The concurrency witness exporter implicitly activates thread analysis.
   [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
   [Warning] The concurrency witness exporter implicitly disables sem.asm.ignore: its facts must also hold for inline assembly.
+  [Warning] The concurrency witness exporter implicitly sets ana.malloc.unique_address_count to 1: only an allocation of one generation has concrete locks.
   $ sed -n '/    facts:/,$p' locks.yml
       facts:
       - id: protects_1
@@ -334,13 +337,16 @@ as main never joins the worker), but not for the racing unprotected writes.
 The multi-threaded phase of main is an interval epoch from before the line of its thread creations to before the
 first line after the joins, where main is single-threaded again. Markers on macro lines denote the boundary before
 the macro expansion. Goblint's weak protection ignores main's single-threaded accesses, so counter is protected
-in the epoch, but late is not: main writes it single-threaded after the last join, before the epoch's exit.
+in the epoch, but late is not: main writes it single-threaded after the last join, before the epoch's exit. Instead,
+late is protected in an epoch whose exit is before the line of the last join, so main's write is after it, while the
+worker joined there may still run in it.
 
   $ goblint --enable witness.yaml.enabled --set 'witness.yaml.entry-types[*]' x_c2rust_concurrency --set witness.yaml.path epoch.yml epoch.c > /dev/null
   [Warning] The concurrency witness exporter implicitly activates threadJoins analysis.
   [Warning] The concurrency witness exporter implicitly activates thread analysis.
   [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
   [Warning] The concurrency witness exporter implicitly disables sem.asm.ignore: its facts must also hold for inline assembly.
+  [Warning] The concurrency witness exporter implicitly sets ana.malloc.unique_address_count to 1: only an allocation of one generation has concrete locks.
   $ sed -n '/main_at_2[15]_3:$/,/function:/p;/    epochs:/,/- id: accesses_1/{/- id: accesses_1/!p}' epoch.yml
         main_at_21_3:
           thread: main
@@ -367,12 +373,23 @@ in the epoch, but late is not: main writes it single-threaded after the last joi
           entry: main_at_21_3
           exit: main_at_25_3
           bindings: []
+        initialized_21_3_until_24_3:
+          kind: interval
+          thread: main
+          entry: main_at_21_3
+          exit: main_at_24_3
+          bindings: []
       facts:
       - id: protects_1
         predicate: protects
         during: shared
         lock: lock_m
         region: region_counter
+      - id: protects_2
+        predicate: protects
+        during: initialized_21_3_until_24_3
+        lock: lock_m
+        region: region_late
 
 An access through an unknown pointer can only reach globals whose address escapes, here table, whose address main
 stores in a global. The worker's unknown write therefore only suppresses its accesses fact for table, not for counter,
@@ -383,6 +400,7 @@ and main's unknown write in the epoch does not prevent claiming counter in the e
   [Warning] The concurrency witness exporter implicitly activates thread analysis.
   [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
   [Warning] The concurrency witness exporter implicitly disables sem.asm.ignore: its facts must also hold for inline assembly.
+  [Warning] The concurrency witness exporter implicitly sets ana.malloc.unique_address_count to 1: only an allocation of one generation has concrete locks.
   $ sed -n '/    epochs:/,/- id: must_joined_1/{/- id: must_joined_1/!p}' pointers.yml
       epochs:
         whole:
@@ -417,6 +435,7 @@ holds for counter as for table: no fact is claimed for it.
   [Warning] The concurrency witness exporter implicitly activates thread analysis.
   [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
   [Warning] The concurrency witness exporter implicitly disables sem.asm.ignore: its facts must also hold for inline assembly.
+  [Warning] The concurrency witness exporter implicitly sets ana.malloc.unique_address_count to 1: only an allocation of one generation has concrete locks.
   $ grep -A4 'predicate: \(protects\|accesses\)' external.yml
   [1]
 
@@ -428,11 +447,13 @@ Likewise if the unknown pointer is not returned by a function, but stored in an 
   [Warning] The concurrency witness exporter implicitly activates thread analysis.
   [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
   [Warning] The concurrency witness exporter implicitly disables sem.asm.ignore: its facts must also hold for inline assembly.
+  [Warning] The concurrency witness exporter implicitly sets ana.malloc.unique_address_count to 1: only an allocation of one generation has concrete locks.
   $ grep -A4 'predicate: \(protects\|accesses\)' external-object.yml
   [1]
 
 But if the file uses nothing from other source files except libraries known to Goblint, no one else can take the address
-of counter, despite its external linkage. (There is no epoch because main calls the now defined lookup in it.)
+of counter, despite its external linkage. Main calls the now defined lookup in its multi-threaded phase, so there is no
+shared epoch, but, like late above, counter is protected in an epoch that ends before main writes it.
 
   $ sed 's/^extern int \*lookup(void);/static int *lookup(void) { return (int *) (long) rand(); }/' external.c > complete.c
   $ goblint --enable witness.yaml.enabled --set 'witness.yaml.entry-types[*]' x_c2rust_concurrency --set witness.yaml.path complete.yml complete.c > /dev/null
@@ -440,7 +461,13 @@ of counter, despite its external linkage. (There is no epoch because main calls 
   [Warning] The concurrency witness exporter implicitly activates thread analysis.
   [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
   [Warning] The concurrency witness exporter implicitly disables sem.asm.ignore: its facts must also hold for inline assembly.
+  [Warning] The concurrency witness exporter implicitly sets ana.malloc.unique_address_count to 1: only an allocation of one generation has concrete locks.
   $ grep -A6 'predicate: \(protects\|accesses\)' complete.yml
+        predicate: protects
+        during: initialized_24_3_until_26_3
+        lock: lock_m
+        region: region_counter
+      - id: accesses_1
         predicate: accesses
         during: whole
         thread: main_worker_24_13
@@ -457,6 +484,7 @@ which cannot take the address of counter either. The facts are the same as for p
   [Warning] The concurrency witness exporter implicitly activates thread analysis.
   [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
   [Warning] The concurrency witness exporter implicitly disables sem.asm.ignore: its facts must also hold for inline assembly.
+  [Warning] The concurrency witness exporter implicitly sets ana.malloc.unique_address_count to 1: only an allocation of one generation has concrete locks.
   $ sed -n '/    epochs:/,/- id: must_joined_1/{/- id: must_joined_1/!p}' whole-program.yml
       epochs:
         whole:
@@ -495,6 +523,7 @@ so the address of a float always escapes. Only tx and name are protected.
   [Warning] The concurrency witness exporter implicitly activates thread analysis.
   [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
   [Warning] The concurrency witness exporter implicitly disables sem.asm.ignore: its facts must also hold for inline assembly.
+  [Warning] The concurrency witness exporter implicitly sets ana.malloc.unique_address_count to 1: only an allocation of one generation has concrete locks.
   $ grep -A4 'predicate: protects' contained.yml
         predicate: protects
         during: whole
@@ -511,14 +540,16 @@ Locks can be struct fields or array elements, and they can protect fields of a s
 The exported regions are the largest parts of which all accesses, including those before the first thread is created,
 hold the lock: data, pos (both its fields), mixed.x but not mixed.y, the array items as a whole, and element.
 In the epoch, also start is protected, which main initializes without the lock before, but not late, which main
-writes without the lock in it. Nothing is claimed for config and by_pointer, which are accessed without the lock, the
-bit-field flag, copied, which is copied without the lock, and overlay, whose other union member is.
+writes without the lock in it; late is protected in an epoch that ends before. Main copies copied without the lock
+while the workers run, so it is only protected in an epoch that ends before the copy. Nothing is claimed for config and
+by_pointer, which are accessed without the lock, the bit-field flag, and overlay, whose other union member is.
 
   $ goblint --enable witness.yaml.enabled --set 'witness.yaml.entry-types[*]' x_c2rust_concurrency --set witness.yaml.path fields.yml fields.c > /dev/null
   [Warning] The concurrency witness exporter implicitly activates threadJoins analysis.
   [Warning] The concurrency witness exporter implicitly activates thread analysis.
   [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
   [Warning] The concurrency witness exporter implicitly disables sem.asm.ignore: its facts must also hold for inline assembly.
+  [Warning] The concurrency witness exporter implicitly sets ana.malloc.unique_address_count to 1: only an allocation of one generation has concrete locks.
   $ sed -n '/^ *regions:/,/^ *epochs:/p' fields.yml | grep -v '^ *epochs:'
       regions:
         region_copied:
@@ -545,6 +576,10 @@ bit-field flag, copied, which is copied without the lock, and overlay, whose oth
           object: object_s
           offset: 28
           length: 16
+        region_s.late:
+          object: object_s
+          offset: 48
+          length: 4
         region_s.mixed.x:
           object: object_s
           offset: 20
@@ -596,60 +631,78 @@ bit-field flag, copied, which is copied without the lock, and overlay, whose oth
         during: shared
         lock: lock_s.m
         region: region_s.start
+  --
+        predicate: protects
+        during: initialized_58_3_until_60_3
+        lock: lock_s.m
+        region: region_copied
+  --
+        predicate: protects
+        during: initialized_58_3_until_62_3
+        lock: lock_s.m
+        region: region_s.late
 
 If main initializes a region without the lock, before it starts the threads, but never joins them, there is no shared
 epoch. Instead, the fact is scoped to an interval epoch of main without an exit, which lasts until the end of the
-execution: from the entry point after which main accesses the region only with the lock. Main's accesses before it,
-also in the helper setup, happen before it and are not in the epoch. Of the valid entry points, the one dominating the
-most nodes of main is chosen, i.e., the earliest one, and each distinct entry point gets its own epoch. Nothing is
-claimed for racy, which main also writes without the lock while the worker runs.
+execution: from an entry point after which main accesses the region only with the lock. Main's accesses before it, also
+in the helper setup, happen before it and are not in the epoch. Of the valid epochs, the one with the most points at
+which other threads may run is chosen, and of these the smallest one. Thus, epochs that only differ by main's
+single-threaded code are the same: table and config share the epoch from right before the thread creation. Main also
+writes racy without the lock while the worker runs, so its epoch only starts after that write: the remaining accesses
+hold the lock.
 
   $ goblint --enable witness.yaml.enabled --set 'witness.yaml.entry-types[*]' x_c2rust_concurrency --set witness.yaml.path initialization.yml initialization.c > /dev/null
   [Warning] The concurrency witness exporter implicitly activates threadJoins analysis.
   [Warning] The concurrency witness exporter implicitly activates thread analysis.
   [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
   [Warning] The concurrency witness exporter implicitly disables sem.asm.ignore: its facts must also hold for inline assembly.
-  $ sed -n '/main_at_\(29\|30\)_3:$/,/function:/p;/    epochs:/,/- id: accesses_1/{/- id: accesses_1/!p}' initialization.yml
-        main_at_29_3:
+  [Warning] The concurrency witness exporter implicitly sets ana.malloc.unique_address_count to 1: only an allocation of one generation has concrete locks.
+  $ sed -n '/main_at_3[13]_3:$/,/function:/p;/    epochs:/,/- id: accesses_1/{/- id: accesses_1/!p}' initialization.yml
+        main_at_31_3:
           thread: main
           side: before
           location:
             file_name: initialization.c
-            line: 29
+            line: 31
             column: 3
             function: main
-        main_at_30_3:
+        main_at_33_3:
           thread: main
           side: before
           location:
             file_name: initialization.c
-            line: 30
+            line: 33
             column: 3
             function: main
       epochs:
         whole:
           kind: whole
-        initialized_29_3:
+        initialized_31_3:
           kind: interval
           thread: main
-          entry: main_at_29_3
+          entry: main_at_31_3
           bindings: []
-        initialized_30_3:
+        initialized_33_3:
           kind: interval
           thread: main
-          entry: main_at_30_3
+          entry: main_at_33_3
           bindings: []
       facts:
       - id: protects_1
         predicate: protects
-        during: initialized_29_3
+        during: initialized_31_3
         lock: lock_m
         region: region_table
       - id: protects_2
         predicate: protects
-        during: initialized_30_3
+        during: initialized_31_3
         lock: lock_m
         region: region_config
+      - id: protects_3
+        predicate: protects
+        during: initialized_33_3
+        lock: lock_m
+        region: region_racy
 
 The initialization can also happen after other threads have been started, as long as these do not access the region.
 
@@ -658,6 +711,7 @@ The initialization can also happen after other threads have been started, as lon
   [Warning] The concurrency witness exporter implicitly activates thread analysis.
   [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
   [Warning] The concurrency witness exporter implicitly disables sem.asm.ignore: its facts must also hold for inline assembly.
+  [Warning] The concurrency witness exporter implicitly sets ana.malloc.unique_address_count to 1: only an allocation of one generation has concrete locks.
   $ sed -n '/    epochs:/,/- id: accesses_1/{/- id: accesses_1/!p}' late.yml
       epochs:
         whole:
@@ -674,6 +728,51 @@ The initialization can also happen after other threads have been started, as lon
         lock: lock_m
         region: region_ready
 
+The entry and exit points can also be in a function that main calls once, at most once per call, such as run, which
+initializes counter and then creates and joins the worker. Main reads total without the lock after run returns, so
+its epoch needs an exit, and the one with the most points at which the worker may run is around the call of run.
+
+  $ goblint --enable witness.yaml.enabled --set 'witness.yaml.entry-types[*]' x_c2rust_concurrency --set witness.yaml.path callee.yml callee.c > /dev/null
+  [Warning] The concurrency witness exporter implicitly activates threadJoins analysis.
+  [Warning] The concurrency witness exporter implicitly activates thread analysis.
+  [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
+  [Warning] The concurrency witness exporter implicitly disables sem.asm.ignore: its facts must also hold for inline assembly.
+  [Warning] The concurrency witness exporter implicitly sets ana.malloc.unique_address_count to 1: only an allocation of one generation has concrete locks.
+  $ sed -n '/main_at_21_3:$/,/function:/p;/    epochs:/,/- id: accesses_1/{/- id: accesses_1/!p}' callee.yml
+        main_at_21_3:
+          thread: main
+          side: before
+          location:
+            file_name: callee.c
+            line: 21
+            column: 3
+            function: run
+      epochs:
+        whole:
+          kind: whole
+        initialized_29_3_until_30_3:
+          kind: interval
+          thread: main
+          entry: main_at_29_3
+          exit: main_at_30_3
+          bindings: []
+        initialized_21_3:
+          kind: interval
+          thread: main
+          entry: main_at_21_3
+          bindings: []
+      facts:
+      - id: protects_1
+        predicate: protects
+        during: initialized_29_3_until_30_3
+        lock: lock_m
+        region: region_total
+      - id: protects_2
+        predicate: protects
+        during: initialized_21_3
+        lock: lock_m
+        region: region_counter
+
 pthread_once calls its init routine in the same thread, so main's accesses in init happen both at the direct call and
 at the pthread_once call, and the epoch starts after the latter.
 
@@ -682,6 +781,7 @@ at the pthread_once call, and the epoch starts after the latter.
   [Warning] The concurrency witness exporter implicitly activates thread analysis.
   [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
   [Warning] The concurrency witness exporter implicitly disables sem.asm.ignore: its facts must also hold for inline assembly.
+  [Warning] The concurrency witness exporter implicitly sets ana.malloc.unique_address_count to 1: only an allocation of one generation has concrete locks.
   $ sed -n '/    epochs:/,/- id: accesses_1/{/- id: accesses_1/!p}' once.yml
       epochs:
         whole:
@@ -698,16 +798,155 @@ at the pthread_once call, and the epoch starts after the latter.
         lock: lock_m
         region: region_config
 
-The entry point must be visited at most once. Here, all points after the initialization are in the loop, so nothing
-is claimed. (The format would also allow the point after the initialization, which the exporter does not use yet.)
+The entry point must be visited at most once. Here, all statements after the initialization are in the loop, so the
+epoch starts at the point after the initialization, i.e., after the completion of its statement.
 
   $ goblint --enable witness.yaml.enabled --set 'witness.yaml.entry-types[*]' x_c2rust_concurrency --set witness.yaml.path loop.yml loop.c > /dev/null
   [Warning] The concurrency witness exporter implicitly activates threadJoins analysis.
   [Warning] The concurrency witness exporter implicitly activates thread analysis.
   [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
   [Warning] The concurrency witness exporter implicitly disables sem.asm.ignore: its facts must also hold for inline assembly.
+  [Warning] The concurrency witness exporter implicitly sets ana.malloc.unique_address_count to 1: only an allocation of one generation has concrete locks.
   $ grep -A4 'predicate: protects' loop.yml
-  [1]
+        predicate: protects
+        during: initialized_after_18_3
+        lock: lock_m
+        region: region_data
+      - id: accesses_1
+
+Allocations are objects, too, one for each allocating call. The pool has one generation, as main allocates it once, so
+its lock is a single concrete lock, which protects its count. The nodes have many generations, which the global
+list_lock protects. Like heap memory in general, allocations may be the target of unknown pointers.
+
+  $ goblint --enable witness.yaml.enabled --set 'witness.yaml.entry-types[*]' x_c2rust_concurrency --set witness.yaml.path heap.yml heap.c > /dev/null
+  [Warning] The concurrency witness exporter implicitly activates threadJoins analysis.
+  [Warning] The concurrency witness exporter implicitly activates thread analysis.
+  [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
+  [Warning] The concurrency witness exporter implicitly disables sem.asm.ignore: its facts must also hold for inline assembly.
+  [Warning] The concurrency witness exporter implicitly sets ana.malloc.unique_address_count to 1: only an allocation of one generation has concrete locks.
+  $ sed -n '/^ *objects:/,/^ *epochs:/p' heap.yml | grep -v '^ *epochs:'
+      objects:
+        lock_object_list_lock:
+          kind: global
+          name: list_lock
+          site:
+            offset: 277
+            text: static pthread_mutex_t list_lock = PTHREAD_MUTEX_INITIALIZER;
+          instances: one
+          bytes: 40
+        object_alloc_27_17:
+          kind: allocation
+          name: alloc_27_17
+          site:
+            offset: 711
+            text: malloc(sizeof(struct node))
+          instances: many
+          bytes: 16
+        object_alloc_41_15:
+          kind: allocation
+          name: alloc_41_15
+          site:
+            offset: 1014
+            text: malloc(sizeof(struct pool))
+          instances: one
+          bytes: 48
+        object_flag:
+          kind: global
+          name: flag
+          site:
+            offset: 423
+            text: 'static int *flag; // an allocation of an int: no struct, but its
+              size is known'
+          instances: one
+          bytes: 8
+        object_head:
+          kind: global
+          name: head
+          site:
+            offset: 339
+            text: static struct node *head; // protected by list_lock, as are the values
+              of all nodes
+          instances: one
+          bytes: 8
+      regions:
+        region_alloc_27_17:
+          object: object_alloc_27_17
+          offset: 0
+          length:
+        region_alloc_41_15.count:
+          object: object_alloc_41_15
+          offset: 40
+          length: 4
+        region_flag:
+          object: object_flag
+          offset: 0
+          length:
+        region_head:
+          object: object_head
+          offset: 0
+          length:
+      locks:
+        lock_alloc_41_15.m:
+          object: object_alloc_41_15
+          offset: 0
+          kind: mutex
+        lock_list_lock:
+          object: lock_object_list_lock
+          kind: mutex
+  $ grep -A4 'predicate: protects' heap.yml
+        predicate: protects
+        during: whole
+        lock: lock_list_lock
+        region: region_head
+      - id: protects_2
+        predicate: protects
+        during: whole
+        lock: lock_list_lock
+        region: region_alloc_27_17
+      - id: protects_3
+        predicate: protects
+        during: shared
+        lock: lock_alloc_41_15.m
+        region: region_alloc_41_15.count
+      - id: accesses_1
+
+With symb_locks, a lock in the same instance of a struct as an accessed field is held, too. In an allocation of many
+generations, it is a per-instance lock: the mutex of each account protects the history of the same account, and its
+balance after main has initialized all of them. A for loop is entered before its initialization, not again from its
+body. The bonus of the first account is written under the lock of another, which protects nothing. Fields of null
+pointers, such as those of the accounts that the workers could get, are not memory that unknown pointers may point to.
+
+  $ goblint --enable witness.yaml.enabled --set 'witness.yaml.entry-types[*]' x_c2rust_concurrency --set 'ana.activated[+]' var_eq --set 'ana.activated[+]' symb_locks --set witness.yaml.path instance.yml instance.c > /dev/null
+  [Warning] The concurrency witness exporter implicitly activates threadJoins analysis.
+  [Warning] The concurrency witness exporter implicitly activates thread analysis.
+  [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
+  [Warning] The concurrency witness exporter implicitly disables sem.asm.ignore: its facts must also hold for inline assembly.
+  [Warning] The concurrency witness exporter implicitly sets ana.malloc.unique_address_count to 1: only an allocation of one generation has concrete locks.
+  $ sed -n '/^ *locks:/,/^ *bindings:/p' instance.yml
+      locks:
+        lock_alloc_28_20.m:
+          object: object_alloc_28_20
+          offset: 0
+          kind: mutex
+      epochs:
+        whole:
+          kind: whole
+        initialized_34_3:
+          kind: interval
+          thread: main
+          entry: main_at_34_3
+          bindings: []
+  $ grep -A4 'predicate: protects' instance.yml
+        predicate: protects
+        during: whole
+        lock: lock_alloc_28_20.m
+        region: region_alloc_28_20.history
+      - id: protects_2
+        predicate: protects
+        during: initialized_34_3
+        lock: lock_alloc_28_20.m
+        region: region_alloc_28_20.balance
+      - id: accesses_1
 
 Facts for whole objects consider accesses through unknown pointers, too: the worker's unlocked write through the result
 of lookup may write table, so table is not protected by m.
@@ -717,6 +956,7 @@ of lookup may write table, so table is not protected by m.
   [Warning] The concurrency witness exporter implicitly activates thread analysis.
   [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
   [Warning] The concurrency witness exporter implicitly disables sem.asm.ignore: its facts must also hold for inline assembly.
+  [Warning] The concurrency witness exporter implicitly sets ana.malloc.unique_address_count to 1: only an allocation of one generation has concrete locks.
   $ grep -A4 'predicate: protects' lookup.yml
   [1]
 
@@ -730,6 +970,7 @@ reads and writes spin, and m protects nothing.
   [Warning] The concurrency witness exporter implicitly activates thread analysis.
   [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
   [Warning] The concurrency witness exporter implicitly disables sem.asm.ignore: its facts must also hold for inline assembly.
+  [Warning] The concurrency witness exporter implicitly sets ana.malloc.unique_address_count to 1: only an allocation of one generation has concrete locks.
   $ grep -A6 'predicate: \(protects\|accesses\)' asm.yml
         predicate: accesses
         during: whole

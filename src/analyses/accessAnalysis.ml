@@ -169,9 +169,19 @@ struct
       let atomicities = atomicities ~atomic ~reach exp in
       let multi = ThreadFlag.is_currently_multi (Analyses.ask_of_man man) in (* threadflag query in post-threadspawn man *)
       let locks = oman.ask MustLockset in (* must use original (pre-assign, etc) man queries *)
+      let read_locks = oman.ask MustReadLockset in
+      let per_element = oman.ask (PerElementLocks exp) in
+      (* A field of a null pointer has an unknown address, which is no object's: like an access to the null pointer
+         itself, an access to it is not an access to memory that an unknown pointer may point to. *)
+      let ad =
+        match exp with
+        | AddrOf (Mem p, _) | StartOf (Mem p, _) when not reach && Queries.AD.mem UnknownPtr ad && not (Queries.AD.mem UnknownPtr (oman.ask (MayPointTo p))) ->
+          Queries.AD.remove UnknownPtr ad
+        | _ -> ad
+      in
       let add_all var_opt offs_opt es =
         List.fold_left (fun es atomic ->
-            G.add ({var_opt; offs_opt; kind; atomic; multi; locks}: AccessDomain.Event.t) es
+            G.add ({var_opt; offs_opt; kind; atomic; multi; locks; read_locks; per_element}: AccessDomain.Event.t) es
           ) es atomicities
       in
       let events = Queries.AD.fold (fun addr es ->

@@ -99,6 +99,8 @@ type _ t =
   | MayBePublicWithout: maybepublicwithout -> MayBool.t t
   | MustBeProtectedBy: mustbeprotectedby -> MustBool.t t
   | MustLockset: LockDomain.MustLockset.t t
+  | MustReadLockset: LockDomain.MustLockset.t t (** Globally unique locks held in read or exclusive mode. *)
+  | PerElementLocks: exp -> AccessDomain.PerElementLocks.t t (** Per-element locks held exclusively at an access to the pointee of an address. *)
   | MustBeAtomic: MustBool.t t
   | MustBeSingleThreaded: {since_start: bool} -> MustBool.t t (** Use via {!ThreadFlag.is_currently_multi} and {!ThreadFlag.has_ever_been_multi}. *)
   | MustBeUniqueThread: MustBool.t t
@@ -181,6 +183,8 @@ struct
     | ReachableFrom _ -> (module AD)
     | Regions _ -> (module LS)
     | MustLockset -> (module LockDomain.MustLockset)
+    | MustReadLockset -> (module LockDomain.MustLockset)
+    | PerElementLocks _ -> (module AccessDomain.PerElementLocks)
     | EvalFunvar _ -> (module AD)
     | ReachableUkTypes _ -> (module TS)
     | MayEscape _ -> (module MayBool)
@@ -261,6 +265,8 @@ struct
     | ReachableFrom _ -> AD.top ()
     | Regions _ -> LS.top ()
     | MustLockset -> LockDomain.MustLockset.top ()
+    | MustReadLockset -> LockDomain.MustLockset.top ()
+    | PerElementLocks _ -> AccessDomain.PerElementLocks.top ()
     | EvalFunvar _ -> AD.top ()
     | ReachableUkTypes _ -> TS.top ()
     | MayEscape _ -> MayBool.top ()
@@ -350,6 +356,7 @@ struct
     else
       match a, b with
       | Any (EqualSet e1), Any (EqualSet e2) -> CilType.Exp.compare e1 e2
+      | Any (PerElementLocks e1), Any (PerElementLocks e2) -> CilType.Exp.compare e1 e2
       | Any (MayPointTo e1), Any (MayPointTo e2) -> CilType.Exp.compare e1 e2
       | Any (ReachableFrom e1), Any (ReachableFrom e2) -> CilType.Exp.compare e1 e2
       | Any (ReachableUkTypes e1), Any (ReachableUkTypes e2) -> CilType.Exp.compare e1 e2
@@ -413,6 +420,7 @@ struct
 
   let rec hash_arg = function
     | Any (EqualSet e) -> CilType.Exp.hash e
+    | Any (PerElementLocks e) -> CilType.Exp.hash e
     | Any (MayPointTo e) -> CilType.Exp.hash e
     | Any (ReachableFrom e) -> CilType.Exp.hash e
     | Any (ReachableUkTypes e) -> CilType.Exp.hash e
@@ -476,6 +484,8 @@ struct
     | Any (MayBePublicWithout x) -> Pretty.dprintf "MayBePublicWithout _"
     | Any (MustBeProtectedBy x) -> Pretty.dprintf "MustBeProtectedBy _"
     | Any MustLockset -> Pretty.dprintf "MustLockset"
+    | Any MustReadLockset -> Pretty.dprintf "MustReadLockset"
+    | Any (PerElementLocks e) -> Pretty.dprintf "PerElementLocks %a" CilType.Exp.pretty e
     | Any MustBeAtomic -> Pretty.dprintf "MustBeAtomic"
     | Any (MustBeSingleThreaded {since_start}) -> Pretty.dprintf "MustBeSingleThreaded since_start=%b" since_start
     | Any MustBeUniqueThread -> Pretty.dprintf "MustBeUniqueThread"

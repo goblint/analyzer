@@ -3059,6 +3059,8 @@ struct
                 | MayBePublicWithout _
                 | MustBeProtectedBy _
                 | MustLockset
+                | MustReadLockset
+                | PerElementLocks _
                 | MustBeAtomic
                 | MustBeSingleThreaded _
                 | MustBeUniqueThread
