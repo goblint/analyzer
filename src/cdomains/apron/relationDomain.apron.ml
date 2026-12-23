@@ -82,6 +82,40 @@ struct
     | _ -> None
 end
 
+let print_constraints_xml f constraints env =
+  BatPrintf.fprintf f
+    "<value>\n<map>\n<key>\nconstraints\n</key>\n<value>\n%s</value>\n\
+     <key>\nenv\n</key>\n<value>\n%a</value>\n</map>\n</value>\n"
+    (XmlUtil.escape constraints) Environment.printXml env
+
+(** For domains whose invariant constraints describe the entire non-bottom state. *)
+module MakePrintable (D: sig
+    type t
+    val is_bot_env: t -> bool
+    val get_env: t -> Environment.t
+    val invariant_constraints: include_one_var:bool -> include_equalities:bool -> t -> Var.t LinearConstraint.t Seq.t
+  end) =
+struct
+  (* Matrix columns and lin2vareq representatives can give opposite term orders. *)
+  let order_terms (c: Var.t LinearConstraint.t) =
+    let terms = List.sort (fun (_, x) (_, y) -> Var.compare x y) c.terms in
+    {c with terms}
+
+  let pretty () t =
+    if D.is_bot_env t then Pretty.text "⊥"
+    else
+      D.invariant_constraints ~include_one_var:true ~include_equalities:true t
+      |> Seq.map order_terms
+      |> LinearConstraint.pretty_conjunction Var.pretty ()
+
+  include Printable.SimplePretty (struct
+      type t = D.t
+      let pretty = pretty
+    end)
+
+  let printXml f x = print_constraints_xml f (show x) (D.get_env x)
+end
+
 module type Tracked = RelationCil.Tracked
 
 module type S2 =

@@ -352,6 +352,16 @@ struct
 
   let vars x = Environment.ivars_only x.env
 
+  (** Apron environments cannot be marshalled directly. Preserve the integer
+      variable names in dimension order alongside the OCaml representation. *)
+  type marshal = RelDomain.t option * string array
+
+  let marshal t : marshal =
+    t.d, Array.of_list (List.map Var.to_string (vars t))
+
+  let unmarshal ((d, names): marshal) =
+    {d; env = Environment.make (Array.map Var.of_string names) [||]}
+
   let add_vars t vars =
     let t = copy t in
     let env' = Environment.add_vars t.env vars in
