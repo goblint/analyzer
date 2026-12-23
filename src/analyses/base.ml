@@ -2760,6 +2760,25 @@ struct
     | Unknown, "__goblint_assume_join" ->
       let id = List.hd args in
       Priv.thread_join ~force:true (Analyses.ask_of_man man) (priv_getg man.global) id st
+    | Unknown, "posix_memalign" when List.length args = 3 ->
+      (* Like malloc, but the address is stored to *memptr and zero is returned. If allocations may fail, it may instead
+         return an error number and leave *memptr unmodified or set it to the null pointer. *)
+      let memptr = List.hd args and size = List.nth args 2 in
+      let may_fail = get_bool "sem.malloc.fail" in
+      let (heap_var, addr) = alloc Queries.AllocationLocation.Heap size in
+      let dest = Cil.mkMem ~addr:memptr ~off:NoOffset in
+      let value = if may_fail then VD.join (eval_rv ~man st (Lval dest)) (VD.Address addr) else VD.Address addr in
+      let blob_set = Option.map_default (fun heap_var -> [(heap_var, TVoid [], VD.Blob (VD.bot (), SizeDomain.lift (eval_int ~man st size), ZeroInit.malloc))]) [] heap_var in
+      let st = set_many ~man st ((eval_lv ~man st dest, Cilfacade.typeOfLval dest, value) :: blob_set) in
+      begin match lv with
+        | Some lv when not may_fail ->
+          let t = Cilfacade.typeOfLval lv in
+          begin match Cil.unrollType t with
+            | TInt (ik, _) -> set ~man st (eval_lv ~man st lv) t (Int (ID.of_int ik Z.zero))
+            | _ -> invalidate_ret_lv st
+          end
+        | _ -> invalidate_ret_lv st
+      end
     | ThreadSelf, _ ->
       begin match lv, ThreadId.get_current (Analyses.ask_of_man man) with
         | Some lv, `Lifted tid ->
