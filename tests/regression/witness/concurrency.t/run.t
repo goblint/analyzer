@@ -132,7 +132,8 @@
 
 Thread selectors, points, joins and accesses. The join inside the CHECK macro gets no point, because
 the macro expands to several statements on its line: the first point after it is used instead.
-Only the first instance of the threads created in the loop is unique. Accesses to the _Atomic counter are atomic.
+The readers created in the loop are a class (instance all), whose facts hold for all of them: it cannot be
+joined. Accesses to the _Atomic counter are atomic.
 
   $ goblint --enable witness.yaml.enabled --set 'witness.yaml.entry-types[*]' x_c2rust_concurrency --set witness.yaml.path threads.yml threads.c > /dev/null
   [Warning] The concurrency witness exporter implicitly activates threadJoins analysis.
@@ -159,14 +160,14 @@ Only the first instance of the threads created in the loop is unique. Accesses t
             offset: 445
             text: pthread_create(&p, NULL, producer, NULL)
           instance: 0
-        main_reader_29_5:
+        main_reader_29_5_all:
           kind: spawn
           entry: reader
           parent: main
           site:
             offset: 632
             text: pthread_create(&r[i], NULL, reader, &results[i])
-          instance: 0
+          instance: all
       points:
         main_at_27_3:
           thread: main
@@ -184,8 +185,8 @@ Only the first instance of the threads created in the loop is unique. Accesses t
             line: 12
             column: 3
             function: producer
-        main_reader_29_5_at_18_3:
-          thread: main_reader_29_5
+        main_reader_29_5_all_at_18_3:
+          thread: main_reader_29_5_all
           side: before
           location:
             file_name: threads.c
@@ -253,14 +254,14 @@ Only the first instance of the threads created in the loop is unique. Accesses t
       - id: accesses_3
         predicate: accesses
         during: whole
-        thread: main_reader_29_5
+        thread: main_reader_29_5_all
         region: region_counter
         kinds:
         - atomic_read
       - id: accesses_4
         predicate: accesses
         during: whole
-        thread: main_reader_29_5
+        thread: main_reader_29_5_all
         region: region_results
         kinds:
         - write
@@ -272,13 +273,13 @@ Only the first instance of the threads created in the loop is unique. Accesses t
       - id: must_joined_2
         predicate: must_joined
         during: whole
-        at: main_reader_29_5_at_18_3
+        at: main_reader_29_5_all_at_18_3
         thread: main_producer_25_13
       - id: not_mhp_1
         predicate: not_mhp
         during: whole
         left: main_producer_25_13_at_12_3
-        right: main_reader_29_5_at_18_3
+        right: main_reader_29_5_all_at_18_3
       - id: not_mhp_2
         predicate: not_mhp
         during: whole
@@ -986,3 +987,73 @@ reads and writes spin, and m protects nothing.
         kinds:
         - read
         - write
+
+Threads created in a loop by a thread created once are a class with a singleton parent. The threads that the threads
+of a class create are a class below it, here all grandchildren of all helpers.
+
+  $ goblint --enable witness.yaml.enabled --set 'witness.yaml.entry-types[*]' x_c2rust_concurrency --set witness.yaml.path classes.yml classes.c > /dev/null
+  [Warning] The concurrency witness exporter implicitly activates threadJoins analysis.
+  [Warning] The concurrency witness exporter implicitly activates thread analysis.
+  [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
+  [Warning] The concurrency witness exporter implicitly disables sem.asm.ignore: its facts must also hold for inline assembly.
+  [Warning] The concurrency witness exporter implicitly sets ana.malloc.unique_address_count to 1: only an allocation of one generation has concrete locks.
+
+  $ sed -n '/^ *threads:/,/^ *points:/p' classes.yml | grep -v '^ *points:'
+      threads:
+        main:
+          kind: main
+          entry: main
+        main_boss_39_3:
+          kind: spawn
+          entry: boss
+          parent: main
+          site:
+            offset: 821
+            text: pthread_create(&b, NULL, boss, NULL)
+          instance: 0
+        main_boss_39_3_helper_30_5_all:
+          kind: spawn
+          entry: helper
+          parent: main_boss_39_3
+          site:
+            offset: 617
+            text: pthread_create(&h[i], NULL, helper, NULL)
+          instance: all
+        main_boss_39_3_helper_30_5_all_grandchild_19_3_all:
+          kind: spawn
+          entry: grandchild
+          parent: main_boss_39_3_helper_30_5_all
+          site:
+            offset: 338
+            text: pthread_create(&g, NULL, grandchild, NULL)
+          instance: all
+
+  $ sed -n '/- id: accesses_1/,/- id: not_mhp_1/{/- id: not_mhp_1/!p}' classes.yml
+      - id: accesses_1
+        predicate: accesses
+        during: whole
+        thread: main_boss_39_3_helper_30_5_all
+        region: region_config
+        kinds:
+        - read
+      - id: accesses_2
+        predicate: accesses
+        during: whole
+        thread: main_boss_39_3_helper_30_5_all
+        region: region_total
+        kinds:
+        - read
+        - write
+      - id: accesses_3
+        predicate: accesses
+        during: whole
+        thread: main_boss_39_3_helper_30_5_all_grandchild_19_3_all
+        region: region_seen
+        kinds:
+        - read
+        - write
+      - id: must_joined_1
+        predicate: must_joined
+        during: whole
+        at: main_at_41_3
+        thread: main_boss_39_3

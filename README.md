@@ -81,9 +81,15 @@ object's memory, nor is a stream's `FILE` object or the memory it reaches, such 
 `stderr`, which belongs to the library (C11 7.21.3), unless the program gives a stream its own
 memory or functions (`setvbuf`, `setbuf`, `fmemopen`, `fopencookie`, and the like).
 
-Thread selectors are only exported for unique (history-based) thread IDs whose
-creations are direct `pthread_create` calls naming the entry function, as their
-`instance: 0`. Points are only exported at a line's first statement, and only if
+Thread selectors are only exported for history-based thread IDs from main whose
+creations are direct `pthread_create` calls naming the entry function, each at a
+different site. A unique ID is the first creation at its site by its unique parent,
+`instance: 0`. If that parent may create there again, e.g., in a loop, Goblint gives the
+later threads a non-unique ID (a class), and both IDs are exported together as
+`instance: "all"`, so their facts hold for all of them (`accesses` and `not_mhp`, not
+`must_joined`). The threads that the threads of a class create are a class below it,
+whose facts hold for all IDs that may denote them: Goblint's non-unique IDs are a prefix
+of creations followed by a set of further creations in any order. Points are only exported at a line's first statement, and only if
 all statements on that line start there: CIL columns after macro expansions do
 not match the source. The exporter implicitly activates the `threadJoins` and
 `thread` analyses, and disables `sem.thread.fail`: like the extension's profile,

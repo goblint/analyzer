@@ -26,7 +26,7 @@ int main(void) {
   CHECK(pthread_join(p, NULL)); // no point here: the macro expands to several statements
   int value = data;
   for (int i = 0; i < 2; i++)
-    pthread_create(&r[i], NULL, reader, &results[i]); // only the first instance is unique
+    pthread_create(&r[i], NULL, reader, &results[i]); // a class: all the readers created here
   for (int i = 0; i < 2; i++)
     pthread_join(r[i], NULL);
   return value != 42;

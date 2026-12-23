@@ -976,17 +976,18 @@ struct
       end
     | _ -> None
 
-  (** An exportable position visited by an exported thread, with that thread's soundly joined
-      MHP information and must-held locks at all the position's nodes. *)
+  (** An exportable position visited by an exported thread, with the soundly joined MHP information and must-held
+      locks at all the position's nodes of each of the Goblint thread IDs that the thread's selector denotes. *)
   type candidate = {
     loc: location;
     nodes: Node.t list;
     fundec: fundec;
-    thread_tid: ThreadIdDomain.Thread.t;
     thread: string;
-    mhp: MHP.t;
-    locks: LockDomain.MustLockset.t;
+    states: (ThreadIdDomain.Thread.t * MHP.t * LockDomain.MustLockset.t) list;
   }
+
+  (** Lists of thread creations, e.g., of a thread ID and its ancestors. *)
+  module Creations = Hashtbl.Make (Printable.Liszt (ThreadIdDomain.FunNode))
 
   (** An access to a global, with the locks held and the MHP information of the threads that may make it.
       If main makes it, [main_positions] are its positions in the functions that main calls once (see [initialized]):
@@ -1014,45 +1015,95 @@ struct
     let thread_fields = Hashtbl.create 17 in
     let point_fields = Hashtbl.create 17 in
 
-    (* Thread selectors: a unique history thread ID whose creation chain consists of
-       direct thread create calls without creation indices denotes the first (instance 0)
-       creation at each site by its (unique) parent. Anything else is not exported. *)
-    let thread_ids: (string * varinfo) option TH.t = TH.create 17 in
+    (* Thread selectors, for paths of direct thread create calls without creation indices from main, each naming its
+       entry function and at a different site. A history thread ID is the path of its creations: a unique one is the
+       path of its creation chain, i.e., each its parent's first creation at its site. Goblint gives later creations at
+       a site the non-unique ID of the parent and that creation (a class), and a thread that a non-unique one creates
+       the non-unique ID of the same prefix and the creations after it as a set. Such an ID thus denotes the threads of
+       every path of its prefix followed by its set, in any order (and more: e.g., also threads created at the sites
+       of the class by threads of the class). A step of a path is the first creation (instance 0) at its site by the
+       singleton parent, unless the class of that step exists: then, and below any class, it is all creations at the
+       site by each parent (instance "all"), which would overlap an instance 0. A path is exported if a unique ID or a
+       class is its own path. A singleton selector denotes the thread of its unique ID only, a class those of all IDs
+       of its path's prefixes and sets, whose facts must hold for all of them. Nothing else is exported. *)
+    let split tid = (* the prefix (from main) and the set of further creations *)
+      match ThreadIdDomain.Thread.creation_chain tid, ThreadIdDomain.Thread.creations tid with
+      | Some chain, Some creations -> Some (chain, List.sort ThreadIdDomain.FunNode.compare (BatList.drop (List.length chain) creations))
+      | _ -> None
+    in
+    let classes = Creations.create 17 in
+    let paths = Creations.create 17 in
+    NH.iter (fun _ states ->
+        List.iter (fun ((mhp: MHP.t), _) ->
+            match mhp.tid with
+            | `Lifted tid ->
+              begin match split tid with
+                | Some (chain, []) -> Creations.replace paths chain ()
+                | Some (chain, [creation]) ->
+                  Creations.replace classes (chain @ [creation]) ();
+                  Creations.replace paths (chain @ [creation]) ()
+                | _ -> ()
+              end
+            | _ -> ()
+          ) states
+      ) (Lazy.force node_states);
+    (* The selector of a path: its ID, entry function, whether it is a singleton, and the selectors of it and its prefixes. *)
+    let path_selectors = Creations.create 17 in
+    let rec path_selector path =
+      match Creations.find_opt path_selectors path with
+      | Some r -> r
+      | None ->
+        let r =
+          match List.rev path with
+          | [(root, None)] when String.equal root.vname main_entry -> Some ("main", root, true, [])
+          | ((entry, Some (node, None)) as creation) :: rev_parent when not (List.exists (ThreadIdDomain.FunNode.equal creation) rev_parent) ->
+            begin match path_selector (List.rev rev_parent), thread_create_location node entry with
+              | Some (parent, _, parent_singleton, selectors), Some (create, loc) ->
+                Option.map (fun site ->
+                    let singleton = parent_singleton && not (Creations.mem classes path) in
+                    let id = sanitize_id (Printf.sprintf "%s_%s_%d_%d%s" parent entry.vname loc.line loc.column (if singleton then "" else "_all")) in
+                    let selector = `O [
+                        ("kind", `String "spawn"); ("entry", `String entry.vname);
+                        ("parent", `String parent); ("site", site);
+                        ("instance", if singleton then Concurrency.yaml_int 0 else `String "all");
+                      ]
+                    in
+                    (id, entry, singleton, (id, selector) :: selectors)
+                  ) (Concurrency.call_anchor loc create.vname)
+              | _ -> None
+            end
+          | _ -> None (* a creation index is a may-counter, not an ordinal *)
+        in
+        Creations.replace path_selectors path r;
+        r
+    in
+    let class_paths = lazy (Creations.fold (fun path () acc ->
+        match path_selector path with
+        | Some (_, _, false, _) -> path :: acc
+        | _ -> acc
+      ) paths [])
+    in
+    let thread_ids: (string * varinfo * bool) list TH.t = TH.create 17 in
     let thread_id tid =
       match TH.find_opt thread_ids tid with
       | Some r -> r
       | None ->
-        let r =
-          if not (ThreadIdDomain.Thread.is_unique tid) then None
-          else
-            match ThreadIdDomain.Thread.creation_chain tid with
-            | Some ((root, None) :: chain) when String.equal root.vname main_entry ->
-              let rec selectors parent entry acc = function
-                | [] -> Some (parent, entry, acc)
-                | (entry, Some (node, None)) :: rest ->
-                  begin match thread_create_location node entry with
-                    | None -> None
-                    | Some (create, loc) ->
-                      match Concurrency.call_anchor loc create.vname with
-                      | None -> None
-                      | Some site ->
-                        let id = sanitize_id (Printf.sprintf "%s_%s_%d_%d" parent entry.vname loc.line loc.column) in
-                        let selector = `O [
-                            ("kind", `String "spawn"); ("entry", `String entry.vname);
-                            ("parent", `String parent); ("site", site);
-                            ("instance", Concurrency.yaml_int 0);
-                          ]
-                        in
-                        selectors id entry ((id, selector) :: acc) rest
-                  end
-                | (_, Some (_, Some _)) :: _ (* creation index is a may-counter, not an ordinal *)
-                | (_, None) :: _ -> None
-              in
-              Option.map (fun (id, entry, selectors) ->
-                  List.iter (fun (id, selector) -> Hashtbl.replace thread_fields id selector) selectors;
-                  (id, entry)
-                ) (selectors "main" root [] chain)
-            | _ -> None
+        let paths = match split tid with
+          | Some (chain, []) -> [chain]
+          | Some (prefix, set) ->
+            List.filter (fun path ->
+                List.length path = List.length prefix + List.length set &&
+                List.for_all2 ThreadIdDomain.FunNode.equal prefix (BatList.take (List.length prefix) path) &&
+                List.for_all2 ThreadIdDomain.FunNode.equal set (List.sort ThreadIdDomain.FunNode.compare (BatList.drop (List.length prefix) path))
+              ) (Lazy.force class_paths)
+          | None -> []
+        in
+        let r = List.filter_map (fun path ->
+            Option.map (fun (id, entry, singleton, selectors) ->
+                List.iter (fun (id, selector) -> Hashtbl.replace thread_fields id selector) selectors;
+                (id, entry, singleton)
+              ) (path_selector path)
+          ) paths
         in
         TH.replace thread_ids tid r;
         r
@@ -1073,15 +1124,17 @@ struct
     in
 
     (* Candidate points: exportable positions in a single function, for each exported thread visiting them,
-       with the MHP information and must-held locks of that thread's visits. *)
+       with the MHP information and must-held locks of the visits of each thread ID of the thread. *)
     let candidates = Hashtbl.fold (fun _ (loc, nodes) acc ->
         match List.sort_uniq CilType.Fundec.compare (List.map Node.find_fundec nodes) with
         | [fundec] when Concurrency.is_point_location loc ->
-          List.fold_left (fun acc (tid, mhp, locks) ->
-              match thread_id tid with
-              | Some (thread, _) -> {loc; nodes; fundec; thread_tid = tid; thread; mhp; locks} :: acc
-              | None -> acc
-            ) acc (thread_states nodes)
+          let threads = Hashtbl.create 3 in
+          List.iter (fun ((tid, _, _) as state) ->
+              List.iter (fun (thread, _, _) ->
+                  Hashtbl.replace threads thread (state :: Option.value (Hashtbl.find_opt threads thread) ~default:[])
+                ) (thread_id tid)
+            ) (thread_states nodes);
+          Hashtbl.fold (fun thread states acc -> {loc; nodes; fundec; thread; states} :: acc) threads acc
         | _ -> acc
       ) (Lazy.force position_nodes) []
     in
@@ -1090,12 +1143,17 @@ struct
     let candidates = List.sort compare_candidate candidates in
     let candidate_point c = point ~thread:c.thread c.loc c.nodes in
 
-    (* Two candidates' visits are ordered by happens-before if Goblint's MHP information orders them
-       (thread creation and joins), or if both threads must exclusively hold a common concrete lock there. *)
+    (* Two candidates' visits are ordered by happens-before if, for each pair of their thread IDs, Goblint's MHP
+       information orders them (thread creation and joins), or both threads must exclusively hold a common concrete
+       lock there. *)
     let ordered a b =
       let module Locks = LockDomain.MustLockset in
-      not (MHP.may_happen_in_parallel a.mhp b.mhp) ||
-      not (Locks.is_all a.locks || Locks.is_all b.locks || Locks.is_empty (Locks.join a.locks b.locks)) (* join of must sets is intersection *)
+      List.for_all (fun (_, mhp_a, locks_a) ->
+          List.for_all (fun (_, mhp_b, locks_b) ->
+              not (MHP.may_happen_in_parallel mhp_a mhp_b) ||
+              not (Locks.is_all locks_a || Locks.is_all locks_b || Locks.is_empty (Locks.join locks_a locks_b)) (* join of must sets is intersection *)
+            ) b.states
+        ) a.states
     in
     let not_mhp_facts = Hashtbl.create 17 in
     let add_not_mhp a b =
@@ -1103,25 +1161,29 @@ struct
       Hashtbl.replace not_mhp_facts (candidate_point a, candidate_point b) (a, b)
     in
 
-    (* must_joined: the first point (in source order) of each thread at which a thread is must-joined. *)
+    (* must_joined: the first point (in source order) of each thread at which a singleton thread is must-joined
+       by all the thread's IDs. *)
     let joined = Hashtbl.create 17 in
     List.iter (fun c ->
-        ConcDomain.FiniteMustThreadSet.iter (fun ft ->
+        let must_joined = List.fold_left (fun acc (_, (mhp: MHP.t), _) ->
+            Some (Option.fold ~none:mhp.must_joined ~some:(ConcDomain.FiniteMustThreadSet.join mhp.must_joined) acc) (* join of must sets is intersection *)
+          ) None c.states
+        in
+        Option.iter (ConcDomain.FiniteMustThreadSet.iter (fun ft ->
             let target = ThreadIdDomain.Thread ft in
-            if not (ThreadIdDomain.Thread.equal target c.thread_tid) then
-              match thread_id target with
-              | Some (target_id, entry) when not (Hashtbl.mem joined (c.thread, target_id)) ->
-                Hashtbl.replace joined (c.thread, target_id) (c, target, entry)
-              | _ -> ()
-          ) c.mhp.must_joined
+            match thread_id target with
+            | [(target_id, entry, true)] when not (String.equal target_id c.thread || Hashtbl.mem joined (c.thread, target_id)) ->
+              Hashtbl.replace joined (c.thread, target_id) (c, entry)
+            | _ -> ()
+          )) must_joined
       ) candidates;
     let joined = List.sort (fun (a, _) (b, _) -> compare a b) (Hashtbl.fold (fun ids x acc -> (ids, x) :: acc) joined []) in
     let must_joined_facts = ref [] in
-    List.iter (fun ((_, target_id), (c, target, entry)) ->
+    List.iter (fun ((_, target_id), (c, entry)) ->
         must_joined_facts := (candidate_point c, target_id) :: !must_joined_facts;
         (* not_mhp: the first point of the joined thread in its entry function and the joined point. *)
         let start = List.find_opt (fun s ->
-            ThreadIdDomain.Thread.equal s.thread_tid target && CilType.Varinfo.equal s.fundec.svar entry
+            String.equal s.thread target_id && CilType.Varinfo.equal s.fundec.svar entry
           ) candidates
         in
         match start with
@@ -1266,44 +1328,48 @@ struct
             | `Top | `Bot -> events_of_unknown := events :: !events_of_unknown
           ) tids
       ) node_events;
-    let accesses = TH.fold (fun tid events acc ->
-        match thread_id tid with
-        | Some (thread, _) when not (ThreadIdDomain.Thread.is_main tid) ->
-          let kinds = Hashtbl.create 7 in
-          let unknown_pointer = ref false in
-          let known = List.for_all (fun events ->
-              match events with
-              | `Top -> false
-              | `Lifted _ ->
-                AccessDomain.EventSet.iter (fun ({var_opt; kind; atomic; _}: AccessDomain.Event.t) ->
-                    match kind, var_opt with
-                    | (Read | Write | Free), None -> unknown_pointer := true
-                    | (Read | Write | Free), Some global -> (* even at an unknown offset, it accesses only this object *)
-                      if Hashtbl.mem file_globals global.vid then (
-                        let access_kind = match kind, atomic with
-                          | Read, false -> "read"
-                          | Read, true -> "atomic_read"
-                          | Write, false -> "write"
-                          | Write, true -> "atomic_write"
-                          | _, _ -> "end_lifetime"
-                        in
-                        let global_kinds = Option.value (Hashtbl.find_opt kinds global.vid) ~default:(global, []) in
-                        Hashtbl.replace kinds global.vid (global, access_kind :: snd global_kinds)
-                      )
-                    | (Call | Spawn), _ -> ()
-                  ) events;
-                true
-            ) (events @ !events_of_unknown)
-          in
-          if known then
-            Hashtbl.fold (fun _ (global, kinds) acc ->
-                if !unknown_pointer && may_be_pointed_to global then acc
-                else (global, thread, List.sort_uniq String.compare kinds) :: acc
-              ) kinds acc
-          else
-            acc
-        | _ -> acc
-      ) events_of_thread []
+    let events_of_selector = Hashtbl.create 17 in
+    TH.iter (fun tid events ->
+        if not (ThreadIdDomain.Thread.is_main tid) then
+          List.iter (fun (thread, _, _) ->
+              Hashtbl.replace events_of_selector thread (events @ Option.value (Hashtbl.find_opt events_of_selector thread) ~default:[])
+            ) (thread_id tid)
+      ) events_of_thread;
+    let accesses = Hashtbl.fold (fun thread events acc ->
+        let kinds = Hashtbl.create 7 in
+        let unknown_pointer = ref false in
+        let known = List.for_all (fun events ->
+            match events with
+            | `Top -> false
+            | `Lifted _ ->
+              AccessDomain.EventSet.iter (fun ({var_opt; kind; atomic; _}: AccessDomain.Event.t) ->
+                  match kind, var_opt with
+                  | (Read | Write | Free), None -> unknown_pointer := true
+                  | (Read | Write | Free), Some global -> (* even at an unknown offset, it accesses only this object *)
+                    if Hashtbl.mem file_globals global.vid then (
+                      let access_kind = match kind, atomic with
+                        | Read, false -> "read"
+                        | Read, true -> "atomic_read"
+                        | Write, false -> "write"
+                        | Write, true -> "atomic_write"
+                        | _, _ -> "end_lifetime"
+                      in
+                      let global_kinds = Option.value (Hashtbl.find_opt kinds global.vid) ~default:(global, []) in
+                      Hashtbl.replace kinds global.vid (global, access_kind :: snd global_kinds)
+                    )
+                  | (Call | Spawn), _ -> ()
+                ) events;
+              true
+          ) (events @ !events_of_unknown)
+        in
+        if known then
+          Hashtbl.fold (fun _ (global, kinds) acc ->
+              if !unknown_pointer && may_be_pointed_to global then acc
+              else (global, thread, List.sort_uniq String.compare kinds) :: acc
+            ) kinds acc
+        else
+          acc
+      ) events_of_selector []
     in
     let accesses = List.sort (fun (g1, t1, _) (g2, t2, _) -> compare (t1, g1.vname) (t2, g2.vname)) accesses in
 
