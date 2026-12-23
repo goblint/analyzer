@@ -400,37 +400,31 @@ struct
   let is_top_env t = (not @@ Environment.equal empty_env t.env) && GobOption.exists EConj.is_top_con t.d
 
 
-  let to_subscript i =
-    let transl = [|"₀";"₁";"₂";"₃";"₄";"₅";"₆";"₇";"₈";"₉"|] in
-    let rec subscr i =
-      if i = 0 then ""
-      else (subscr (i/10)) ^ transl.(i mod 10) in
-    subscr i
+  (** Export [d*x = c*y + offset] as [-d*x + c*y + offset = 0]. *)
+  let invariant_constraints ~include_one_var ~include_equalities t =
+    match t.d with
+    | None -> Seq.empty
+    | Some _ when not include_equalities -> Seq.empty
+    | Some (_, equalities) ->
+      let var = Environment.var_of_dim t.env in
+      EConj.IntMap.to_rev_seq equalities
+      |> Seq.filter_map (fun (lhs, (monomial, offset, divisor)) ->
+          let equality rhs_terms =
+            Some LinearConstraint.{terms = (Z.neg divisor, var lhs) :: rhs_terms; constant = offset; comparison = Eq}
+          in
+          match monomial with
+          | None when include_one_var -> equality []
+          | Some (coeff, rhs) when rhs <> lhs -> equality [(coeff, var rhs)]
+          | _ -> None
+        )
 
-  let pretty_var env () i =
-    let res = Var.show (Environment.var_of_dim env i) in
-    match String.split_on_char '#' res with
-    | varname::rest::[] -> Pretty.dprintf "%s%s" varname (try to_subscript @@ int_of_string rest with _ -> "#" ^ res)
-    | _ -> Pretty.text res
-
-  (** prints the current variable equalities with resolved variable names *)
-  let pretty () varM =
-    match varM.d with
-    | None -> Pretty.text "⊥"
-    | Some arr when EConj.is_top_con arr -> Pretty.text "⊤"
-    | Some arr ->
-      if is_bot varM then
-        Pretty.text "Bot"
-      else
-        Pretty.dprintf "%a%s" (EConj.pretty_formatted (pretty_var varM.env)) (snd arr) (to_subscript @@ fst arr)
-
-  include Printable.SimplePretty (
-    struct
+  include RelationDomain.MakePrintable (struct
       type nonrec t = t
-      let pretty = pretty
-    end
-    )
-  let printXml f x = BatPrintf.fprintf f "<value>\n<map>\n<key>\nequalities\n</key>\n<value>\n%s</value>\n<key>\nenv\n</key>\n<value>\n%a</value>\n</map>\n</value>\n" (XmlUtil.escape (show x)) Environment.printXml x.env
+      let is_bot_env = is_bot_env
+      let get_env = get_env
+      let invariant_constraints = invariant_constraints
+    end)
+
   let eval_interval ask = Bounds.bound_texpr
 
   let meet_with_one_conj t i (var, o, divi) =
@@ -445,7 +439,11 @@ struct
 
   let meet_with_one_conj t i e =
     let res = meet_with_one_conj t i e in
-    if M.tracing then M.tracel "meet" "%a with single eq %a%a=%a -> %a" pretty t GobZ.pretty (Tuple3.third e) (pretty_var t.env) i (Rhs.pretty_rhs_formatted (pretty_var t.env)) e pretty res;
+    if M.tracing then begin
+      let pretty_dim () i = Var.pretty () (Environment.var_of_dim t.env i) in
+      M.tracel "meet" "%a with single eq %a%a=%a -> %a"
+        pretty t GobZ.pretty (Tuple3.third e) pretty_dim i (Rhs.pretty_rhs_formatted pretty_dim) e pretty res
+    end;
     res
 
   let meet t1 t2 =
@@ -788,24 +786,6 @@ struct
   let assert_constraint ask d e negate no_ov = Timing.wrap "assert_constraint" (assert_constraint ask d e negate) no_ov
 
   let relift t = t
-
-  (** Export [d*x = c*y + offset] as [-d*x + c*y + offset = 0]. *)
-  let invariant_constraints ~include_one_var ~include_equalities t =
-    match t.d with
-    | None -> Seq.empty
-    | Some _ when not include_equalities -> Seq.empty
-    | Some (_, equalities) ->
-      let var = Environment.var_of_dim t.env in
-      EConj.IntMap.to_rev_seq equalities
-      |> Seq.filter_map (fun (lhs, (monomial, offset, divisor)) ->
-          let equality rhs_terms =
-            Some LinearConstraint.{terms = (Z.neg divisor, var lhs) :: rhs_terms; constant = offset; comparison = Eq}
-          in
-          match monomial with
-          | None when include_one_var -> equality []
-          | Some (coeff, rhs) when rhs <> lhs -> equality [(coeff, var rhs)]
-          | _ -> None
-        )
 
   let env t = t.env
 

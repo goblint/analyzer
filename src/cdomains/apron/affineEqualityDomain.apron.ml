@@ -160,67 +160,25 @@ struct
 
   type var = V.t
 
-  let show t =
-    let conv_to_ints row =
-      let row = Array.copy @@ Vector.to_array row in
-      let lcm = Q.of_bigint @@ Array.fold_left (fun x y -> Z.lcm x (Q.get_den y)) Z.one row in
-      Array.modify (( *:) lcm) row;
-      let int_arr = Array.map Q.get_num row in
-      let div = Array.fold_left Z.gcd int_arr.(0) int_arr in
-      if not @@ Z.equal div Z.zero then
-        Array.modify (fun x -> Z.div x div) int_arr;
-      int_arr
-    in
-    let vec_to_constraint arr env =
-      let vars, _ = Environment.vars env in
-      let dim_to_str var =
-        let coeff =  arr.(Environment.dim_of_var env var) in
-        if Z.equal coeff Z.zero then
-          ""
-        else
-          let coeff_str =
-            if Z.equal coeff Z.one then "+"
-            else if Z.equal coeff Z.minus_one then "-"
-            else if Z.lt coeff Z.minus_one then Z.to_string coeff
-            else Format.asprintf "+%s" (Z.to_string coeff)
-          in
-          coeff_str ^ Var.show var
-      in
-      let const_to_str vl =
-        if Z.equal vl Z.zero then
-          ""
-        else
-        if Z.gt vl Z.zero then "+" ^ Z.to_string vl
-        else Z.to_string vl
-      in
-      let res = (String.concat "" @@ Array.to_list @@ Array.map dim_to_str vars)
-                ^ (const_to_str arr.(Array.length arr - 1)) ^ "=0" in
-      if String.starts_with res "+" then
-        Str.string_after res 1
-      else
-        res
-    in
-    match t.d with
-    | None -> "Bottom Env"
-    | Some m when Matrix.is_empty m -> "⊤"
-    | Some m ->
-      let constraint_list = List.init (Matrix.num_rows m) (fun i -> vec_to_constraint (conv_to_ints @@ Matrix.get_row m i) t.env) in
-      "[|"^ (String.concat "; " constraint_list) ^"|]"
+  module Invariant = AffineEqualityInvariant.Make (Q) (Vector) (Matrix)
 
-  let pretty () (x:t) = text (show x)
-  let printXml f x = BatPrintf.fprintf f "<value>\n<map>\n<key>\nmatrix\n</key>\n<value>\n%s</value>\n<key>\nenv\n</key>\n<value>\n%a</value>\n</map>\n</value>\n" (XmlUtil.escape (show x)) Environment.printXml x.env
+  let invariant_constraints ~include_one_var ~include_equalities t =
+    Invariant.invariant_constraints ~include_one_var ~include_equalities ~var_of_dim:(Environment.var_of_dim t.env) t.d
+
+  include RelationDomain.MakePrintable (struct
+      type nonrec t = t
+      let is_bot_env = is_bot_env
+      let get_env = get_env
+      let invariant_constraints = invariant_constraints
+    end)
+
   let eval_interval ask = Bounds.bound_texpr
 
   let name () = "affeq"
 
-  let to_yojson _ = failwith "ToDo Implement in future"
-
-
   let is_bot t = equal t (bot ())
 
   let bot_env = {d = None; env = Environment.make [||] [||]}
-
-  let is_bot_env t = t.d = None
 
   let top () = {d = Some (Matrix.empty ()); env = Environment.make [||] [||]}
 
@@ -522,11 +480,6 @@ struct
   let assert_constraint ask d e negate no_ov = timing_wrap "assert_constraint" (assert_constraint ask d e negate) no_ov
 
   let relift t = t
-
-  module Invariant = AffineEqualityInvariant.Make (Q) (Vector) (Matrix)
-
-  let invariant_constraints ~include_one_var ~include_equalities t =
-    Invariant.invariant_constraints ~include_one_var ~include_equalities ~var_of_dim:(Environment.var_of_dim t.env) t.d
 
   let env t = t.env
 
