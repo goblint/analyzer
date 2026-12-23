@@ -28,3 +28,4 @@ module GobQCheck = GobQCheck
 module GobYaml = GobYaml
 module GobYojson = GobYojson
 module GobZ = GobZ
+module GobQ = GobQ

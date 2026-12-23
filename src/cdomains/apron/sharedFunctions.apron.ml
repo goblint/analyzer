@@ -46,6 +46,15 @@ let int_of_coeff ?scalewith ?round (coeff: Coeff.union_5) =
   | Scalar scalar -> int_of_scalar ?scalewith ?round scalar
   | Interval _ -> None
 
+let frac_of_scalar = function
+  | Scalar.Float x -> Q.of_float x
+  | Mpqf x -> Z_mlgmpidl.q_of_mpqf x
+  | Mpfrf x -> Z_mlgmpidl.q_of_mpq @@ Mpfr.to_mpq x
+
+let frac_of_coeff = function
+  | Coeff.Scalar scalar -> frac_of_scalar scalar
+  | Interval _ -> failwith "frac_of_coeff: interval"
+
 module type ConvertArg =
 sig
   val allow_global: bool
@@ -469,21 +478,4 @@ struct
         | Some (None, None) -> ID.top_of ik
         | None -> ID.bot_of ik
 
-end
-
-(* Multi-precision rational numbers, defined by Apron.
-   Used by affineEqualityDomain and linearTwoVarEqualityDomain *)
-module Mpqf = struct
-  include Mpqf
-  let compare = cmp
-  let zero = of_int 0
-  let one = of_int 1
-  let mone = of_int (-1)
-
-  let get_den x = Z_mlgmpidl.z_of_mpzf @@ Mpqf.get_den x
-
-  let get_num x = Z_mlgmpidl.z_of_mpzf @@ Mpqf.get_num x
-  let hash x = 31 * (Z.hash (get_den x)) + Z.hash (get_num x)
-
-  let pretty () x = GoblintCil.Pretty.text (to_string x)
 end

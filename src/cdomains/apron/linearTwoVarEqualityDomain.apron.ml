@@ -13,7 +13,7 @@ open Pretty
 module M = Messages
 open GobApron
 
-module Mpqf = SharedFunctions.Mpqf
+module Q = RatOps.Q
 
 module Rhs = struct
   (* Rhs represents coefficient*var_i + offset / divisor
@@ -371,7 +371,7 @@ end
 module D =
 struct
   include Printable.Std
-  include RatOps.ConvenienceOps (Mpqf)
+  include RatOps.ConvenienceOps (Q)
   include VarManagement
 
   module Bounds = ExpressionBounds
