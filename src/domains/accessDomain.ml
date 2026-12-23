@@ -2,9 +2,10 @@
 
 open GoblintCil.Pretty
 
-(** Per-element locks held at an access, from the symbolic locks analysis: pairs of the offsets of the accessed part
-    and of the lock in the same element, e.g., an instance of a struct that contains a lock for its fields. A must set. *)
-module PerElementLocks = SetDomain.Reverse (SetDomain.ToppedSet (Printable.Prod (CilType.Offset) (CilType.Offset)) (struct let topname = "All" end))
+(** Per-element locks held at an access, from the symbolic locks analysis: the offsets of the accessed part and of the
+    lock in the same element, e.g., an instance of a struct that contains a lock for its fields, and whether the lock
+    is held exclusively, i.e., not an rwlock held for reading. A must set. *)
+module PerElementLocks = SetDomain.Reverse (SetDomain.ToppedSet (Printable.Prod3 (CilType.Offset) (CilType.Offset) (BoolDomain.Bool)) (struct let topname = "All" end))
 
 module Event =
 struct

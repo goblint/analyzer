@@ -26,11 +26,36 @@ struct
   let collect_local = ref false
   let emit_single_threaded = ref false
 
+  (** Library functions that give a stream memory or functions of the program, e.g., a buffer. *)
+  let stream_of_program_functions = ["setvbuf"; "setbuf"; "setbuffer"; "fmemopen"; "open_memstream"; "open_wmemstream"; "fopencookie"; "funopen"]
+
+  (** Whether the program may give a stream its own memory or functions: it uses one of [stream_of_program_functions]. *)
+  let program_streams = ref true
+
+  let uses_program_streams (file: file) =
+    let found = ref false in
+    let visitor = object
+      inherit nopCilVisitor
+      method! vvrbl v =
+        if List.mem v.vname stream_of_program_functions then found := true;
+        SkipChildren
+    end
+    in
+    visitCilFileSameGlobals visitor file;
+    !found
+
+  let rec is_stream_type t =
+    match t with
+    | TNamed ({tname = "FILE"; _}, _) | TComp ({cname = "_IO_FILE"; _}, _) -> true
+    | TNamed ({ttype; _}, _) -> is_stream_type ttype
+    | _ -> false
+
   let init _ =
     collect_local := get_bool "witness.yaml.enabled" &&
                      (get_bool "witness.invariant.accessed" || List.mem "x_c2rust_concurrency" (get_string_list "witness.yaml.entry-types"));
     let activated = get_string_list "ana.activated" in
-    emit_single_threaded := List.mem (ModifiedSinceSetjmp.Spec.name ()) activated || List.mem (PoisonVariables.Spec.name ()) activated || List.mem (UseAfterFree.Spec.name ()) activated (* TODO: some of these don't have access as dependency *)
+    emit_single_threaded := List.mem (ModifiedSinceSetjmp.Spec.name ()) activated || List.mem (PoisonVariables.Spec.name ()) activated || List.mem (UseAfterFree.Spec.name ()) activated (* TODO: some of these don't have access as dependency *);
+    if !collect_local then program_streams := uses_program_streams !Cilfacade.current_file
 
   let do_access (man: (D.t, G.t, C.t, V.t) man) (kind:AccessKind.t) (atomic:bool) (reach:bool) (e:exp) =
     if M.tracing then M.trace "access" "do_access %a %a %B" d_exp e AccessKind.pretty kind reach;
@@ -178,6 +203,15 @@ struct
         | AddrOf (Mem p, _) | StartOf (Mem p, _) when not reach && Queries.AD.mem UnknownPtr ad && not (Queries.AD.mem UnknownPtr (oman.ask (MayPointTo p))) ->
           Queries.AD.remove UnknownPtr ad
         | _ -> ad
+      in
+      (* The FILE object of a stream, and the memory reachable from it, belong to the library (C11 7.21.3), unless the
+         program gives a stream its own memory or functions: accesses through a stream are not to the program's memory,
+         even if Goblint does not know the stream, e.g., stderr. *)
+      let ad =
+        match Cil.unrollType (Cilfacade.typeOf exp) with
+        | TPtr (t, _) when is_stream_type t && not !program_streams -> Queries.AD.remove UnknownPtr ad
+        | _ -> ad
+        | exception Cilfacade.TypeOfError _ -> ad
       in
       let add_all var_opt offs_opt es =
         List.fold_left (fun es atomic ->

@@ -74,9 +74,12 @@ is 0), and then its locks are concrete. In an allocation of many generations, a 
 same instance of a struct as the accessed field, as in `pthread_mutex_lock(&a->m);
 a->balance++;`, is a per-instance lock: it only protects regions of its own allocation, in
 each generation the lock of that generation. Such locks come from the `symb_locks` analysis
-(with `var_eq`), at offsets of fields, also for accesses to arrays in them; trylocks do not count, and writes need a mutex, as
-an rwlock may be held for reading. Like other heap memory, allocations may be the target of
-unknown pointers, but a field of a null pointer is no object's memory.
+(with `var_eq`), at offsets of fields, also for accesses to arrays in them; trylocks do not
+count, and writes need a mutex or an rwlock held for writing. Like other heap memory,
+allocations may be the target of unknown pointers, but a field of a null pointer is no
+object's memory, nor is a stream's `FILE` object or the memory it reaches, such as that of
+`stderr`, which belongs to the library (C11 7.21.3), unless the program gives a stream its own
+memory or functions (`setvbuf`, `setbuf`, `fmemopen`, `fopencookie`, and the like).
 
 Thread selectors are only exported for unique (history-based) thread IDs whose
 creations are direct `pthread_create` calls naming the entry function, as their

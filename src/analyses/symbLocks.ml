@@ -20,7 +20,19 @@ module Spec =
 struct
   include Analyses.DefaultSpec
 
-  module D = SymbLocksDomain.Symbolic
+  (** The must-held locks, and those of them that are held exclusively, i.e., not rwlocks held for reading. *)
+  module D =
+  struct
+    module L = SymbLocksDomain.Symbolic
+    include Lattice.Prod (L) (L)
+    let name () = "symbolic locks"
+    let add ask ~write e (all, exclusive) = (L.add ask e all, if write then L.add ask e exclusive else exclusive)
+    let remove ask e (all, exclusive) = (L.remove ask e all, L.remove ask e exclusive)
+    let remove_var v (all, exclusive) = (L.remove_var v all, L.remove_var v exclusive)
+    let filter f (all, exclusive) = (L.filter f all, L.filter f exclusive)
+    let fold f (all, _) acc = L.fold f all acc
+    let is_exclusive e (_, exclusive) = L.S.mem e exclusive
+  end
   include Analyses.ValueContexts(D)
 
   let name () = "symb_locks"
@@ -98,8 +110,8 @@ struct
   let special man lval f arglist =
     let desc = LF.find f in
     match desc.special arglist, f.vname with
-    | Lock { lock; try_ = false; _ }, _ -> (* a trylock may fail *)
-      D.add (Analyses.ask_of_man man) lock man.local
+    | Lock { lock; try_ = false; write; _ }, _ -> (* a trylock may fail *)
+      D.add (Analyses.ask_of_man man) ~write lock man.local
     | Unlock lock, _ ->
       D.remove (Analyses.ask_of_man man) lock man.local
     | _, _ ->
@@ -208,7 +220,7 @@ struct
   (** The per-element locks held at an access to the pointee of an address: the offsets of the accessed part and of
       the lock relative to their common element, for the address and the expressions that must be equal to it. Both
       offsets consist of fields, and the accessed part's also of indices, so that the lock is in the same element,
-      e.g., the same instance of a struct. *)
+      e.g., the same instance of a struct. Each pair records whether the lock is held exclusively. *)
   let per_element_locks (ask: Queries.ask) e st =
     let exps =
       match ask.f (Queries.EqualSet e) with
@@ -236,9 +248,10 @@ struct
     let add exp lock acc =
       match address exp, address lock with
       | (x :: _ as a), (y :: _ as l) when LP.ee_equal x y ->
+        let exclusive = D.is_exclusive lock st in
         let (a, l) = common a l in
         begin match offset ~indices:true a, offset ~indices:false l with
-          | Some access, Some lock -> AccessDomain.PerElementLocks.add (access, lock) acc
+          | Some access, Some lock -> AccessDomain.PerElementLocks.add (access, lock, exclusive) acc
           | _ -> acc
         end
       | _ -> acc

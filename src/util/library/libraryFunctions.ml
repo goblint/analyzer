@@ -318,7 +318,7 @@ let posix_descs_list: (string * LibraryDesc.t) list = LibraryDsl.[
     ("gethostname", unknown [drop "name" [w]; drop "len" []]);
     ("getpeername", unknown [drop "sockfd" []; drop "addr" [w_deep]; drop "addrlen" [r; w]]);
     ("socket", unknown [drop "domain" []; drop "type" []; drop "protocol" []]);
-    ("sigaction", unknown [drop "signum" []; drop "act" [r_deep; s_deep]; drop "oldact" [w_deep]]);
+    ("sigaction", unknown [drop "signum" []; drop "act" [r; s_deep]; drop "oldact" [w_deep]]); (* act is copied, not followed: its pointers are functions *)
     ("tcgetattr", unknown [drop "fd" []; drop "termios_p" [w_deep]]);
     ("tcsetattr", unknown [drop "fd" []; drop "optional_actions" []; drop "termios_p" [r_deep]]);
     ("access", unknown [drop "pathname" [r]; drop "mode" []]);

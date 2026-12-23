@@ -1321,8 +1321,9 @@ struct
       | _ -> locks
     in
     (* The offsets in the accessed variable of the per-element locks held at an access: of the lock in the same element
-       as the accessed part, e.g., in the same instance of a struct, if the element is at an offset of fields. The
-       accessed part's offset in the element is a suffix of its offset in the variable, up to the values of indices. *)
+       as the accessed part, e.g., in the same instance of a struct, if the element is at an offset of fields, and
+       whether it is held exclusively. The accessed part's offset in the element is a suffix of its offset in the
+       variable, up to the values of indices. *)
     let per_element_offsets ({offs_opt; per_element; _}: AccessDomain.Event.t) =
       let rec same_shape offset offset' =
         match offset, offset' with
@@ -1340,8 +1341,8 @@ struct
       match offs_opt, per_element with
       | _, `Top | None, _ -> [] (* never accessed *)
       | Some offset, per_element ->
-        List.filter_map (fun (access, lock) ->
-            Option.map (fun p -> Cil.addOffset lock p) (prefix offset access)
+        List.filter_map (fun (access, lock, exclusive) ->
+            Option.map (fun p -> (Cil.addOffset lock p, exclusive)) (prefix offset access)
           ) (AccessDomain.PerElementLocks.elements per_element)
     in
     let all_events = NH.fold (fun _ (events, _) acc ->
@@ -1383,7 +1384,7 @@ struct
           let offsets =
             List.concat_map (fun ({var_opt; offs_opt; _} as event: AccessDomain.Event.t) ->
                 match var_opt, offs_opt with
-                | Some v, Some offset when List.mem v.vid vids -> offset :: per_element_offsets event
+                | Some v, Some offset when List.mem v.vid vids -> offset :: List.map fst (per_element_offsets event)
                 | _ -> []
               ) all_events
             @ List.concat_map (fun ({locks; read_locks; _}: AccessDomain.Event.t) ->
@@ -1425,8 +1426,8 @@ struct
     (* The object of a variable: a global, or the representative of an allocation. *)
     let object_of (v: varinfo) = Option.value (Hashtbl.find_opt heap_objects v.vid) ~default:v in
     (* The locks that protect an access also include the per-element locks in its object, which are per-instance locks
-       in an allocation of many generations. A read is protected by a mutex or an rwlock, a write only by a mutex, as
-       an rwlock may be held for reading. *)
+       in an allocation of many generations. A read is protected by a mutex or an rwlock, a write only by one held
+       exclusively. *)
     let access_locks (event: AccessDomain.Event.t) =
       let rec z_offset: offset -> Offset.Z.t option = function
         | NoOffset -> Some `NoOffset
@@ -1436,10 +1437,10 @@ struct
       match event.var_opt with
       | Some v ->
         let v = object_of v in
-        List.fold_left (fun locks offset ->
+        List.fold_left (fun locks (offset, exclusive) ->
             let kind = Option.bind (Concurrency.offset_type (Concurrency.object_type v) offset) Concurrency.lock_kind in
-            match kind, event.kind, z_offset offset with
-            | Some "mutex", _, Some offset | Some _, Read, Some offset -> LockDomain.MustLockset.add (v, offset) locks
+            match kind, z_offset offset with
+            | Some _, Some offset when exclusive || event.kind = Read -> LockDomain.MustLockset.add (v, offset) locks
             | _ -> locks
           ) (access_locks event) (per_element_offsets event)
       | None -> access_locks event
