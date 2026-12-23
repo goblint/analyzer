@@ -14,12 +14,16 @@ struct
 
   let semantic_equal_mval ((v, o): t) ((v', o'): Mval.t): bool option =
     if CilType.Varinfo.equal v v' then (
-      let index1 = Cilfacade.bytesOffsetOnly v.vtype (Offset.Z.to_cil o) in (* TODO: better way to compute this? as Z.t not int *)
-      let index2: IndexDomain.t = ValueDomain.Offs.to_index ~typ:v.vtype o' in
-      match IndexDomain.equal_to (Z.of_int index1) index2 with
-      | `Eq -> Some true
-      | `Neq -> Some false
-      | `Top -> None
+      let offset = Offset.Z.to_cil o in
+      match Cilfacade.typeOffset v.vtype offset with
+      | exception Cilfacade.TypeOfError _ -> None (* the offset does not fit the type, e.g., an index into a heap variable, whose type is void *)
+      | _ ->
+        let index1 = Cilfacade.bytesOffsetOnly v.vtype offset in (* TODO: better way to compute this? as Z.t not int *)
+        let index2: IndexDomain.t = ValueDomain.Offs.to_index ~typ:v.vtype o' in
+        match IndexDomain.equal_to (Z.of_int index1) index2 with
+        | `Eq -> Some true
+        | `Neq -> Some false
+        | `Top -> None
     )
     else
       Some false
