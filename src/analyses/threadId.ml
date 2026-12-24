@@ -112,7 +112,7 @@ struct
     match x with
     | Queries.CurrentThreadId -> Tuple3.second man.local
     | Queries.CreatedThreads -> created man.local
-    | Queries.MayBeCancelled tid -> man.global tid || man.global ThreadIdDomain.UnknownThread
+    | Queries.MayBeCancelled tid -> (man.global tid: bool) || (man.global ThreadIdDomain.UnknownThread: bool) (* type annotations needed for bisect_ppx *)
     | Queries.MustBeUniqueThread ->
       begin match Tuple3.second man.local with
         | `Lifted tid -> Thread.is_unique tid
