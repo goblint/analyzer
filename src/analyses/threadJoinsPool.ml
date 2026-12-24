@@ -395,25 +395,9 @@ struct
   let all_outstanding man =
     outstanding (normalize_array_bounds (Analyses.ask_of_man man)) man.local
 
-  (* A cancelled thread may terminate at any cancellation point, without
-     joining its children or publishing its final state. This must be recorded
-     globally, because any thread may cancel, not just the one that joins.
-     [UnknownThread] stands for the cancellation of an unknown thread. *)
-  let record_cancellation man id =
-    let tids = man.ask (Queries.EvalThread id) in
-    if TIDs.is_top tids then man.sideg ThreadIdDomain.UnknownThread (`Lifted false)
-    else TIDs.iter (fun tid -> man.sideg tid (`Lifted false)) tids
-
-  let unknown_thread_cancelled man =
-    match man.global ThreadIdDomain.UnknownThread with
-    | `Bot
-    | `Lifted true -> false
-    | `Lifted false
-    | `Top -> true
-
   let tid_exited_cleanly man tid =
     match man.global tid with
-    | `Lifted true -> not (unknown_thread_cancelled man)
+    | `Lifted true -> not (man.ask (Queries.MayBeCancelled tid)) (* may terminate before joining its children *)
     | `Bot
     | `Lifted false
     | `Top -> false
@@ -488,8 +472,7 @@ struct
       end in
       invalidate_result st
     | _, "pthread_cancel" ->
-      (* The thread remains joinable, so its owner keeps the obligation. *)
-      List.iter (record_cancellation man) args;
+      (* The thread remains joinable, so its owner keeps the obligation. See [tid_exited_cleanly]. *)
       invalidate_result man.local
     | _, _ -> invalidate_arguments ask args (invalidate_result man.local)
 

@@ -2729,7 +2729,14 @@ struct
           begin match eval_rv ~man st id with
             | Thread a when ValueDomain.Threads.is_top a -> invalidate ~must:true ~man st [ret_var]
             | Thread a ->
-              let v = List.fold VD.join (VD.bot ()) (List.map (fun x -> G.thread (man.global (V.thread x))) (ValueDomain.Threads.elements a)) in
+              let return_value tid =
+                let v = G.thread (man.global (V.thread tid)) in
+                if man.ask (Q.MayBeCancelled tid) then
+                  VD.join v (Address (AD.of_int (ID.of_int (Cilfacade.ptrdiff_ikind ()) Z.minus_one))) (* PTHREAD_CANCELED *)
+                else
+                  v
+              in
+              let v = List.fold VD.join (VD.bot ()) (List.map return_value (ValueDomain.Threads.elements a)) in
               (* TODO: is this type right? *)
               set ~man st ret_a (Cilfacade.typeOf ret_var) v
             | _      -> invalidate ~must:true ~man st [ret_var]

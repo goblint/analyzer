@@ -213,7 +213,7 @@ struct
         true (* self-read *)
       else if GobConfig.get_bool "ana.relation.priv.not-started" && MHP.definitely_not_started (current, ask.f Q.CreatedThreads) other then
         true (* other is not started yet *)
-      else if GobConfig.get_bool "ana.relation.priv.must-joined" && MHP.must_be_joined other (ask.f Queries.MustJoinedThreads) then
+      else if GobConfig.get_bool "ana.relation.priv.must-joined" && MHP.must_be_joined other (ask.f Queries.MustJoinedThreads) && not (ask.f (Queries.MayBeCancelled other)) then
         true (* accounted for in local information *)
       else
         false
@@ -314,9 +314,17 @@ struct
   let merge_all v =
     GMutex.fold (fun _ v acc -> LD.join acc v) v (LD.bot ())
 
+  (** Published [lmust] and [l] at the end of thread [tid].
+      A cancelled thread need not reach its end, so nothing is known about it. Its writes are never ignored by {!ThreadDigest.accounted_for} instead. *)
+  let thread_summary (ask:Q.ask) getg tid =
+    if ask.f (Q.MayBeCancelled tid) then
+      (LMust.empty (), L.bot ())
+    else
+      G.thread (getg (V.thread tid))
+
   (** Account for the writes of the thread joined via [exp] in the local [lmust] and [l].
 
-      {!ThreadDigest.accounted_for} ignores writes of all {!Queries.MustJoinedThreads}, relying on them being contained in [l].
+      {!ThreadDigest.accounted_for} ignores writes of all {!Queries.MustJoinedThreads} (unless cancelled), relying on them being contained in [l].
       Thus, any analysis answering that query may only include threads for which every join had a non-top [EvalThread] containing the thread.
       In particular, ambiguous joins may not be skipped here: a creation loop followed by a join loop always yields multiple thread IDs. *)
   let join_thread_summaries (ask:Q.ask) getg exp (lmust, l) =
@@ -334,7 +342,7 @@ struct
       match List.filter (Fun.negate not_started) (ConcDomain.ThreadSet.elements tids) with
       | [] -> (lmust, l)
       | tid :: tids ->
-        let summary tid = G.thread (getg (V.thread tid)) in
+        let summary = thread_summary ask getg in
         (* Exactly one of the threads is joined, so only what must hold for all of them may be added to [lmust] (whose join is intersection). *)
         let (lmust', l') = List.fold_left (fun acc tid -> GThread.join acc (summary tid)) (summary tid) tids in
         (LMust.union lmust' lmust, L.join l l')
