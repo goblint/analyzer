@@ -2,8 +2,9 @@
 
     A concrete, joinable thread created by the current thread gives rise to one
     outstanding obligation.  For supported local [pthread_t] objects, that
-    obligation is kept in the exact scalar or array slot passed to
-    [pthread_create].  Joining that same slot consumes the obligation.
+    obligation starts in the scalar or array slot passed to [pthread_create].
+    A direct copy transfers the obligation to the destination. Joining the
+    current owner consumes the obligation.
 
     Array slots are represented by a length-aware partitioned array domain.
     This lets a creation loop establish that every element contains an
@@ -16,10 +17,9 @@
     obligations are moved to the permanent [lost] set.  A thread ID is only
     reported as must-joined if no instance of it remains in a slot or in
     [lost].  This is the coverage condition missing from the proof of concept
-    in https://github.com/goblint/analyzer/pull/1180.  Copies between distinct
-    [pthread_t] objects are deliberately treated as lost: the supported
-    precise idiom uses a fixed-size local array, a constant or plain local
-    scalar index, and joins the same direct slot that received the handle. *)
+    in https://github.com/goblint/analyzer/pull/1180.  The supported storage
+    is local scalars and fixed-size local arrays indexed by constants or
+    plain local scalars. *)
 
 open GoblintCil
 open Analyses
@@ -117,7 +117,8 @@ struct
     match lval with
     | Mem pointer, NoOffset ->
       begin match Cil.stripCasts pointer with
-        | AddrOf lval -> lval
+        (* A byte access through a cast pointer is not a handle copy. *)
+        | AddrOf target when Cil.typeSig (Cilfacade.typeOfLval lval) = Cil.typeSig (Cilfacade.typeOfLval target) -> target
         | _ -> lval
       end
     | _ -> lval
@@ -136,9 +137,10 @@ struct
       Option.map (fun length -> Element (v, length, index)) (array_info v.vtype)
     | _ -> None
 
-  let storage_of_exp exp =
-    match Cil.stripCasts exp with
+  (* A cast through a narrower type can change the handle. *)
+  let rec storage_of_exp = function
     | Lval lval -> direct_storage lval
+    | CastE (_, typ, e) when Cil.typeSig typ = Cil.typeSig (Cilfacade.typeOf e) -> storage_of_exp e
     | _ -> None
 
   let index_value_of_eval = function
@@ -149,8 +151,8 @@ struct
   let index_value (ask: Queries.ask) index =
     index_value_of_eval (ask.f (Queries.EvalInt index))
 
-  (* All writes, including joins, replace a slot and account for its old
-     obligations. Only a matching join can discard the previous contents. *)
+  (* Replacing a slot returns its old obligations. The caller must transfer
+     them, record them as lost, or discharge them with a matching join. *)
   let replace_slot (ask: Queries.ask) storage tids st =
     match storage with
     | Scalar v ->
@@ -210,10 +212,14 @@ struct
     match destination, source with
     | Scalar x, Scalar y when CilType.Varinfo.equal x y -> st
     | Element (x, _, i), Element (y, _, j) when CilType.Varinfo.equal x y && Queries.must_be_equal ask i j -> st
-    | _ ->
-      (* A copy leaves two usable handles. Without tracking aliases we can
-         no longer discharge the source obligation through either handle. *)
+    | _ when var_is_unsafe ask st (storage_root destination) ->
       st |> lose_slot ask source |> lose_slot ask destination
+    | _ ->
+      (* Both handles still exist in C, but only the destination owns the
+         obligation. Reusing the source is safe, and joining a stale copy
+         cannot discharge another instance with the same abstract ID. *)
+      let live, st = replace_slot ask source (TIDs.empty ()) st in
+      overwrite_slot ask destination live st
 
   let poison_exp_owners exp st =
     List.fold_left (fun st v -> poison_var v st) st (Basetype.CilExp.get_vars exp)
@@ -267,15 +273,16 @@ struct
     let update a =
       let a = PoolArray.move_if_affected vdask a variable move in
       let a = PoolArray.move_if_affected post_vdask a variable (fun _ -> Some 0) in
-      (* Only repartition a uniform array. Resetting an unrelated variable
-         must not erase the difference between joined and unjoined slots. *)
+      (* For a nonuniform array, preserve all segments. In particular,
+         [ids[0]] may already own a thread when the loop starts at [i = 0].
+         Following [i] lets us distinguish that overwrite from later writes. *)
       match PoolArray.length a with
       | Some length when at_boundary length ->
         let all = `Lifted (array_threads a) in
         let uniform = PoolArray.fold_left (fun acc s -> acc && (Slot.is_bot s || Slot.equal s all)) true a in
         if uniform then
           PoolArray.set post_vdask (PoolArray.make length all) (Some pivot, index_value_of_eval value) all
-        else a
+        else PoolArray.replace_constant_pivot post_vdask a pivot
       | _ -> a
     in
     with_arrays (Arrays.map update (arrays st)) st

@@ -160,7 +160,12 @@ module Partitioned (Val: LatticeWithSmartOps): S with type value = Val.t
   * have a signature that allows for choosing an array representation at runtime.
 *)
 
-module PartitionedWithLength (Val: LatticeWithSmartOps): S with type value = Val.t
+module PartitionedWithLength (Val: LatticeWithSmartOps): sig
+  include S with type value = Val.t
+  val replace_constant_pivot: VDQ.t -> t -> Cil.exp -> t
+  (** Replace a constant partition index by a trackable expression with the
+      same known value, preserving all three segments. *)
+end
 (** Like partitioned but additionally manages the length of the array. *)
 
 module NullByte (Val: LatticeWithNull): Str with type value = Val.t
