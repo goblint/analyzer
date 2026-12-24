@@ -19,7 +19,7 @@
     [lost].  This is the coverage condition missing from the proof of concept
     in https://github.com/goblint/analyzer/pull/1180.  The supported storage
     is local scalars and fixed-size local arrays indexed by constants or
-    plain local scalars. *)
+    plain local scalars that have not escaped. *)
 
 open GoblintCil
 open Analyses
@@ -105,12 +105,15 @@ struct
       when is_thread_type element -> Cil.getInteger (Cil.constFold true length)
     | _ -> None
 
-  let can_partition_by v =
-    not v.vglob && Cil.isIntegralType v.vtype && not (BaseUtil.is_volatile v)
+  (* The value of an escaped variable can change between any two uses, by
+     another thread or an unknown function. Then [ids[i]] need not be the same
+     slot, although [i] is syntactically equal to itself. *)
+  let can_partition_by ask v =
+    not v.vglob && Cil.isIntegralType v.vtype && not (BaseUtil.is_volatile v) && not (ThreadEscape.has_escaped ask v)
 
-  let supported_index index =
+  let supported_index ask index =
     match Cil.stripCasts index with
-    | Lval (Var v, NoOffset) -> can_partition_by v
+    | Lval (Var v, NoOffset) -> can_partition_by ask v
     | _ -> Cil.isConstant index
 
   let normalize_lval lval =
@@ -130,17 +133,17 @@ struct
   let storage_root = function
     | Scalar v | Element (v, _, _) -> v
 
-  let direct_storage lval =
+  let direct_storage ask lval =
     match normalize_lval lval with
     | Var v, NoOffset when is_thread_type v.vtype -> Some (Scalar v)
-    | Var v, Index (index, NoOffset) when supported_index index ->
+    | Var v, Index (index, NoOffset) when supported_index ask index ->
       Option.map (fun length -> Element (v, length, index)) (array_info v.vtype)
     | _ -> None
 
   (* A cast through a narrower type can change the handle. *)
-  let rec storage_of_exp = function
-    | Lval lval -> direct_storage lval
-    | CastE (_, typ, e) when Cil.typeSig typ = Cil.typeSig (Cilfacade.typeOf e) -> storage_of_exp e
+  let rec storage_of_exp ask = function
+    | Lval lval -> direct_storage ask lval
+    | CastE (_, typ, e) when Cil.typeSig typ = Cil.typeSig (Cilfacade.typeOf e) -> storage_of_exp ask e
     | _ -> None
 
   let index_value_of_eval = function
@@ -312,7 +315,7 @@ struct
     else invalidate_vars ask (UnsafeVars.of_list (AD.to_var_may addresses)) st
 
   let overwrite_lval (ask: Queries.ask) lval st =
-    match direct_storage lval, normalize_lval lval with
+    match direct_storage ask lval, normalize_lval lval with
     | Some storage, _ -> lose_slot ask storage st
     | None, (Var v, _) -> poison_var v st
     | None, (Mem _, _) -> invalidate_addresses ask (ask.f (Queries.MayPointTo (AddrOf lval))) st
@@ -327,18 +330,21 @@ struct
   let assign man lval rhs =
     let ask = Analyses.ask_of_man man in
     let st =
-      match direct_storage lval, storage_of_exp rhs with
+      match direct_storage ask lval, storage_of_exp ask rhs with
       | Some destination, Some source -> transfer_copy ask destination source man.local
       | _ -> overwrite_lval ask lval (poison_exp_owners rhs man.local)
     in
     match normalize_lval lval with
-    | Var variable, NoOffset when can_partition_by variable && not (Arrays.is_empty (arrays st)) ->
+    | Var _, NoOffset when Arrays.is_empty (arrays st) -> st
+    | Var variable, NoOffset when can_partition_by ask variable ->
       move_partition_pivots ask variable rhs st
+    | Var variable, NoOffset ->
+      invalidate_partition_variables ask (UnsafeVars.singleton variable) st
     | _ -> st
 
   let store_spawned ask ~multiple lval tid st =
     let tids = TIDs.singleton tid in
-    match Option.bind lval direct_storage with
+    match Option.bind lval (direct_storage ask) with
     | Some storage when not multiple && not (var_is_unsafe ask st (storage_root storage)) ->
       overwrite_slot ask storage tids st
     | _ ->
@@ -354,7 +360,7 @@ struct
     | `Top -> add_lost (TIDs.top ()) man.local
 
   let join_direct (ask: Queries.ask) id st =
-    match storage_of_exp id with
+    match storage_of_exp ask id with
     | None -> poison_exp_owners id st
     | Some storage ->
       let live, st = replace_slot ask storage (TIDs.empty ()) st in
@@ -364,16 +370,16 @@ struct
         if not (TIDs.is_top evaluated) && TIDs.leq live evaluated then st
         else add_lost live st
 
-  let poison_pointer_arguments (ask: Queries.ask) args st =
+  let invalidate_reachable (ask: Queries.ask) args st =
     List.fold_left (fun st arg ->
-        if Cil.isPointerType (Cilfacade.typeOf arg) then
+        if Cil.isArithmeticType (Cilfacade.typeOf arg) then st
+        else (* pointers, but also structs containing them *)
           invalidate_addresses ask (ask.f (Queries.ReachableFrom arg)) st
-        else st
       ) st args
 
   let invalidate_arguments ask args st =
     let st = List.fold_left (fun st exp -> poison_exp_owners exp st) st args in
-    poison_pointer_arguments ask args st
+    invalidate_reachable ask args st
 
   let created_with_nondefault_attributes (ask: Queries.ask) args =
     match args with
@@ -439,7 +445,7 @@ struct
 
   let lose_detached_owner (ask: Queries.ask) id st =
     let st = add_lost (ask.f (Queries.EvalThread id)) st in
-    match storage_of_exp id with
+    match storage_of_exp ask id with
     | Some owner -> lose_slot ask owner st
     | None -> poison_exp_owners id st
 
@@ -450,11 +456,11 @@ struct
     match desc.special args, f.vname with
     | ThreadJoin {thread = id; ret_var}, _ ->
       let st = join_direct ask id man.local in
-      let st = if AD.is_null (ask.f (Queries.MayPointTo ret_var)) then st else poison_pointer_arguments ask [ret_var] st in
+      let st = if AD.is_null (ask.f (Queries.MayPointTo ret_var)) then st else invalidate_reachable ask [ret_var] st in
       invalidate_result st
     | ThreadCreate {arg; _}, _ ->
       let st = if created_with_nondefault_attributes ask args then add_lost (TIDs.top ()) man.local else man.local in
-      let st = poison_pointer_arguments ask [arg] st in
+      let st = invalidate_reachable ask [arg] st in
       invalidate_result st
     | ThreadExit _, _ ->
       record_thread_exit man;
