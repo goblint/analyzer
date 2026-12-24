@@ -197,11 +197,14 @@ end
 (** Digest to be used for analyses that account for all join-local contributions in some locally tracked datastructure, akin to the L component from the analyses in
     @see <https://doi.org/10.1007/978-3-031-30044-8_2> Schwarz, M., Saan, S., Seidl, H., Erhard, J., Vojdani, V. Clustered Relational Thread-Modular Abstract Interpretation with Local Traces.
 *)
-module ThreadDigest: Digest =
+module ThreadDigest (Options: sig val prefix: string (** Prefix of [not-started] and [must-joined] options. *) end): Digest =
 struct
   include ThreadIdDomain.ThreadLifted
 
   module TID = ThreadIdDomain.Thread
+
+  let not_started_option = Options.prefix ^ ".not-started"
+  let must_joined_option = Options.prefix ^ ".must-joined"
 
   let current (ask: Q.ask) =
     ThreadId.get_current ask
@@ -211,9 +214,9 @@ struct
     | `Lifted current, `Lifted other ->
       if TID.is_unique current && TID.equal current other then
         true (* self-read *)
-      else if GobConfig.get_bool "ana.relation.priv.not-started" && MHP.definitely_not_started (current, ask.f Q.CreatedThreads) other then
+      else if GobConfig.get_bool not_started_option && MHP.definitely_not_started (current, ask.f Q.CreatedThreads) other then
         true (* other is not started yet *)
-      else if GobConfig.get_bool "ana.relation.priv.must-joined" && MHP.must_be_joined other (ask.f Queries.MustJoinedThreads) then
+      else if GobConfig.get_bool must_joined_option && MHP.must_be_joined other (ask.f Queries.MustJoinedThreads) then
         true (* accounted for in local information *)
       else
         false
