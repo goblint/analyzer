@@ -69,8 +69,9 @@ Allocations are objects, one per allocating call (`malloc`, `calloc`, `realloc`,
 `posix_memalign`, or a wrapper of them). Their type is the struct whose fields the accesses
 and locks name, otherwise bytes of the allocated size; without either, they are not exported.
 An allocation has one generation if a unique thread calls it at most once, as Goblint's
-unique heap variable tells (the exporter sets `ana.malloc.unique_address_count` to 1 if it
-is 0), and then its locks are concrete. In an allocation of many generations, a lock in the
+unique heap variable tells with `ana.malloc.unique_address_count` set to 1, and then its
+locks are concrete. The exporter leaves the option at its default, 0, as it can make the
+analysis much slower; then all allocations have many generations. In those, a lock in the
 same instance of a struct as the accessed field, as in `pthread_mutex_lock(&a->m);
 a->balance++;`, is a per-instance lock: it only protects regions of its own allocation, in
 each generation the lock of that generation. Such locks come from the `symb_locks` analysis
