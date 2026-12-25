@@ -56,6 +56,10 @@ struct
   include Analyses.ValueContexts(D)
   module P = IdentityP (D)
 
+  (** Threads which may be cancelled. [UnknownThread] stands for the cancellation of an unknown thread. *)
+  module V = TIDV
+  module G = BoolDomain.MayBool
+
   let tids = ref (Hashtbl.create 20)
 
   let name () = "threadid"
@@ -108,6 +112,7 @@ struct
     match x with
     | Queries.CurrentThreadId -> Tuple3.second man.local
     | Queries.CreatedThreads -> created man.local
+    | Queries.MayBeCancelled tid -> (man.global tid: bool) || (man.global ThreadIdDomain.UnknownThread: bool) (* type annotations needed for bisect_ppx *)
     | Queries.MustBeUniqueThread ->
       begin match Tuple3.second man.local with
         | `Lifted tid -> Thread.is_unique tid
@@ -127,6 +132,19 @@ struct
         | _ -> false
       end
     | _ -> Queries.Result.top x
+
+  let special man lval f args =
+    begin match f.GoblintCil.vname, args with
+      | "pthread_cancel", [id] ->
+        (* Any thread may cancel, not just the one that joins, so this must be flow-insensitive. *)
+        let tids = man.ask (Queries.EvalThread id) in
+        if ConcDomain.ThreadSet.is_top tids then
+          man.sideg ThreadIdDomain.UnknownThread true
+        else
+          ConcDomain.ThreadSet.iter (fun tid -> man.sideg tid true) tids
+      | _ -> ()
+    end;
+    man.local
 
   module A =
   struct

@@ -197,11 +197,14 @@ end
 (** Digest to be used for analyses that account for all join-local contributions in some locally tracked datastructure, akin to the L component from the analyses in
     @see <https://doi.org/10.1007/978-3-031-30044-8_2> Schwarz, M., Saan, S., Seidl, H., Erhard, J., Vojdani, V. Clustered Relational Thread-Modular Abstract Interpretation with Local Traces.
 *)
-module ThreadDigest: Digest =
+module ThreadDigest (Options: sig val prefix: string (** Prefix of [not-started] and [must-joined] options. *) end): Digest =
 struct
   include ThreadIdDomain.ThreadLifted
 
   module TID = ThreadIdDomain.Thread
+
+  let not_started_option = Options.prefix ^ ".not-started"
+  let must_joined_option = Options.prefix ^ ".must-joined"
 
   let current (ask: Q.ask) =
     ThreadId.get_current ask
@@ -211,9 +214,9 @@ struct
     | `Lifted current, `Lifted other ->
       if TID.is_unique current && TID.equal current other then
         true (* self-read *)
-      else if GobConfig.get_bool "ana.relation.priv.not-started" && MHP.definitely_not_started (current, ask.f Q.CreatedThreads) other then
+      else if GobConfig.get_bool not_started_option && MHP.definitely_not_started (current, ask.f Q.CreatedThreads) other then
         true (* other is not started yet *)
-      else if GobConfig.get_bool "ana.relation.priv.must-joined" && MHP.must_be_joined other (ask.f Queries.MustJoinedThreads) then
+      else if GobConfig.get_bool must_joined_option && MHP.must_be_joined other (ask.f Queries.MustJoinedThreads) && not (ask.f (Queries.MayBeCancelled other)) then
         true (* accounted for in local information *)
       else
         false
@@ -313,6 +316,40 @@ struct
 
   let merge_all v =
     GMutex.fold (fun _ v acc -> LD.join acc v) v (LD.bot ())
+
+  (** Published [lmust] and [l] at the end of thread [tid].
+      A cancelled thread need not reach its end, so nothing is known about it. Its writes are never ignored by {!ThreadDigest.accounted_for} instead. *)
+  let thread_summary (ask:Q.ask) getg tid =
+    if ask.f (Q.MayBeCancelled tid) then
+      (LMust.empty (), L.bot ())
+    else
+      G.thread (getg (V.thread tid))
+
+  (** Account for the writes of the thread joined via [exp] in the local [lmust] and [l].
+
+      {!ThreadDigest.accounted_for} ignores writes of all {!Queries.MustJoinedThreads} (unless cancelled), relying on them being contained in [l].
+      Thus, any analysis answering that query may only include threads for which every join had a non-top [EvalThread] containing the thread.
+      In particular, ambiguous joins may not be skipped here: a creation loop followed by a join loop always yields multiple thread IDs. *)
+  let join_thread_summaries (ask:Q.ask) getg exp (lmust, l) =
+    let tids = ask.f (Q.EvalThread exp) in
+    if ConcDomain.ThreadSet.is_top tids then
+      (lmust, l)
+    else (
+      (* Already joined threads cannot be joined again. They are already accounted for and joining their [l] again would reintroduce overwritten values. *)
+      let tids = ConcDomain.ThreadSet.diff_mustset tids (ask.f Q.MustJoinedThreads) in
+      let not_started = match ask.f Q.CurrentThreadId with
+        | `Lifted current -> MHP.definitely_not_started (current, ask.f Q.CreatedThreads)
+        | `Bot
+        | `Top -> Fun.const false
+      in
+      match List.filter (Fun.negate not_started) (ConcDomain.ThreadSet.elements tids) with
+      | [] -> (lmust, l)
+      | tid :: tids ->
+        let summary = thread_summary ask getg in
+        (* Exactly one of the threads is joined, so only what must hold for all of them may be added to [lmust] (whose join is intersection). *)
+        let (lmust', l') = List.fold_left (fun acc tid -> GThread.join acc (summary tid)) (summary tid) tids in
+        (LMust.union lmust' lmust, L.join l l')
+    )
 
   let startstate () = W.bot (), LMust.top (), L.bot ()
 end
