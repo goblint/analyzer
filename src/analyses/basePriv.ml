@@ -501,12 +501,31 @@ module PerMutexMeetTIDPriv (Digest: Digest): S =
 struct
   open Queries.Protection
   include PerMutexMeetPrivBase
+  module Digest =
+  struct
+    include Digest
+    (* While single-threaded again, all created threads have been joined, so [thread_join] has merged their writes into [L].
+       The digest itself may not know this, e.g. if only [threadAnalysis] and not [threadJoins] is active. *)
+    let accounted_for ask ~current ~other =
+      ThreadFlag.has_ever_been_multi ask && not (ThreadFlag.is_currently_multi ask) || accounted_for ask ~current ~other
+  end
   include PerMutexTidCommonNC (Digest) (CPA)
 
   let iter_sys_vars getg vq vf =
     match vq with
     | VarQuery.Global g -> vf (V.global g)
     | _ -> ()
+
+  (* While single-threaded again, globals are treated exactly as in multi-threaded mode: [cpa] only contains those whose mutex is held.
+     Otherwise, whether [cpa] contains a global would depend on whether it was written since all threads were joined,
+     such that joining states would be unsound, because missing globals are bottom.
+     Their values are still known from [L], because all writes update it and side effects of joined threads are not read again (see [Digest.accounted_for] above). *)
+  let is_unprotected (ask: Q.ask) x =
+    is_unprotected ask ~protection:Weak x ||
+    ThreadFlag.has_ever_been_multi ask && ask.f (Q.MayBePublic {global=x; kind=Write; protection=Weak})
+
+  let is_unprotected_without (ask: Q.ask) x m =
+    ThreadFlag.has_ever_been_multi ask && ask.f (Q.MayBePublicWithout {global=x; kind=Write; without_mutex=m; protection=Weak})
 
   let long_meet m1 m2 = CPA.nonidempotent_union VD.meet m1 m2 (* TODO: idempotent_union if not using int domain refinement *)
 
@@ -555,7 +574,7 @@ struct
     let lm = LLock.global x in
     let tmp = get_mutex_global_g_with_mutex_inits (not (LMust.mem lm lmust)) ask getg x in
     let local_m = BatOption.default (CPA.bot ()) (L.find_opt lm l) in
-    if is_unprotected ask ~protection:Weak x then
+    if is_unprotected ask x then
       (* We can not rely upon the old value here, it may be too small due to reuse at widening points (and or nice bot/top confusion) in Base *)
       CPA.find x (CPA.join tmp local_m)
     else
@@ -563,14 +582,14 @@ struct
 
   let read_global ask getg st x =
     let v = read_global ask getg st x in
-    if M.tracing then M.tracel "priv" "READ GLOBAL %a %B %a = %a" CilType.Varinfo.pretty x (is_unprotected ~protection:Weak ask x) CPA.pretty st.cpa VD.pretty v;
+    if M.tracing then M.tracel "priv" "READ GLOBAL %a %B %a = %a" CilType.Varinfo.pretty x (is_unprotected ask x) CPA.pretty st.cpa VD.pretty v;
     v
 
   let write_global ?(invariant=false) ask getg sideg (st: BaseComponents (D).t) x v =
     let w,lmust,l = st.priv in
     let lm = LLock.global x in
     let cpa' =
-      if is_unprotected ask ~protection:Weak x then
+      if is_unprotected ask x then
         st.cpa
       else
         CPA.add x v st.cpa
@@ -587,6 +606,8 @@ struct
         l'
     in
     sideg (V.global x) (G.create_global sidev);
+    if is_recovered_st && not invariant then
+      sideg V.mutex_inits (G.create_mutex sidev); (* Like enter_multithreaded, because the mutexes protecting x need not be held while single-threaded. Otherwise, lock by a thread without them in LMust would only read outdated values. *)
     {st with cpa = cpa'; priv = (W.add x w,LMust.add lm lmust,l')}
 
   let lock (ask: Queries.ask) getg (st: BaseComponents (D).t) m =
@@ -607,13 +628,13 @@ struct
   let unlock ask getg sideg (st: BaseComponents (D).t) m =
     let w,lmust,l = st.priv in
     let cpa' = CPA.fold (fun x v cpa ->
-        if is_protected_by ~protection:Weak ask m x && is_unprotected_without ~protection:Weak ask x m then
+        if is_protected_by ~protection:Weak ask m x && is_unprotected_without ask x m then
           CPA.remove x cpa
         else
           cpa
       ) st.cpa st.cpa
     in
-    let w' = W.filter (fun v -> not (is_unprotected_without ~protection:Weak ask v m)) w in
+    let w' = W.filter (fun v -> not (is_unprotected_without ask v m)) w in
     let side_needed = W.exists (fun v -> is_protected_by ~protection:Weak ask m v) w in
     if not side_needed then
       {st with cpa = cpa'; priv = (w',lmust,l)}
@@ -696,20 +717,7 @@ struct
     {st with cpa = CPA.bot (); priv = (W.bot (),lmust,l)}
 
   let threadspawn (ask:Queries.ask) get set (st: BaseComponents (D).t) =
-    let is_recovered_st = ThreadFlag.has_ever_been_multi ask && not @@ ThreadFlag.is_currently_multi ask in
-    let unprotected_after x = ask.f (Q.MayBePublic {global=x; kind=Write; protection=Weak}) in
-    if is_recovered_st then
-      (* Remove all globals that are now unprotected *)
-      let cpa' = CPA.fold (fun x v cpa ->
-          (* recoverable is false as after this, we will be multi-threaded *)
-          if is_global ask x && unprotected_after x then
-            CPA.remove x cpa
-          else
-            cpa
-        ) st.cpa st.cpa
-      in
-      {st with cpa = cpa'}
-    else st
+    st
 
   let read_unprotected_global getg x =
     let get_mutex_global_x = merge_all @@ G.mutex @@ getg (V.global x) in
