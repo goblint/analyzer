@@ -421,8 +421,6 @@ sig
 
   module BISet: SetDomain.S with type elt = Z.t
 
-  exception ArithmeticOnIntegerBot of string
-
   exception IncompatibleIKinds of string
 
   (** {b Predefined domains} *)
