@@ -45,12 +45,23 @@ struct
 
   let query man (type a) (x: a Queries.t): a Queries.result =
     match x with
-    | Queries.MustBeSingleThreaded _ -> not (Flag.is_multi man.local) (* If this analysis can tell, it is the case since the start *)
+    | Queries.MustBeSingleThreaded {since_start = true} -> not (Flag.is_multi man.local)
+    | Queries.MustBeSingleThreaded {since_start = false} -> not (Flag.is_currently_multi man.local)
     | Queries.MustBeUniqueThread -> not (Flag.is_not_main man.local)
     | Queries.IsEverMultiThreaded -> (man.global () : bool) (* requires annotation to compile *)
     (* This used to be in base but also commented out. *)
     (* | Queries.MayBePublic _ -> Flag.is_multi man.local *)
     | _ -> Queries.Result.top x
+
+  (** Track when other analyses establish that the program is single-threaded again.
+      Then path-sensitivity also separates such states from multi-threaded ones, which privatizations rely on:
+      their local states contain unprotected globals only while single-threaded.
+      This is done in [sync] because it need not happen at a thread join, but before any transfer function which could observe it. *)
+  let sync man reason =
+    if Flag.is_main man.local && not (is_currently_multi (Analyses.ask_of_man man)) then
+      Flag.get_recovered ()
+    else
+      man.local
 
   module A =
   struct

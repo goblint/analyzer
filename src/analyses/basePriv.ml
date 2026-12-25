@@ -699,10 +699,10 @@ struct
     let is_recovered_st = ThreadFlag.has_ever_been_multi ask && not @@ ThreadFlag.is_currently_multi ask in
     let unprotected_after x = ask.f (Q.MayBePublic {global=x; kind=Write; protection=Weak}) in
     if is_recovered_st then
-      (* Remove all things that are now unprotected *)
+      (* Remove all globals that are now unprotected *)
       let cpa' = CPA.fold (fun x v cpa ->
           (* recoverable is false as after this, we will be multi-threaded *)
-          if unprotected_after x then
+          if is_global ask x && unprotected_after x then
             CPA.remove x cpa
           else
             cpa
