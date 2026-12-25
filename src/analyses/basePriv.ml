@@ -501,6 +501,14 @@ module PerMutexMeetTIDPriv (Digest: Digest): S =
 struct
   open Queries.Protection
   include PerMutexMeetPrivBase
+  module Digest =
+  struct
+    include Digest
+    (* While single-threaded again, all created threads have been joined, so [thread_join] has merged their writes into [L].
+       The digest itself may not know this, e.g. if only [threadAnalysis] and not [threadJoins] is active. *)
+    let accounted_for ask ~current ~other =
+      ThreadFlag.has_ever_been_multi ask && not (ThreadFlag.is_currently_multi ask) || accounted_for ask ~current ~other
+  end
   include PerMutexTidCommonNC (Digest) (CPA)
 
   let iter_sys_vars getg vq vf =
@@ -511,7 +519,7 @@ struct
   (* While single-threaded again, globals are treated exactly as in multi-threaded mode: [cpa] only contains those whose mutex is held.
      Otherwise, whether [cpa] contains a global would depend on whether it was written since all threads were joined,
      such that joining states would be unsound, because missing globals are bottom.
-     Their values are still known precisely, because all writes also update [L]. *)
+     Their values are still known from [L], because all writes update it and side effects of joined threads are not read again (see [Digest.accounted_for] above). *)
   let is_unprotected (ask: Q.ask) x =
     is_unprotected ask ~protection:Weak x ||
     ThreadFlag.has_ever_been_multi ask && ask.f (Q.MayBePublic {global=x; kind=Write; protection=Weak})
