@@ -209,6 +209,12 @@ struct
   let current (ask: Q.ask) =
     ThreadId.get_current ask
 
+  (** While single-threaded again, all created threads have been joined.
+      {!Queries.MustJoinedThreads} may not contain them, e.g. if only [threadAnalysis] and not [threadJoins] is active.
+      Cancelled threads need no check here, because analyses answering {!Queries.MustBeSingleThreaded} do not consider them joined. *)
+  let is_single_threaded_again (ask: Q.ask) =
+    ThreadFlag.has_ever_been_multi ask && not (ThreadFlag.is_currently_multi ask)
+
   let accounted_for (ask: Q.ask) ~(current: t) ~(other: t) =
     match current, other with
     | `Lifted current, `Lifted other ->
@@ -216,7 +222,7 @@ struct
         true (* self-read *)
       else if GobConfig.get_bool not_started_option && MHP.definitely_not_started (current, ask.f Q.CreatedThreads) other then
         true (* other is not started yet *)
-      else if GobConfig.get_bool must_joined_option && MHP.must_be_joined other (ask.f Queries.MustJoinedThreads) && not (ask.f (Queries.MayBeCancelled other)) then
+      else if GobConfig.get_bool must_joined_option && (is_single_threaded_again ask || MHP.must_be_joined other (ask.f Queries.MustJoinedThreads) && not (ask.f (Queries.MayBeCancelled other))) then
         true (* accounted for in local information *)
       else
         false
