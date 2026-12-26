@@ -30,7 +30,7 @@ struct
         ) ls (VS.empty ())
 
   (* transfer functions *)
-  let enter man (lval: lval option) (f:fundec) (args:exp list) : (D.t * D.t) list =
+  let enter man (lval: lval option) fexp (f:fundec) (args:exp list) : (D.t * D.t) list =
     [man.local, D.bot ()] (* enter with bot as opposed to IdentitySpec *)
 
   let combine_env man lval fexp f args fc au (f_ask: Queries.ask) =

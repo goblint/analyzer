@@ -202,7 +202,7 @@ struct
     let rec show_list xlist = match xlist with
       | [] -> " --- "
       | hd::tl -> (Val.show hd ^ " - " ^ (show_list tl)) in
-    "Array (unrolled to " ^ (Stdlib.string_of_int (factor ())) ^ "): " ^
+    "Array (unrolled to " ^ (Stdlib.string_of_int (factor ())) ^ "): (" ^
     (show_list xl) ^ Val.show xr ^ ")"
   let pretty () x = text "Array: " ++ text (show x)
   let pretty_diff () (x,y) = dprintf "%s: %a not leq %a" (name ()) pretty x pretty y
@@ -304,6 +304,7 @@ end
 module type SPartitioned =
 sig
   include S
+  val replace_constant_pivot: VDQ.t -> t -> Cil.exp -> t
   val set_with_length: SizeDomain.t option -> VDQ.t -> t -> Basetype.CilExp.t option * idx -> value -> t
   val smart_join_with_length: SizeDomain.t option -> VDQ.t -> VDQ.t -> t -> t -> t
   val smart_widen_with_length: SizeDomain.t option -> VDQ.t -> VDQ.t  -> t -> t-> t
@@ -472,6 +473,13 @@ struct
     let vars = Basetype.CilExp.get_vars e in
     List.exists (fun x -> x.vglob) vars || contains_array_access e
 
+  let replace_constant_pivot (ask: VDQ.t) a pivot =
+    let value e = VDQ.ID.to_int (ask.eval_int e) in
+    match a with
+    | Partitioned (e, parts) when Cil.isConstant e && not (not_allowed_for_part pivot)
+                                  && GobOption.exists2 Z.equal (value e) (value pivot) ->
+      Partitioned (pivot, parts)
+    | _ -> a
 
   let map f = function
     | Joint v -> Joint (f v)
@@ -622,7 +630,7 @@ struct
                   (
                     let t = Cilfacade.typeOf e in
                     let ik = Cilfacade.get_ikind t in
-                    match VDQ.must_be_equal ask.eval_int (BinOp(PlusA, e, Cil.kinteger ik 1, t)) i' with
+                    match VDQ.must_be_equal ask.eval_int (Cilfacade.makeBinOp PlusA e (Cil.kinteger ik 1)) i' with
                     | true -> xm
                     | _ ->
                       begin
@@ -640,7 +648,7 @@ struct
                   (
                     let t = Cilfacade.typeOf e in
                     let ik = Cilfacade.get_ikind t in
-                    match VDQ.must_be_equal ask.eval_int (BinOp(PlusA, e, Cil.kinteger ik (-1), t)) i' with (* TODO: untested *)
+                    match VDQ.must_be_equal ask.eval_int (Cilfacade.makeBinOp PlusA e (Cil.kinteger ik (-1))) i' with (* TODO: untested *)
                     | true -> xm
                     | _ ->
                       begin
@@ -895,7 +903,7 @@ struct
 end
 
 
-module PartitionedWithLength (Val: LatticeWithSmartOps): S with type value = Val.t =
+module PartitionedWithLength (Val: LatticeWithSmartOps) =
 struct
   module Base = Partitioned (Val)
   include Lattice.Prod (Base) (SizeDomain)
@@ -917,6 +925,7 @@ struct
   let map f (x, l):t = (Base.map f x, l)
   let fold_left f a (x, l) = Base.fold_left f a x
   let get_vars_in_e (x, _) = Base.get_vars_in_e x
+  let replace_constant_pivot ask (x, l) pivot = Base.replace_constant_pivot ask x pivot, l
 
   let smart_join x_vdq y_vdq (x,xl) (y,yl) =
     let l = SizeDomain.join xl yl in

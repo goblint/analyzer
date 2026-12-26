@@ -119,6 +119,7 @@ module ThreadFlag = ThreadFlag
 module ThreadId = ThreadId
 module ThreadAnalysis = ThreadAnalysis
 module ThreadJoins = ThreadJoins
+module ThreadJoinsPool = ThreadJoinsPool
 module MHPAnalysis = MHPAnalysis
 module ThreadReturn = ThreadReturn
 module ThreadDescendants = ThreadDescendants
@@ -282,6 +283,7 @@ module ValueDomainQueries = ValueDomainQueries
     Domains for {!RelationAnalysis}. *)
 
 module RelationDomain = RelationDomain
+module LinearConstraint = LinearConstraint
 module ApronDomain = ApronDomain
 module AffineEqualityDomain = AffineEqualityDomain
 module AffineEqualityDenseDomain = AffineEqualityDenseDomain
@@ -484,6 +486,7 @@ module ArrayMatrix = ArrayMatrix
 module SparseVector = SparseVector
 module ListMatrix = ListMatrix
 module RatOps = RatOps
+module AffineEqualityInvariant = AffineEqualityInvariant
 
 module RelationCil = RelationCil
 module SharedFunctions = SharedFunctions

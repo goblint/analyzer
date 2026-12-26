@@ -14,20 +14,20 @@ Options that should be passed to Goblint when executing a regression test are sp
 ### Running
 Regression tests can be run with various granularity:
 
-* Run all (non-Apron) regression tests with: `./scripts/update_suite.rb`.
-* Run all Apron tests with: `dune build @runaprontest`.
-* Run a group of tests (by directory, without number) with: `./scripts/update_suite.rb group sanity`.
+* Run all (non-Apron) regression tests with: `make regressiontest` or `./scripts/update_suite.rb` (latter requires `make` beforehand).
+* Run all Apron tests with: `make aprontest`.
+* Run a group of tests (by directory, without number) with: `./scripts/update_suite.rb group sanity` (requires `make` beforehand).
 
     Unfortunately this also runs skipped tests.
     This is a bug that is used as a feature in the tests with Apron, as not all CI jobs have the Apron library installed.
 
-* Run a single test (by name, without group or number) with: `./scripts/update_suite.rb assert`.
+* Run a single test (by name, without group or number) with: `./scripts/update_suite.rb assert`(requires `make` beforehand).
 
     This compares Goblint output with test annotations (described below) and only outputs mismatches (i.e. test failures).
     It is useful for checking if the test passes (or which parts don't).
     Since group name is not specified, beware of same test name in multiple groups.
 
-* Run a single test (by group and test number) with full output: `./regtest.sh 00 01`.
+* Run a single test (by group and test number) with full output: `./regtest.sh 00 01`(requires `make` beforehand).
 
     This _does not_ compare Goblint output with test annotations, but directly shows all Goblint output.
     It is useful for debugging the test.
@@ -100,7 +100,7 @@ Cram tests are located next to regression tests in `./tests/regression/`.
 ### Running
 Cram tests can be run with various granularity:
 
-* Run all cram tests with: `dune build @runcramtest`.
+* Run all cram tests with: `make cramtest`.
 * Run cram tests in directory (e.g. `00-sanity`) with:
 
     ```
@@ -150,9 +150,9 @@ configuration. The respective `asserts` and expected results are checked in both
 ### Running
 Incremental tests can be run with various granularity:
 
-* Run all incremental tests with: `dune runtest tests/incremental`.
-* Run incremental tests using AST change detection with: `./scripts/update_suite.rb -i`.
-* Run incremental tests using CFG change detection with: `./scripts/update_suite.rb -c`.
+* Run all incremental tests with: `make incrementaltest`.
+* Run incremental tests using AST change detection with: `./scripts/update_suite.rb -i` (requires `make` beforehand).
+* Run incremental tests using CFG change detection with: `./scripts/update_suite.rb -c` (requires `make` beforehand).
 
 ### Writing
 An incremental test case consists of three files with the same file name: the `.c` file with the initial program, a
@@ -171,8 +171,8 @@ The comparison input and the metadata in the patch headers are not necessary and
 ## Unit tests
 
 ### Running
-The unit tests can be run with `dune runtest tests/unit`.
-Use `--watch` for automatic rebuilding and retesting.
+The unit tests can be run with `make unittest`.
+Use `dune runtest --watch tests/unit/` for automatic rebuilding and retesting.
 
 ## Domain tests
 Property-based testing (a la QuickCheck) is used to test some domains (`Lattice.S` implementations) for their lattice properties.
@@ -197,6 +197,6 @@ To run `bisect_ppx` locally:
 1. Install bisect_ppx with `opam install bisect_ppx`.
 2. Run `make coverage` to build Goblint with bisect_ppx instrumentation.
 3. Run tests with coverage: `mkdir -p _build/coverage ; BISECT_FILE="$(pwd)/_build/coverage/bisect" dune runtest --force --instrument-with bisect_ppx` (this will generate `.coverage` files into the directory `_build/coverage`).
-4. Generate coverage report with `bisect-ppx-report html`.  
+4. Generate coverage report with `bisect-ppx-report html`.
   Note: after that the generated `.coverage` files can be removed (e.g., with `find . -type f -name '*.coverage' -delete` or by deleting `_build/coverage`).
 6. The HTML report can be found in the `_coverage` folder.

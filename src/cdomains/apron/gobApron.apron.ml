@@ -28,6 +28,7 @@ struct
     )
 
   let s_of_z z = Coeff.s_of_mpqf (Mpqf.of_mpz (Z_mlgmpidl.mpz_of_z z))
+  let s_of_q q = Coeff.s_of_mpqf (Z_mlgmpidl.mpqf_of_q q)
 end
 
 module Var =

@@ -17,7 +17,7 @@ struct
 
   (* transfer functions *)
 
-  let enter man (lval: lval option) (f:fundec) (args:exp list) : (D.t * D.t) list =
+  let enter man (lval: lval option) fexp (f:fundec) (args:exp list) : (D.t * D.t) list =
     if !AnalysisState.global_initialization then
       (* We are inside enter_with inside a startfun, and thus the current function retruning is the main function *)
       [man.local, true]

@@ -166,7 +166,7 @@ module Analysis: SimplifiedSpec = struct
           acc
       ) state f.slocals
 
-  let enter man state _ f args =
+  let enter man state _ fexp f args =
     List.fold_left2 (fun acc formal actual ->
         if is_tracked_var formal then
           D.add formal (cast_to_typ formal.vtype (eval man state actual)) acc
@@ -242,7 +242,7 @@ module EffectivelyLocalAnalysis:SimplifiedSpec = struct
 
   let body _ state f = ()
 
-  let enter man state _ f args = ()
+  let enter man state _ fexp f args = ()
 
   let combine _ state _ lval _ _ = ()
   let special man state lval _ _ = ()

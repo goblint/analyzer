@@ -75,8 +75,8 @@ struct
   let skip man =
     man.local
 
-  let enter man lval f args =
-    [man.local, S.enter (conv man) man.local lval f args]
+  let enter man lval fexp f args =
+    [man.local, S.enter (conv man) man.local lval fexp f args]
 
   let special man lval f args =
     S.special (conv man) man.local lval f args

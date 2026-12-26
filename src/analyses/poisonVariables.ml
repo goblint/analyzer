@@ -39,7 +39,7 @@ struct
         ) man.local
     )
 
-  let enter man (_:lval option) (_:fundec) (args:exp list) : (D.t * D.t) list =
+  let enter man (_:lval option) (_:exp) (_:fundec) (args:exp list) : (D.t * D.t) list =
     if VS.is_empty man.local then
       [man.local,man.local]
     else (

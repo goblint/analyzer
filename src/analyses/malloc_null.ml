@@ -111,7 +111,7 @@ struct
 
   (* Function calls *)
 
-  let enter man (lval: lval option) (f:fundec) (args:exp list) : (D.t * D.t) list =
+  let enter man (lval: lval option) fexp (f:fundec) (args:exp list) : (D.t * D.t) list =
     let nst = remove_unreachable (Analyses.ask_of_man man) args man.local in
     let args = GobList.combine_short f.sformals args in
     let res = List.fold_left (fun acc (v, e) ->

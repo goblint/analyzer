@@ -20,3 +20,24 @@ sv-comp-smoketest-competition: sv-comp-tag
 
 sv-comp-smoketest: sv-comp-smoketest-ubuntu sv-comp-smoketest-competition;
 sv-comp: sv-comp-smoketest sv-comp-build;
+
+
+.PHONY: test regressiontest incrementaltest unittest aprontest cramtest
+test:
+	dune runtest
+
+regressiontest:
+	dune runtest tests/regression/
+
+incrementaltest:
+	dune runtest tests/incremental/
+
+unittest:
+	dune runtest tests/unit/
+
+aprontest:
+	dune build @runaprontest
+
+cramtest:
+	dune build @runcramtest
+

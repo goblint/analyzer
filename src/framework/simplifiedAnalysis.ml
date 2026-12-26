@@ -55,8 +55,9 @@ module type SimplifiedSpec = sig
   val body: (G.t, C.t, V.t) man -> D.t -> fundec -> D.t
 
   (** For a function call "lval = f(args)" or "f(args)",
-      enter returns the initial state of the callee. *)
-  val enter   : (G.t, C.t, V.t) man -> D.t -> lval option -> fundec -> exp list -> D.t
+      [enter] returns the initial state of the callee.
+      The function expression is passed before the callee fundec. *)
+  val enter   : (G.t, C.t, V.t) man -> D.t -> lval option -> exp -> fundec -> exp list -> D.t
 
   (** Combines the states before and after the call. *)
   val combine: (G.t, C.t, V.t) man -> D.t -> D.t -> lval option -> fundec -> exp list -> D.t
@@ -90,7 +91,7 @@ struct
   let return man state (exp: exp option) (f: fundec) =
     state
 
-  let enter man state (lval: lval option) (f: fundec) (args: exp list) =
+  let enter man state (lval: lval option) fexp (f: fundec) (args: exp list) =
     state
 
   let combine man caller_state callee_local (lval: lval option) (f: fundec) (args: exp list) =

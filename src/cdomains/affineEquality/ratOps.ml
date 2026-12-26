@@ -33,3 +33,20 @@ struct
   let (>=:) x y = A.compare x y >= 0
   let of_int x = A.of_int x
 end
+
+
+(** {!Mpqf}-compatible interface for {!Q} for drop-in replacement.
+    Used by {!AffineEqualityDomain} and {!LinearTwoVarEqualityDomain}. *)
+module Q (*: RatOps with type t = Q.t *) = (* TODO: no signature to expose more functions *)
+struct
+  include Q
+  include GobQ
+
+  let mone = minus_one
+
+  let of_frac num den = make (Z.of_int num) (Z.of_int den)
+
+  let get_den x = x.den
+
+  let get_num x = x.num
+end

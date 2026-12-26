@@ -62,7 +62,7 @@ struct
   let return man (exp:exp option) (f:fundec) : D.t =
     step_man man
 
-  let enter man (lval: lval option) (f:fundec) (args:exp list) : (D.t * D.t) list =
+  let enter man (lval: lval option) fexp (f:fundec) (args:exp list) : (D.t * D.t) list =
     (* man.local doesn't matter here? *)
     [man.local, step man.local man.prev_node (FunctionEntry f)]
 

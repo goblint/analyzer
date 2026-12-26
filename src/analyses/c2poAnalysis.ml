@@ -234,7 +234,7 @@ struct
   (** First all local variables of the function are duplicated,
       then we remember the value of each local variable at the beginning of the function by using the analysis startState.
       This way we can infer the relations between the local variables of the caller and the pointers that were modified by the function. *)
-  let enter ctx var_opt f args =
+  let enter ctx var_opt fexp f args =
     (* add duplicated variables, and set them equal to the original variables *)
     match ctx.local with
     | `Bot -> [`Bot, `Bot]

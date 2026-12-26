@@ -4,7 +4,7 @@
     live: 10
     dead: 0
     total lines: 10
-  [Warning][Analyzer] Invariant Apron: cannot convert to cil var in overflow preserving manner: $TERM
+  [Warning][Analyzer] Cannot export relational invariant: not all values of $TERM fit in signed long long
   [Info][Witness] witness generation summary:
     location invariants: 0
     loop invariants: 2
@@ -92,7 +92,7 @@ Same with loop unrolling:
     live: 10
     dead: 0
     total lines: 10
-  [Warning][Analyzer] Invariant Apron: cannot convert to cil var in overflow preserving manner: $TERM
+  [Warning][Analyzer] Cannot export relational invariant: not all values of $TERM fit in signed long long
   [Info][Witness] witness generation summary:
     location invariants: 0
     loop invariants: 1

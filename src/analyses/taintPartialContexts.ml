@@ -40,7 +40,7 @@ struct
     d_return
 
 
-  let enter man (lval: lval option) (f:fundec) (args:exp list) : (D.t * D.t) list =
+  let enter man (lval: lval option) fexp (f:fundec) (args:exp list) : (D.t * D.t) list =
     (* Entering a function, all globals count as untainted *)
     [man.local, (D.bot ())]
 

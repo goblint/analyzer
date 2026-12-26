@@ -240,7 +240,7 @@ struct
     | _ -> nst
 
 
-  let enter man (lval: lval option) (f:fundec) (args:exp list) : (D.t * D.t) list =
+  let enter man (lval: lval option) fexp (f:fundec) (args:exp list) : (D.t * D.t) list =
     let nst = remove_unreachable (Analyses.ask_of_man man) args man.local in
     [man.local, nst]
 
