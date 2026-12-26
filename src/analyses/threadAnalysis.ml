@@ -56,7 +56,7 @@ struct
     match desc.special arglist with
     | ThreadJoin { thread = id; ret_var } ->
       (* TODO: generalize ThreadJoin like ThreadCreate *)
-      (let has_clean_exit tid = not (BatTuple.Tuple3.third (man.global tid)) in
+      (let has_clean_exit tid = not (BatTuple.Tuple3.third (man.global tid)) && not (man.ask (Queries.MayBeCancelled tid)) in
        let tids = man.ask (Queries.EvalThread id) in
        let join_thread s tid =
          if has_clean_exit tid && not (is_not_unique man tid) then
