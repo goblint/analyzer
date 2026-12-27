@@ -742,7 +742,9 @@ struct
     match desc.special args, f.vname with
     | ThreadJoin {thread = id; ret_var}, _ ->
       let st = join_direct ask id man.local in
-      let st = if AD.is_null (ask.f (Queries.MayPointTo ret_var)) then st else invalidate_reachable ask [ret_var] st in
+      let result = ask.f (Queries.MayPointTo ret_var) in
+      (* Only the result itself is written, not what its (possibly uninitialized) old value points to. *)
+      let st = if AD.is_null result then st else invalidate_addresses ask result st in
       invalidate_result st
     | ThreadCreate {arg; _}, _ ->
       let st = if created_with_nondefault_attributes ask args then add_lost (TIDs.top ()) man.local else man.local in
