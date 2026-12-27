@@ -1597,12 +1597,12 @@ struct
     | Q.EvalThread e -> begin
         let v =
           match e with
-          | Lval (Mem (BinOp ((PlusPI | IndexPI) as op, p, i, t)), NoOffset) ->
+          | Lval (Mem (BinOp ((PlusPI | IndexPI) as op, p, i, t)), ofs) ->
             begin match eval_rv ~man man.local p with
               | Address a when AD.mem Addr.NullPtr a && not (AD.is_null a) ->
                 (* Null pointer plus unknown index would be an unknown pointer, but [p] cannot be null if this is dereferenced. *)
                 begin match evalbinop_base ~man op (Address (AD.remove Addr.NullPtr a)) (eval_rv ~man man.local i) t with
-                  | Address a -> get ~man man.local a (Some e)
+                  | Address a -> get ~man man.local (ad_concat_map (add_offset_varinfo (convert_offset ~man man.local ofs)) a) (Some e)
                   | _ -> VD.top ()
                 end
               | _ -> eval_rv ~man man.local e
