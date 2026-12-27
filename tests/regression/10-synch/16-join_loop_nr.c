@@ -1,4 +1,4 @@
-// PARAM: --enable ana.int.interval --set ana.activated[+] thread --set ana.activated[+] threadJoins --set ana.activated[+] threadJoinsPool
+// PARAM: --enable ana.int.interval --set ana.activated[+] threadJoinsPool
 #include <pthread.h>
 #include <stdio.h>
 
