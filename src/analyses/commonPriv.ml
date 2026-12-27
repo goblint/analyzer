@@ -334,28 +334,28 @@ struct
   (** Account for the writes of the thread joined via [exp] in the local [lmust] and [l].
 
       {!ThreadDigest.accounted_for} ignores writes of all {!Queries.MustJoinedThreads} (unless cancelled), relying on them being contained in [l].
-      Thus, any analysis answering that query may only include threads for which every join had a non-top [EvalThread] containing the thread.
-      In particular, ambiguous joins may not be skipped here: a creation loop followed by a join loop always yields multiple thread IDs. *)
+      Thus, any analysis answering that query may only include threads for which every join had an [EvalThread] containing the thread.
+      In particular, ambiguous joins may not be skipped here: a creation loop followed by a join loop always yields multiple thread IDs.
+      [EvalThread] may additionally be unknown, e.g. if it includes the initial value of the handle. *)
   let join_thread_summaries (ask:Q.ask) getg exp (lmust, l) =
-    let tids = ask.f (Q.EvalThread exp) in
-    if ConcDomain.ThreadSet.is_top tids then
-      (lmust, l)
-    else (
-      (* Already joined threads cannot be joined again. They are already accounted for and joining their [l] again would reintroduce overwritten values. *)
-      let tids = ConcDomain.ThreadSet.diff_mustset tids (ask.f Q.MustJoinedThreads) in
-      let not_started = match ask.f Q.CurrentThreadId with
-        | `Lifted current -> MHP.definitely_not_started (current, ask.f Q.CreatedThreads)
-        | `Bot
-        | `Top -> Fun.const false
-      in
-      match List.filter (Fun.negate not_started) (ConcDomain.ThreadSet.elements tids) with
-      | [] -> (lmust, l)
-      | tid :: tids ->
-        let summary = thread_summary ask getg in
-        (* Exactly one of the threads is joined, so only what must hold for all of them may be added to [lmust] (whose join is intersection). *)
-        let (lmust', l') = List.fold_left (fun acc tid -> GThread.join acc (summary tid)) (summary tid) tids in
-        (LMust.union lmust' lmust, L.join l l')
-    )
+    let evaluated = ask.f (Q.EvalThread exp) in
+    let unknown = ConcDomain.ThreadSet.is_top evaluated in
+    let tids = ConcDomain.ThreadSet.remove UnknownThread evaluated in
+    (* Already joined threads cannot be joined again. They are already accounted for and joining their [l] again would reintroduce overwritten values. *)
+    let tids = ConcDomain.ThreadSet.diff_mustset tids (ask.f Q.MustJoinedThreads) in
+    let not_started = match ask.f Q.CurrentThreadId with
+      | `Lifted current -> MHP.definitely_not_started (current, ask.f Q.CreatedThreads)
+      | `Bot
+      | `Top -> Fun.const false
+    in
+    match List.filter (Fun.negate not_started) (ConcDomain.ThreadSet.elements tids) with
+    | [] -> (lmust, l)
+    | tid :: tids ->
+      let summary = thread_summary ask getg in
+      (* Exactly one of the threads is joined, so only what must hold for all of them may be added to [lmust] (whose join is intersection). *)
+      let (lmust', l') = List.fold_left (fun acc tid -> GThread.join acc (summary tid)) (summary tid) tids in
+      (* If it may also be an unknown thread, nothing must hold. *)
+      ((if unknown then lmust else LMust.union lmust' lmust), L.join l l')
 
   let startstate () = W.bot (), LMust.top (), L.bot ()
 end
