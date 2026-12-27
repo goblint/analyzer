@@ -30,12 +30,11 @@
     they had there, comparing an index with the same expression tells whether
     all elements have been covered.
 
-    Blocks allocated by [malloc (n * sizeof (t))] are treated like
+    Blocks allocated by [malloc (n * sizeof (t))] or [calloc] are treated like
     variable-length arrays, if the abstract block stands for a single concrete
     one (see [ana.malloc.unique_address_count]) and its address has not been
     made available to unknown functions. {!ThreadEscape} does not consider
-    allocated blocks, so whether other threads can access them is tracked here. [calloc] is not supported, as base joins the thread IDs with the
-    initial zeros, so [EvalThread] is always unknown.
+    allocated blocks, so whether other threads can access them is tracked here.
 
     Functions can create and join threads in the storage of their callers. The
     state is about the variables of all frames, and pointers are resolved using
@@ -831,20 +830,23 @@ struct
     else st
 
   (** The type [t] and number [n] of elements in an allocation of size [n * sizeof (t)], if [t] contains handles. *)
-  let allocated_elements size =
+  let allocated_elements allocation =
     let element = function
       | SizeOf typ when contains_handles typ -> Some typ
       | SizeOfE e when contains_handles (Cilfacade.typeOf e) -> Some (Cilfacade.typeOf e)
       | _ -> None
     in
-    match size with
-    | BinOp (Mult, e1, e2, _) ->
-      begin match element e1, element e2 with
-        | _, Some typ -> Some (typ, e1)
-        | Some typ, None -> Some (typ, e2)
-        | None, None -> None
-      end
-    | _ -> Option.map (fun typ -> (typ, Cil.one)) (element size)
+    let elements e1 e2 =
+      match element e1, element e2 with
+      | _, Some typ -> Some (typ, e1)
+      | Some typ, None -> Some (typ, e2)
+      | None, None -> None
+    in
+    match (allocation: LibraryDesc.special) with
+    | Malloc (BinOp (Mult, e1, e2, _)) -> elements e1 e2
+    | Malloc size -> Option.map (fun typ -> (typ, Cil.one)) (element size)
+    | Calloc {count; size} -> elements count size
+    | _ -> None
 
   (* If a negative [n] is converted to [size_t], the allocation would need
      almost the entire address space. It fails, so there are no elements and
@@ -898,7 +900,9 @@ struct
       if TIDs.is_empty live then st
       else
         let evaluated = ask.f (Queries.EvalThread id) in
-        if not (TIDs.is_top evaluated) && TIDs.leq live evaluated then st
+        (* The slot is only known to contain [live] if no other write to it was missed, so [evaluated] may contain additional or unknown threads.
+           E.g. base may include the initial value if the handle is accessible to other threads. *)
+        if TIDs.leq live evaluated then st
         else add_lost live st
 
   let invalidate_reachable (ask: Queries.ask) args st =
@@ -1056,9 +1060,9 @@ struct
     | _, "pthread_cancel" ->
       (* The thread remains joinable, so its owner keeps the obligation. See [tid_exited_cleanly]. *)
       invalidate_result man.local
-    | Malloc size, _ ->
+    | (Malloc _ | Calloc _ as allocation), _ ->
       let st = invalidate_arguments (invalidate_result man.local) in
-      begin match lval, allocated_elements size with
+      begin match lval, allocated_elements allocation with
         | Some lval, Some elements -> allocate_block man lval elements st
         | _ -> st
       end
