@@ -72,7 +72,17 @@ module Scalars = MapDomain.PatriciaMapBot (Basetype.Variables) (TIDs)
 module UnsafeVars = EscapeDomain.EscapedVars
 module MustVars = SetDomain.Reverse (EscapeDomain.EscapedVars)
 
-(** Allocated block for thread handles: number of elements as an expression * whether it may be accessible from elsewhere. *)
+(** Allocated block for thread handles: number of elements as an expression * whether it may be accessible from elsewhere.
+
+    Handles in a block are only tracked while all of the following hold:
+    - The abstract block stands for a single concrete one, i.e. not [IsMultiple]. Otherwise, writing a handle would not overwrite the previous one.
+    - It is not exposed: only the current thread can access it, and only through pointers which base knows.
+      Every transfer function which can make the address available elsewhere must call [expose_block], which gives up the block for good.
+    - The length, if known, is an upper bound for the number of elements, in terms of the current values of its variables.
+      Fewer elements are fine, as the length is only used to conclude that an index is past the end.
+      If a negative [int] is converted to [size_t] for the allocation, it is assumed to fail, so there are no elements.
+
+    Addresses which are read as integers through a pointer or union (e.g. [*(long * )&ids]) are not noticed. *)
 module Block = Lattice.Prod (Lattice.Flat (Basetype.CilExp)) (BoolDomain.MayBool)
 module Blocks = MapDomain.PatriciaMapBot (Basetype.Variables) (Block)
 
@@ -610,13 +620,9 @@ struct
   let allocate_block man lval count st =
     let ask = Analyses.ask_of_man man in
     let count = strip_size_cast count in
-    let in_wrapper =
-      (* Different allocations in a wrapper share an abstract block. *)
-      List.mem (Node.find_fundec man.node).svar.vname (GobConfig.get_string_list "ana.malloc.wrappers")
-    in
     match ask.f (Queries.AllocVar Heap) with
     | `Lifted v when Blocks.mem v (blocks st) && ask.f (Queries.IsMultiple v) -> expose_block v st
-    | `Lifted v when not in_wrapper && not (ask.f (Queries.IsMultiple v)) ->
+    | `Lifted v when not (ask.f (Queries.IsMultiple v)) ->
       let length = if trackable_length ask count then `Lifted count else `Top in
       with_blocks (Blocks.add v (length, not (is_private_lval ask lval)) (blocks st)) (poison_var v st)
     | _ -> st
