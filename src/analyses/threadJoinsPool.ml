@@ -35,6 +35,8 @@
     one (see [ana.malloc.unique_address_count]) and its address has not been
     made available to unknown functions. {!ThreadEscape} does not consider
     allocated blocks, so whether other threads can access them is tracked here.
+    For [calloc], joins are not accepted yet, as base joins the thread IDs with
+    the initial zeros, so [EvalThread] is always unknown.
 
     Functions can create and join threads in the storage of their callers. The
     state is about the variables of all frames, and pointers are resolved using
@@ -900,9 +902,9 @@ struct
       if TIDs.is_empty live then st
       else
         let evaluated = ask.f (Queries.EvalThread id) in
-        (* The slot is only known to contain [live] if no other write to it was missed, so [evaluated] may contain additional or unknown threads.
-           E.g. base may include the initial value if the handle is accessible to other threads. *)
-        if TIDs.leq live evaluated then st
+        (* If [evaluated] is unknown, mutex-meet-tid privatizations do not merge the writes of the joined thread.
+           But they ignore them if it is must-joined, see {!CommonPriv.PerMutexTidCommon.join_thread_summaries}. *)
+        if not (TIDs.is_top evaluated) && TIDs.leq live evaluated then st
         else add_lost live st
 
   let invalidate_reachable (ask: Queries.ask) args st =
