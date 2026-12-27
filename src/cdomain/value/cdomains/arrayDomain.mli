@@ -165,6 +165,14 @@ module PartitionedWithLength (Val: LatticeWithSmartOps): sig
   val replace_constant_pivot: VDQ.t -> t -> Cil.exp -> t
   (** Replace a constant partition index by a trackable expression with the
       same known value, preserving all three segments. *)
+
+  val drop_covered_partition: t -> (Cil.exp -> bool) -> t
+  (** Drop the partitioning if the given predicate shows that the partition index is at or past the end of the array.
+      Then its left segment covers the entire array.
+      For lengths which are not known as a constant. *)
+
+  val partition_by_last: t -> Cil.exp -> t
+  (** Partition an unpartitioned array by an expression which is known to be its last index. *)
 end
 (** Like partitioned but additionally manages the length of the array. *)
 

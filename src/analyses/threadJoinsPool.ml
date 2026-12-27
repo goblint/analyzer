@@ -18,8 +18,13 @@
     reported as must-joined if no instance of it remains in a slot or in
     [lost].  This is the coverage condition missing from the proof of concept
     in https://github.com/goblint/analyzer/pull/1180.  The supported storage
-    is local scalars and fixed-size local arrays indexed by constants or
-    plain local scalars that have not escaped. *)
+    is local scalars and local arrays indexed by constants or plain local
+    scalars that have not escaped.
+
+    For variable-length arrays, the length is only known symbolically, as the
+    expression in the declaration. While the variables in it keep the value
+    they had there, comparing an index with the same expression tells whether
+    all elements have been covered. *)
 
 open GoblintCil
 open Analyses
@@ -57,6 +62,7 @@ module PoolArray = ArrayDomain.PartitionedWithLength (Slot)
 module Arrays = MapDomain.PatriciaMapBot (Basetype.Variables) (PoolArray)
 module Scalars = MapDomain.PatriciaMapBot (Basetype.Variables) (TIDs)
 module UnsafeVars = EscapeDomain.EscapedVars
+module MustVars = SetDomain.Reverse (EscapeDomain.EscapedVars)
 
 module Spec =
 struct
@@ -64,33 +70,36 @@ struct
 
   let name () = "threadJoinsPool"
 
-  module Meta = Lattice.Prod (TIDs) (UnsafeVars)
-  (** Partitioned arrays * scalar handles * (lost obligations * unsafe roots). *)
+  module Meta = Lattice.Prod3 (TIDs) (UnsafeVars) (MustVars)
+  (** Partitioned arrays * scalar handles * (lost obligations * unsafe roots * variable-length arrays whose length is still the value of the expression in their type). *)
   module D = Lattice.Prod3 (Arrays) (Scalars) (Meta)
   include Analyses.ValueContexts (D)
   module G = Lattice.Lift (BoolDomain.MustBool)
   module V = TIDV
   module P = IdentityP (D)
 
-  let empty_state () = (Arrays.empty (), Scalars.empty (), (TIDs.empty (), UnsafeVars.empty ()))
+  let empty_state () = (Arrays.empty (), Scalars.empty (), (TIDs.empty (), UnsafeVars.empty (), MustVars.empty ()))
 
   let arrays (a, _, _) = a
   let scalars (_, s, _) = s
-  let unsafe (_, _, (_, u)) = u
+  let unsafe (_, _, (_, u, _)) = u
+  let known_lengths (_, _, (_, _, k)) = k
 
   let with_arrays a (_, s, m) = (a, s, m)
   let with_scalars s (a, _, m) = (a, s, m)
 
-  let add_lost tids (a, s, (lost, unsafe)) =
-    (a, s, (TIDs.join lost tids, unsafe))
+  let with_known_lengths k (a, s, (lost, unsafe, _)) = (a, s, (lost, unsafe, k))
 
-  let add_unsafe_var v (a, s, (lost, unsafe)) =
-    (a, s, (lost, UnsafeVars.add v unsafe))
+  let add_lost tids (a, s, (lost, unsafe, known)) =
+    (a, s, (TIDs.join lost tids, unsafe, known))
+
+  let add_unsafe_var v (a, s, (lost, unsafe, known)) =
+    (a, s, (lost, UnsafeVars.add v unsafe, known))
 
   let array_threads a =
     Slot.threads (PoolArray.fold_left Slot.join (Slot.bot ()) a)
 
-  let outstanding normalize (arrays, scalars, (lost, _)) =
+  let outstanding normalize (arrays, scalars, (lost, _, _)) =
     let tids = Scalars.fold (fun _ -> TIDs.join) scalars lost in
     Arrays.fold (fun _ a acc -> TIDs.join acc (array_threads (normalize a))) arrays tids
 
@@ -99,11 +108,24 @@ struct
     | TNamed ({ttype; _}, _) -> is_thread_type ttype
     | _ -> false
 
+  type length =
+    | Constant of Z.t
+    | Symbolic of exp (** Length of a variable-length array, evaluated at its declaration. *)
+
   let array_info typ =
     match Cil.unrollType typ with
-    | TArray (element, Some length, _)
-      when is_thread_type element -> Cil.getInteger (Cil.constFold true length)
+    | TArray (element, Some length, _) when is_thread_type element ->
+      begin match Cil.getInteger (Cil.constFold true length) with
+        | Some length -> Some (Constant length)
+        | None -> Some (Symbolic length)
+      end
     | _ -> None
+
+  let symbolic_length v =
+    match array_info v.vtype with
+    | Some (Symbolic length) -> Some length
+    | Some (Constant _)
+    | None -> None
 
   (* The value of an escaped variable can change between any two uses, by
      another thread or an unknown function. Then [ids[i]] need not be the same
@@ -115,6 +137,53 @@ struct
     match Cil.stripCasts index with
     | Lval (Var v, NoOffset) -> can_partition_by ask v
     | _ -> Cil.isConstant index
+
+  (** Whether [length] only depends on local scalars, whose changes are noticed by {!forget_lengths}. *)
+  let rec trackable_length ask length =
+    match length with
+    | Const _ -> true
+    | Lval (Var v, NoOffset) -> can_partition_by ask v
+    | CastE (_, typ, e) -> Cil.isIntegralType typ && trackable_length ask e
+    | BinOp ((PlusA | MinusA | Mult), e1, e2, _) -> trackable_length ask e1 && trackable_length ask e2
+    | _ -> false
+
+  (** The symbolic length of [v], if it is still the value of that expression. *)
+  let known_length ask st v =
+    match symbolic_length v with
+    | Some length when MustVars.mem v (known_lengths st) && trackable_length ask length -> Some length
+    | _ -> None
+
+  let forget_lengths changed st =
+    let known = known_lengths st in
+    if MustVars.is_empty known then st
+    else
+      let unchanged v =
+        match symbolic_length v with
+        | Some length -> not (List.exists changed (Basetype.CilExp.get_vars length))
+        | None -> false
+      in
+      let known = if MustVars.is_bot known then MustVars.empty () else MustVars.filter unchanged known in
+      with_known_lengths known st
+
+  (** Remove outer casts which do not change the value, as comparisons of the resulting expressions are about mathematical integers.
+      For example, [(unsigned long) i] is not [i] if [i] may be negative. *)
+  let rec strip_exact_casts (ask: Queries.ask) exp =
+    match exp with
+    | CastE (_, typ, e) when Cil.isIntegralType typ && Cil.isIntegralType (Cilfacade.typeOf e) ->
+      let min, max = IntDomain.Size.range (Cilfacade.get_ikind typ) in
+      let within (l, u) = Z.leq min l && Z.leq u max in
+      let exact =
+        within (IntDomain.Size.range (Cilfacade.get_ikind (Cilfacade.typeOf e))) ||
+        match ask.f (Queries.EvalInt e) with
+        | `Lifted i -> GobOption.exists2 (fun l u -> within (l, u)) (IntDomain.IntDomTuple.minimal i) (IntDomain.IntDomTuple.maximal i)
+        | `Bot
+        | `Top -> false
+      in
+      if exact then strip_exact_casts ask e else exp
+    | _ -> exp
+
+  let equal_values ask e1 e2 =
+    Basetype.CilExp.equal (strip_exact_casts ask e1) (strip_exact_casts ask e2)
 
   let normalize_lval lval =
     match lval with
@@ -128,7 +197,7 @@ struct
 
   type storage =
     | Scalar of varinfo
-    | Element of varinfo * Z.t * exp (* array, length, index *)
+    | Element of varinfo * length * exp (* array, length, index *)
 
   let storage_root = function
     | Scalar v | Element (v, _, _) -> v
@@ -170,7 +239,12 @@ struct
       | None when TIDs.is_empty tids -> TIDs.empty (), st
       | current ->
         let a = match current with
-          | None -> PoolArray.make (ValueDomain.SizeDomain.of_int length) (Slot.empty ())
+          | None ->
+            let length = match length with
+              | Constant length -> ValueDomain.SizeDomain.of_int length
+              | Symbolic _ -> ValueDomain.SizeDomain.top ()
+            in
+            PoolArray.make length (Slot.empty ())
           | Some a when TIDs.is_empty tids -> a
           | Some a ->
             (* The map is sparse. A path without an array binding can join
@@ -209,7 +283,7 @@ struct
     | None, None -> st
 
   let poison_all st =
-    (Arrays.empty (), Scalars.empty (), (outstanding Fun.id st, UnsafeVars.top ()))
+    (Arrays.empty (), Scalars.empty (), (outstanding Fun.id st, UnsafeVars.top (), MustVars.empty ()))
 
   let transfer_copy ask destination source st =
     match destination, source with
@@ -273,7 +347,14 @@ struct
       | Some i, Some length -> Z.equal i (Z.pred length)
       | _ -> false
     in
-    let update a =
+    (* Whether [rhs] is the last index of the variable-length array [v], which has at least one element. *)
+    let at_symbolic_end v =
+      match strip_exact_casts ask rhs, known_length ask st v with
+      | BinOp (MinusA, e, one, _), Some length ->
+        GobOption.exists (Z.equal Z.one) (Cil.getInteger one) && equal_values ask e length
+      | _ -> false
+    in
+    let update v a =
       let a = PoolArray.move_if_affected vdask a variable move in
       let a = PoolArray.move_if_affected post_vdask a variable (fun _ -> Some 0) in
       (* For a nonuniform array, preserve all segments. In particular,
@@ -286,11 +367,13 @@ struct
         if uniform then
           PoolArray.set post_vdask (PoolArray.make length all) (Some pivot, index_value_of_eval value) all
         else PoolArray.replace_constant_pivot post_vdask a pivot
+      | _ when at_symbolic_end v -> PoolArray.partition_by_last a pivot
       | _ -> a
     in
-    with_arrays (Arrays.map update (arrays st)) st
+    with_arrays (Arrays.mapi update (arrays st)) st
 
   let invalidate_partition_variables (ask: Queries.ask) variables st =
+    let st = forget_lengths (fun v -> UnsafeVars.mem v variables) st in
     let vdask = Queries.to_value_domain_ask ask in
     let invalidate a =
       List.fold_left (fun a variable ->
@@ -334,6 +417,10 @@ struct
       | Some destination, Some source -> transfer_copy ask destination source man.local
       | _ -> overwrite_lval ask lval (poison_exp_owners rhs man.local)
     in
+    let st = match normalize_lval lval with
+      | Var variable, NoOffset -> forget_lengths (CilType.Varinfo.equal variable) st
+      | _ -> st
+    in
     match normalize_lval lval with
     | Var _, NoOffset when Arrays.is_empty (arrays st) -> st
     | Var variable, NoOffset when can_partition_by ask variable ->
@@ -341,6 +428,48 @@ struct
     | Var variable, NoOffset ->
       invalidate_partition_variables ask (UnsafeVars.singleton variable) st
     | _ -> st
+
+  (** Pairs [(e1, e2)] such that [e1 >= e2] holds if [exp] evaluates to [tv]. *)
+  let rec lower_bounds exp tv =
+    match exp with
+    | UnOp (LNot, e, _) -> lower_bounds e (not tv)
+    | BinOp ((Lt | Le), e1, e2, _) -> if tv then [(e2, e1)] else [(e1, e2)]
+    | BinOp ((Gt | Ge), e1, e2, _) -> if tv then [(e1, e2)] else [(e2, e1)]
+    | BinOp (Eq, e1, e2, _) when tv -> [(e1, e2); (e2, e1)]
+    | BinOp (Ne, e1, e2, _) when not tv -> [(e1, e2); (e2, e1)]
+    | _ -> []
+
+  (* When a loop over a variable-length array ends, its index has reached the
+     length. Intervals cannot express this, so use the loop condition. *)
+  let branch man exp tv =
+    let st = man.local in
+    if Arrays.is_empty (arrays st) || MustVars.is_empty (known_lengths st) then st
+    else
+      let ask = Analyses.ask_of_man man in
+      let bounds = List.filter (fun (e, _) -> Cil.isIntegralType (Cilfacade.typeOf e)) (lower_bounds exp tv) in
+      let update v a =
+        match known_length ask st v with
+        | Some length ->
+          List.fold_left (fun a (index, bound) ->
+              if equal_values ask bound length then
+                PoolArray.drop_covered_partition a (equal_values ask index)
+              else a
+            ) a bounds
+        | None -> a
+      in
+      with_arrays (Arrays.mapi update (arrays st)) st
+
+  (* Only called for variable-length arrays. Each execution of the declaration
+     creates a new array, so the handles in the previous one are gone. *)
+  let vdecl man v =
+    let st = man.local in
+    if is_thread_storage_root v then
+      let st = poison_var v st in
+      match symbolic_length v with
+      | Some length when trackable_length (Analyses.ask_of_man man) length && not (MustVars.is_bot (known_lengths st)) ->
+        with_known_lengths (MustVars.add v (known_lengths st)) st
+      | _ -> st
+    else st
 
   let store_spawned ask ~multiple lval tid st =
     let tids = TIDs.singleton tid in
@@ -479,9 +608,11 @@ struct
   (* A callee's local index can partition a caller's array. Forget such
      pivots when the frame ends, and before reusing varinfos in recursion. *)
   let forget_frame ask f st =
+    let locals = f.sformals @ f.slocals in
+    let is_local v = List.exists (CilType.Varinfo.equal v) locals in
+    let st = forget_lengths is_local st in
     if Arrays.is_empty (arrays st) && Scalars.is_empty (scalars st) then st
     else
-      let locals = f.sformals @ f.slocals in
       let st = List.fold_left (fun st v -> poison_var v st) st locals in
       if Arrays.is_empty (arrays st) then st
       else invalidate_partition_variables ask (UnsafeVars.of_list locals) st
