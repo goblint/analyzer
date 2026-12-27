@@ -24,7 +24,15 @@
     For variable-length arrays, the length is only known symbolically, as the
     expression in the declaration. While the variables in it keep the value
     they had there, comparing an index with the same expression tells whether
-    all elements have been covered. *)
+    all elements have been covered.
+
+    Blocks allocated by [malloc (n * sizeof (pthread_t))] are treated like
+    variable-length arrays, if the abstract block stands for a single concrete
+    one (see [ana.malloc.unique_address_count]) and its address has not been
+    made available to other threads, unknown functions or callees.
+    {!ThreadEscape} does not consider allocated blocks, so this is tracked
+    here. [calloc] is not supported, as base joins the thread IDs with the
+    initial zeros, so [EvalThread] is always unknown. *)
 
 open GoblintCil
 open Analyses
@@ -64,37 +72,43 @@ module Scalars = MapDomain.PatriciaMapBot (Basetype.Variables) (TIDs)
 module UnsafeVars = EscapeDomain.EscapedVars
 module MustVars = SetDomain.Reverse (EscapeDomain.EscapedVars)
 
+(** Allocated block for thread handles: number of elements as an expression * whether it may be accessible from elsewhere. *)
+module Block = Lattice.Prod (Lattice.Flat (Basetype.CilExp)) (BoolDomain.MayBool)
+module Blocks = MapDomain.PatriciaMapBot (Basetype.Variables) (Block)
+
 module Spec =
 struct
   include Analyses.IdentitySpec
 
   let name () = "threadJoinsPool"
 
-  module Meta = Lattice.Prod3 (TIDs) (UnsafeVars) (MustVars)
-  (** Partitioned arrays * scalar handles * (lost obligations * unsafe roots * variable-length arrays whose length is still the value of the expression in their type). *)
+  module Meta = Lattice.Prod3 (TIDs) (UnsafeVars) (Lattice.Prod (MustVars) (Blocks))
+  (** Partitioned arrays * scalar handles * (lost obligations * unsafe roots * (variable-length arrays whose length is still the value of the expression in their type * allocated blocks)). *)
   module D = Lattice.Prod3 (Arrays) (Scalars) (Meta)
   include Analyses.ValueContexts (D)
   module G = Lattice.Lift (BoolDomain.MustBool)
   module V = TIDV
   module P = IdentityP (D)
 
-  let empty_state () = (Arrays.empty (), Scalars.empty (), (TIDs.empty (), UnsafeVars.empty (), MustVars.empty ()))
+  let empty_state () = (Arrays.empty (), Scalars.empty (), (TIDs.empty (), UnsafeVars.empty (), (MustVars.empty (), Blocks.empty ())))
 
   let arrays (a, _, _) = a
   let scalars (_, s, _) = s
   let unsafe (_, _, (_, u, _)) = u
-  let known_lengths (_, _, (_, _, k)) = k
+  let known_lengths (_, _, (_, _, (k, _))) = k
+  let blocks (_, _, (_, _, (_, b))) = b
 
   let with_arrays a (_, s, m) = (a, s, m)
   let with_scalars s (a, _, m) = (a, s, m)
 
-  let with_known_lengths k (a, s, (lost, unsafe, _)) = (a, s, (lost, unsafe, k))
+  let with_known_lengths k (a, s, (lost, unsafe, (_, b))) = (a, s, (lost, unsafe, (k, b)))
+  let with_blocks b (a, s, (lost, unsafe, (k, _))) = (a, s, (lost, unsafe, (k, b)))
 
-  let add_lost tids (a, s, (lost, unsafe, known)) =
-    (a, s, (TIDs.join lost tids, unsafe, known))
+  let add_lost tids (a, s, (lost, unsafe, lengths)) =
+    (a, s, (TIDs.join lost tids, unsafe, lengths))
 
-  let add_unsafe_var v (a, s, (lost, unsafe, known)) =
-    (a, s, (lost, UnsafeVars.add v unsafe, known))
+  let add_unsafe_var v (a, s, (lost, unsafe, lengths)) =
+    (a, s, (lost, UnsafeVars.add v unsafe, lengths))
 
   let array_threads a =
     Slot.threads (PoolArray.fold_left Slot.join (Slot.bot ()) a)
@@ -147,23 +161,35 @@ struct
     | BinOp ((PlusA | MinusA | Mult), e1, e2, _) -> trackable_length ask e1 && trackable_length ask e2
     | _ -> false
 
-  (** The symbolic length of [v], if it is still the value of that expression. *)
+  (** The length of the variable-length array or allocated block [v], if it is still the value of the resulting expression.
+      An allocated block may also be shorter. *)
   let known_length ask st v =
-    match symbolic_length v with
-    | Some length when MustVars.mem v (known_lengths st) && trackable_length ask length -> Some length
+    let length =
+      match Blocks.find_opt v (blocks st) with
+      | Some (`Lifted length, _) -> Some length
+      | Some _ -> None
+      | None when MustVars.mem v (known_lengths st) -> symbolic_length v
+      | None -> None
+    in
+    match length with
+    | Some length when trackable_length ask length -> Some length
     | _ -> None
 
   let forget_lengths changed st =
+    let unchanged length = not (List.exists changed (Basetype.CilExp.get_vars length)) in
     let known = known_lengths st in
-    if MustVars.is_empty known then st
+    let st =
+      if MustVars.is_empty known then st
+      else if MustVars.is_bot known then with_known_lengths (MustVars.empty ()) st
+      else with_known_lengths (MustVars.filter (fun v -> Option.fold ~none:false ~some:unchanged (symbolic_length v)) known) st
+    in
+    if Blocks.is_empty (blocks st) then st
     else
-      let unchanged v =
-        match symbolic_length v with
-        | Some length -> not (List.exists changed (Basetype.CilExp.get_vars length))
-        | None -> false
+      let forget = function
+        | (`Lifted length, exposed) when not (unchanged length) -> (`Top, exposed)
+        | block -> block
       in
-      let known = if MustVars.is_bot known then MustVars.empty () else MustVars.filter unchanged known in
-      with_known_lengths known st
+      with_blocks (Blocks.map forget (blocks st)) st
 
   (** Remove outer casts which do not change the value, as comparisons of the resulting expressions are about mathematical integers.
       For example, [(unsigned long) i] is not [i] if [i] may be negative. *)
@@ -197,22 +223,53 @@ struct
 
   type storage =
     | Scalar of varinfo
-    | Element of varinfo * length * exp (* array, length, index *)
+    | Element of varinfo * Z.t option * exp (* array, constant length, index *)
 
   let storage_root = function
     | Scalar v | Element (v, _, _) -> v
 
-  let direct_storage ask lval =
+  let points_to_thread typ =
+    match Cil.unrollType typ with
+    | TPtr (typ, _) -> is_thread_type typ
+    | _ -> false
+
+  (** The element of an allocated block accessed by [Mem pointer], if it is known exactly. *)
+  let block_element (ask: Queries.ask) st pointer =
+    let base, index =
+      match Cil.stripCasts pointer with
+      | BinOp ((PlusPI | IndexPI), base, index, typ) when points_to_thread typ -> base, index
+      | base -> base, Cil.zero
+    in
+    if Blocks.is_empty (blocks st) || not (supported_index ask index) then None
+    else
+      let addresses = ask.f (Queries.MayPointTo base) in
+      if AD.is_top addresses then None
+      else
+        (* Dereferencing a null pointer is undefined, so ignore that a failed allocation returns it. *)
+        match AD.elements (AD.remove NullPtr addresses) with
+        | [Addr (v, offset)] when ValueDomain.Offs.cmp_zero_offset offset = `MustZero && not (ask.f (Queries.IsMultiple v)) ->
+          begin match Blocks.find_opt v (blocks st) with
+            | Some (_, false) -> Some (Element (v, None, index))
+            | _ -> None
+          end
+        | _ -> None
+
+  let direct_storage ask st lval =
     match normalize_lval lval with
     | Var v, NoOffset when is_thread_type v.vtype -> Some (Scalar v)
     | Var v, Index (index, NoOffset) when supported_index ask index ->
-      Option.map (fun length -> Element (v, length, index)) (array_info v.vtype)
+      begin match array_info v.vtype with
+        | Some (Constant length) -> Some (Element (v, Some length, index))
+        | Some (Symbolic _) -> Some (Element (v, None, index))
+        | None -> None
+      end
+    | Mem pointer, NoOffset as lval when is_thread_type (Cilfacade.typeOfLval lval) -> block_element ask st pointer
     | _ -> None
 
   (* A cast through a narrower type can change the handle. *)
-  let rec storage_of_exp ask = function
-    | Lval lval -> direct_storage ask lval
-    | CastE (_, typ, e) when Cil.typeSig typ = Cil.typeSig (Cilfacade.typeOf e) -> storage_of_exp ask e
+  let rec storage_of_exp ask st = function
+    | Lval lval -> direct_storage ask st lval
+    | CastE (_, typ, e) when Cil.typeSig typ = Cil.typeSig (Cilfacade.typeOf e) -> storage_of_exp ask st e
     | _ -> None
 
   let index_value_of_eval = function
@@ -241,8 +298,12 @@ struct
         let a = match current with
           | None ->
             let length = match length with
-              | Constant length -> ValueDomain.SizeDomain.of_int length
-              | Symbolic _ -> ValueDomain.SizeDomain.top ()
+              | Some length -> ValueDomain.SizeDomain.of_int length
+              | None ->
+                let value = Option.map (fun length -> ask.f (Queries.EvalInt length)) (known_length ask st v) in
+                match Option.bind value Queries.ID.to_int with
+                | Some length -> ValueDomain.SizeDomain.of_int length
+                | None -> ValueDomain.SizeDomain.top ()
             in
             PoolArray.make length (Slot.empty ())
           | Some a when TIDs.is_empty tids -> a
@@ -267,9 +328,10 @@ struct
   let var_is_unsafe (ask: Queries.ask) st v =
     UnsafeVars.is_top (unsafe st)
     || UnsafeVars.mem v (unsafe st)
-    || v.vglob
     || ask.f (Queries.IsMultiple v)
-    || ThreadEscape.has_escaped ask v
+    || match Blocks.find_opt v (blocks st) with
+    | Some (_, exposed) -> exposed
+    | None -> v.vglob || ThreadEscape.has_escaped ask v
 
   let is_thread_storage_root v =
     is_thread_type v.vtype || Option.is_some (array_info v.vtype)
@@ -282,8 +344,12 @@ struct
       with_scalars (Scalars.remove v (scalars st)) (add_lost tids st)
     | None, None -> st
 
+  let expose_block v st =
+    with_blocks (Blocks.add v (`Top, true) (blocks st)) (poison_var v st)
+
   let poison_all st =
-    (Arrays.empty (), Scalars.empty (), (outstanding Fun.id st, UnsafeVars.top (), MustVars.empty ()))
+    let blocks = Blocks.map (fun _ -> (`Top, true)) (blocks st) in
+    (Arrays.empty (), Scalars.empty (), (outstanding Fun.id st, UnsafeVars.top (), (MustVars.empty (), blocks)))
 
   let transfer_copy ask destination source st =
     match destination, source with
@@ -390,7 +456,9 @@ struct
     else
       let st = invalidate_partition_variables ask vars st in
       UnsafeVars.fold (fun v st ->
-          if is_thread_storage_root v then add_unsafe_var v (poison_var v st) else st
+          if is_thread_storage_root v then add_unsafe_var v (poison_var v st)
+          else if Blocks.mem v (blocks st) then expose_block v st
+          else st
         ) vars st
 
   let invalidate_addresses ask addresses st =
@@ -398,7 +466,7 @@ struct
     else invalidate_vars ask (UnsafeVars.of_list (AD.to_var_may addresses)) st
 
   let overwrite_lval (ask: Queries.ask) lval st =
-    match direct_storage ask lval, normalize_lval lval with
+    match direct_storage ask st lval, normalize_lval lval with
     | Some storage, _ -> lose_slot ask storage st
     | None, (Var v, _) -> poison_var v st
     | None, (Mem _, _) -> invalidate_addresses ask (ask.f (Queries.MayPointTo (AddrOf lval))) st
@@ -410,12 +478,52 @@ struct
       invalidate_partition_variables ask (UnsafeVars.singleton variable) st
     | _ -> st
 
+  (** Whether only the current thread and functions it calls directly with the address can access the target of [lval]. *)
+  let is_private_lval (ask: Queries.ask) lval =
+    let is_private v = not v.vglob && not (ThreadEscape.has_escaped ask v) in
+    match normalize_lval lval with
+    | Var v, _ -> is_private v
+    | Mem _, _ as lval ->
+      let addresses = ask.f (Queries.MayPointTo (AddrOf lval)) in
+      not (AD.is_top addresses) && not (AD.may_be_unknown addresses) && List.for_all is_private (AD.to_var_may addresses)
+
+  let expose_reachable_blocks (ask: Queries.ask) exp st =
+    let addresses = ask.f (Queries.ReachableFrom exp) in
+    if AD.is_top addresses then Blocks.fold (fun v _ st -> expose_block v st) (blocks st) st
+    else List.fold_left (fun st v -> if Blocks.mem v (blocks st) then expose_block v st else st) st (AD.to_var_may addresses)
+
+  (** Integers are not tracked as addresses, so expose blocks whose address is converted to one. *)
+  let expose_converted_blocks ask exp st =
+    if Blocks.is_empty (blocks st) then st
+    else
+      let converted = ref [] in
+      let visitor = object
+        inherit nopCilVisitor
+        method! vexpr = function
+          | CastE (_, typ, e) when Cil.isArithmeticType typ && Cil.isPointerType (Cilfacade.typeOf e) ->
+            converted := e :: !converted;
+            DoChildren
+          | _ -> DoChildren
+      end
+      in
+      ignore (visitCilExpr visitor exp);
+      List.fold_left (fun st e -> expose_reachable_blocks ask e st) st !converted
+
+  (** Expose blocks whose address is made available elsewhere by assigning [rhs] to [lval]. *)
+  let expose_assigned_blocks ask lval rhs st =
+    if Blocks.is_empty (blocks st) then st
+    else
+      let st = expose_converted_blocks ask rhs st in
+      if Cil.isArithmeticType (Cilfacade.typeOf rhs) || is_private_lval ask lval then st
+      else expose_reachable_blocks ask rhs st
+
   let assign man lval rhs =
     let ask = Analyses.ask_of_man man in
+    let st = expose_assigned_blocks ask lval rhs man.local in
     let st =
-      match direct_storage ask lval, storage_of_exp ask rhs with
-      | Some destination, Some source -> transfer_copy ask destination source man.local
-      | _ -> overwrite_lval ask lval (poison_exp_owners rhs man.local)
+      match direct_storage ask st lval, storage_of_exp ask st rhs with
+      | Some destination, Some source -> transfer_copy ask destination source st
+      | _ -> overwrite_lval ask lval (poison_exp_owners rhs st)
     in
     let st = match normalize_lval lval with
       | Var variable, NoOffset -> forget_lengths (CilType.Varinfo.equal variable) st
@@ -443,7 +551,7 @@ struct
      length. Intervals cannot express this, so use the loop condition. *)
   let branch man exp tv =
     let st = man.local in
-    if Arrays.is_empty (arrays st) || MustVars.is_empty (known_lengths st) then st
+    if Arrays.is_empty (arrays st) || MustVars.is_empty (known_lengths st) && Blocks.is_empty (blocks st) then st
     else
       let ask = Analyses.ask_of_man man in
       let bounds = List.filter (fun (e, _) -> Cil.isIntegralType (Cilfacade.typeOf e)) (lower_bounds exp tv) in
@@ -471,9 +579,51 @@ struct
       | _ -> st
     else st
 
+  (** The number [n] of handles in an allocation of size [n * sizeof (pthread_t)]. *)
+  let allocated_handles size =
+    let is_thread_size = function
+      | SizeOf typ -> is_thread_type typ
+      | SizeOfE e -> is_thread_type (Cilfacade.typeOf e)
+      | _ -> false
+    in
+    match size with
+    | BinOp (Mult, count, size, _) when is_thread_size size -> Some count
+    | BinOp (Mult, size, count, _) when is_thread_size size -> Some count
+    | size when is_thread_size size -> Some Cil.one
+    | _ -> None
+
+  (* If a negative [n] is converted to [size_t], the allocation would need
+     almost the entire address space. It fails, so there are no elements and
+     [n] itself may be used as the length. This does not hold for [long], for
+     which the multiplication can wrap around to a small size. *)
+  let strip_size_cast count =
+    match count with
+    | CastE (_, typ, e) when Cil.isIntegralType (Cilfacade.typeOf e) && Cilfacade.get_ikind typ = !kindOfSizeOf ->
+      let range ik = IntDomain.Size.range ik in
+      if Z.geq (fst (range (Cilfacade.get_ikind (Cilfacade.typeOf e)))) (fst (range IInt)) && Z.gt (snd (range !kindOfSizeOf)) (snd (range IUInt)) then e
+      else count
+    | _ -> count
+
+  (* If the multiplication overflows, there are fewer elements than [count].
+     This is fine, as the length is only used to conclude that an index is
+     past the end. *)
+  let allocate_block man lval count st =
+    let ask = Analyses.ask_of_man man in
+    let count = strip_size_cast count in
+    let in_wrapper =
+      (* Different allocations in a wrapper share an abstract block. *)
+      List.mem (Node.find_fundec man.node).svar.vname (GobConfig.get_string_list "ana.malloc.wrappers")
+    in
+    match ask.f (Queries.AllocVar Heap) with
+    | `Lifted v when Blocks.mem v (blocks st) && ask.f (Queries.IsMultiple v) -> expose_block v st
+    | `Lifted v when not in_wrapper && not (ask.f (Queries.IsMultiple v)) ->
+      let length = if trackable_length ask count then `Lifted count else `Top in
+      with_blocks (Blocks.add v (length, not (is_private_lval ask lval)) (blocks st)) (poison_var v st)
+    | _ -> st
+
   let store_spawned ask ~multiple lval tid st =
     let tids = TIDs.singleton tid in
-    match Option.bind lval (direct_storage ask) with
+    match Option.bind lval (direct_storage ask st) with
     | Some storage when not multiple && not (var_is_unsafe ask st (storage_root storage)) ->
       overwrite_slot ask storage tids st
     | _ ->
@@ -489,7 +639,7 @@ struct
     | `Top -> add_lost (TIDs.top ()) man.local
 
   let join_direct (ask: Queries.ask) id st =
-    match storage_of_exp ask id with
+    match storage_of_exp ask st id with
     | None -> poison_exp_owners id st
     | Some storage ->
       let live, st = replace_slot ask storage (TIDs.empty ()) st in
@@ -508,6 +658,7 @@ struct
 
   let invalidate_arguments ask args st =
     let st = List.fold_left (fun st exp -> poison_exp_owners exp st) st args in
+    let st = List.fold_left (fun st exp -> expose_converted_blocks ask exp st) st args in
     invalidate_reachable ask args st
 
   let created_with_nondefault_attributes (ask: Queries.ask) args =
@@ -574,7 +725,7 @@ struct
 
   let lose_detached_owner (ask: Queries.ask) id st =
     let st = add_lost (ask.f (Queries.EvalThread id)) st in
-    match storage_of_exp ask id with
+    match storage_of_exp ask st id with
     | Some owner -> lose_slot ask owner st
     | None -> poison_exp_owners id st
 
@@ -589,6 +740,7 @@ struct
       invalidate_result st
     | ThreadCreate {arg; _}, _ ->
       let st = if created_with_nondefault_attributes ask args then add_lost (TIDs.top ()) man.local else man.local in
+      let st = expose_converted_blocks ask arg st in
       let st = invalidate_reachable ask [arg] st in
       invalidate_result st
     | ThreadExit _, _ ->
@@ -603,6 +755,12 @@ struct
     | _, "pthread_cancel" ->
       (* The thread remains joinable, so its owner keeps the obligation. See [tid_exited_cleanly]. *)
       invalidate_result man.local
+    | Malloc size, _ ->
+      let st = invalidate_arguments ask args (invalidate_result man.local) in
+      begin match lval, allocated_handles size with
+        | Some lval, Some count -> allocate_block man lval count st
+        | _ -> st
+      end
     | _, _ -> invalidate_arguments ask args (invalidate_result man.local)
 
   (* A callee's local index can partition a caller's array. Forget such
@@ -620,7 +778,8 @@ struct
   let return man exp f =
     let ask = Analyses.ask_of_man man in
     if ThreadReturn.is_current ask then record_thread_exit man;
-    forget_frame ask f man.local
+    let st = Option.fold ~none:man.local ~some:(fun exp -> expose_converted_blocks ask exp man.local) exp in
+    forget_frame ask f st
 
   let sync man _ =
     let ask = Analyses.ask_of_man man in
@@ -636,7 +795,14 @@ struct
 
   let combine_assign man lval fexp f args fc au f_ask =
     match lval with
-    | Some lval -> invalidate_lval (Analyses.ask_of_man man) lval man.local
+    | Some lval ->
+      let ask = Analyses.ask_of_man man in
+      let st = man.local in
+      let st =
+        if Blocks.is_empty (blocks st) || is_private_lval ask lval then st
+        else expose_reachable_blocks f_ask (Lval (ReturnUtil.return_lval ())) st
+      in
+      invalidate_lval ask lval st
     | None -> man.local
 
   let event man event oman =
