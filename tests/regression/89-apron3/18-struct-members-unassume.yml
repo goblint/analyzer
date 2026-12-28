@@ -1,0 +1,24 @@
+- entry_type: invariant_set
+  metadata:
+    format_version: "2.0"
+    uuid: 5d0a1c0e-6f0b-4c58-9d6d-2f1f0a7f3a18
+    creation_time: 2026-12-28T12:00:00Z
+    producer:
+      name: Goblint
+      version: unknown
+    task:
+      input_files:
+      - 18-struct-members-unassume.c
+      input_file_hashes: {}
+      data_model: LP64
+      language: C
+  content:
+  - invariant:
+      type: loop_invariant
+      location:
+        file_name: 18-struct-members-unassume.c
+        line: 9
+        column: 3
+        function: main
+      value: 100LL - (long long )s.i >= 0LL
+      format: c_expression

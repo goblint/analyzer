@@ -1,59 +1,37 @@
 // SKIP PARAM: --set ana.activated[+] affeq --set sem.int.signed_overflow assume_none
+// Affine equalities between more than two struct members.
 #include <goblint.h>
-
-struct inner { int a; int b; };
-struct pair { int x; int y; struct inner in; };
-
-struct pair shift(struct pair p, int d) {
-  __goblint_check(p.y == p.x + 1);
-  p.x = p.x + d;
-  p.y = p.y + d;
-  return p;
-}
-
-// same variable name and type as in main, must not be confused
-int other(int n) {
-  struct pair s;
-  s.x = n;
-  s.y = n + 7;
-  __goblint_check(s.y == s.x + 7);
-  return s.y;
-}
+struct vec { int x; int y; };
+struct state { struct vec pos; struct vec vel; int sum; };
 
 int main() {
-  int n, r, i;
-  struct pair s, t;
-  if (n < -1000 || n > 1000)
-    return 0;
+  int a, b, c, i;
+  struct state s, t;
+  s.pos.x = a;
+  s.pos.y = b;
+  s.vel.x = 2;
+  s.vel.y = 3;
+  s.sum = 2 * s.pos.x + 3 * s.pos.y + c;
+  __goblint_check(s.sum - 2 * a - 3 * b == c);
 
-  // members and scalars
-  s.x = n;
-  s.y = s.x + 1;
-  s.in.a = n + 2;
-  s.in.b = s.in.a + 3;
-  __goblint_check(s.y == n + 1);
-  __goblint_check(s.in.b == s.x + 5);
-
-  // struct assignment, also of nested struct
+  // relation is preserved by copying
   t = s;
-  __goblint_check(t.x == s.x);
-  __goblint_check(t.in.b == s.y + 4);
-  s.x = 0;
-  __goblint_check(t.x == n);
-  s.in = t.in;
-  __goblint_check(s.in.a == n + 2);
+  s.sum = 0;
+  __goblint_check(t.sum == 2 * t.pos.x + 3 * t.pos.y + c);
 
-  // other function with equally named local
-  r = other(n);
-  __goblint_check(r == n + 7); //TODO
-  __goblint_check(s.y == n + 1);
+  // loop invariant between members
+  s = t;
+  for (i = 0; i < 100; i++) {
+    s.pos.x += 3;
+    s.pos.y -= 2;
+    __goblint_check(s.sum == 2 * s.pos.x + 3 * s.pos.y + c);
+  }
+  __goblint_check(3 * (s.pos.y - b) == -2 * (s.pos.x - a));
 
-  // pass and return by value
-  s = shift(t, 10);
-  __goblint_check(t.y == t.x + 1);
-  __goblint_check(s.y == s.x + 1);
-  __goblint_check(s.x == t.x + 10); //TODO
-  __goblint_check(s.in.a == t.in.a); //TODO
-
+  // nested struct assignment only affects its members
+  s.pos = t.vel;
+  __goblint_check(s.pos.x == 2);
+  __goblint_check(s.sum == 2 * a + 3 * b + c);
+  __goblint_check(s.sum == 2 * s.pos.x + 3 * s.pos.y + c); //UNKNOWN!
   return 0;
 }
