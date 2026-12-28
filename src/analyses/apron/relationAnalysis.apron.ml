@@ -436,35 +436,26 @@ struct
   let return man e f =
     let st = man.local in
     let ask = ask_of_man man in
+    let assign_return rel e off =
+      match Scalarization.exp_at_offset e off with
+      | Some e ->
+        assign_from_globals_wrapper ask man.global {st with rel} e (fun rel' e' ->
+            RD.assign_exp ask rel' (RV.return off) e' (no_overflow ask e)
+          )
+      | None -> rel
+    in
     let new_rel =
-      if RD.Tracked.type_tracked (Cilfacade.fundec_return_type f) then
-        let rel' = RD.add_vars st.rel [RV.return] in
+      match Scalarize.value_offsets (Cilfacade.fundec_return_type f) with
+      | [] -> RD.copy st.rel
+      | offs ->
+        let rel' = RD.add_vars st.rel (List.map RV.return offs) in
         Option.map_default (fun e ->
-            assign_from_globals_wrapper ask man.global {st with rel = rel'} e (fun rel' e' ->
-                RD.assign_exp ask rel' RV.return e' (no_overflow ask e)
-              )
+            let copies = Scalarize.members_of_exps (List.map (fun off -> (RV.return off, Scalarization.exp_at_offset e off)) offs) in
+            match Option.bind copies (copy_members rel') with
+            | Some rel' -> rel'
+            | None -> List.fold_left (fun rel' off -> assign_return rel' e off) rel' offs
           ) rel' e
-        (* default value rel' leaves V.return unconstrained *)
-      else (
-        match Scalarize.member_offsets (Cilfacade.fundec_return_type f) with
-        | [] -> RD.copy st.rel
-        | offs ->
-          let rel' = RD.add_vars st.rel (List.map RV.return_member offs) in
-          match e with
-          | Some (Lval lv) ->
-            let assigns = List.map (fun off -> (RV.return_member off, Some (Lval (addOffsetLval off lv)))) offs in
-            begin match Option.bind (Scalarize.members_of_exps assigns) (copy_members rel') with
-              | Some rel' -> rel'
-              | None ->
-                List.fold_left (fun rel' off ->
-                    let e = Lval (addOffsetLval off lv) in
-                    assign_from_globals_wrapper ask man.global {st with rel = rel'} e (fun rel' e' ->
-                        RD.assign_exp ask rel' (RV.return_member off) e' (no_overflow ask e)
-                      )
-                  ) rel' offs
-            end
-          | _ -> rel' (* leaves members unconstrained *)
-      )
+        (* default value rel' leaves return variables unconstrained *)
     in
     let local_vars =
       Scalarize.scalar_vars (f.sformals @ f.slocals)
@@ -535,37 +526,28 @@ struct
 
   let combine_assign man r fe f args fc fun_st (f_ask : Queries.ask) =
     let unify_st = man.local in
-    if RD.Tracked.type_tracked (Cilfacade.fundec_return_type f) then
-      let unify_st' = Option.map_default (fun lv ->
-          let ask = ask_of_man man in
-          assign_to_global_wrapper ask man.global man.sideg unify_st lv (fun st v ->
-              let rel = RD.assign_var st.rel (RV.local v) RV.return in
-              assert_type_bounds ask rel v (* TODO: should be done in return instead *)
-            )
-        ) unify_st r
-      in
-      RD.remove_vars_with unify_st'.rel [RV.return]; (* mutates! *)
-      unify_st'
-    else (
-      match Scalarize.member_offsets (Cilfacade.fundec_return_type f) with
-      | [] -> unify_st
-      | offs ->
-        let ask = ask_of_man man in
-        let assign_member lv st off =
-          assign_to_global_wrapper ask man.global man.sideg st (addOffsetLval off lv) (fun st v ->
-              let rel = RD.assign_var st.rel (RV.local v) (RV.return_member off) in
-              assert_type_bounds ask rel v
-            )
-        in
-        let unify_st' = Option.map_default (fun lv ->
-            match Scalarization.is_same_struct (Cilfacade.typeOfLval lv) (Cilfacade.fundec_return_type f) with
-            | true -> List.fold_left (assign_member lv) unify_st offs
-            | false (* incompatible function pointer *)
-            | exception Cilfacade.TypeOfError _ -> invalidate_one ask man unify_st lv
-          ) unify_st r
-        in
-        {unify_st' with rel = RD.remove_vars unify_st'.rel (List.map RV.return_member offs)}
-    )
+    let ask = ask_of_man man in
+    let return_type = Cilfacade.fundec_return_type f in
+    let offs = Scalarize.value_offsets return_type in
+    let is_compatible lv =
+      try offs <> [] && Scalarization.compatible_types (Cilfacade.typeOfLval lv) return_type
+      with Cilfacade.TypeOfError _ -> false
+    in
+    let assign_return lv st off =
+      assign_to_global_wrapper ask man.global man.sideg st (addOffsetLval off lv) (fun st v ->
+          let rel = RD.assign_var st.rel (RV.local v) (RV.return off) in
+          assert_type_bounds ask rel v (* TODO: should be done in return instead *)
+        )
+    in
+    let unify_st' = Option.map_default (fun lv ->
+        if is_compatible lv then
+          List.fold_left (assign_return lv) unify_st offs
+        else (* return value isn't tracked or call via incompatible function pointer *)
+          invalidate_one ask man unify_st lv
+      ) unify_st r
+    in
+    RD.remove_vars_with unify_st'.rel (List.map RV.return offs); (* mutates! *)
+    unify_st'
 
 
   (* Give the set of reachables from argument. *)

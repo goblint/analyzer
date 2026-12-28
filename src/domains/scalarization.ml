@@ -97,15 +97,29 @@ let unscalarize_ask (ask: Queries.ask): Queries.ask =
   in
   {f}
 
-let is_same_struct t1 t2 =
+(** Whether assigning between the types is possible without reinterpreting structs. *)
+let compatible_types t1 t2 =
   match unrollType t1, unrollType t2 with
   | TComp (c1, _), TComp (c2, _) -> CilType.Compinfo.equal c1 c2
-  | _, _ -> false
+  | TComp _, _
+  | _, TComp _ -> false
+  | _, _ -> true
+
+(** Expression for the part of the value at the offset, if possible. *)
+let exp_at_offset e off =
+  match off, e with
+  | NoOffset, _ -> Some e
+  | _, Lval lval -> Some (Lval (addOffsetLval off lval))
+  | _, _ -> None
 
 module type S =
 sig
   val member_offsets: typ -> offset list
   (** Offsets of all scalarizable members of a struct type. Empty for other types. *)
+
+  val value_offsets: typ -> offset list
+  (** Offsets of all scalars which a value of the type consists of:
+      just {!GoblintCil.NoOffset} for tracked types and {!member_offsets} for others. *)
 
   val scalar_vars: varinfo list -> varinfo list
   (** Tracked variables corresponding to declared variables:
@@ -165,6 +179,12 @@ struct
     )
     else
       []
+
+  let value_offsets typ =
+    if Tracked.type_tracked typ then
+      [NoOffset]
+    else
+      member_offsets typ
 
   let is_scalarizable v =
     not v.vglob && not v.vaddrof && member_offsets v.vtype <> []
@@ -247,14 +267,10 @@ struct
     match split_offsets lval with
     | [] -> [(lval, Some e)]
     | offs ->
-      let same_type e_lval =
-        try is_same_struct (Cilfacade.typeOfLval lval) (Cilfacade.typeOfLval e_lval)
+      let is_compatible =
+        try compatible_types (Cilfacade.typeOfLval lval) (Cilfacade.typeOf e)
         with Cilfacade.TypeOfError _ -> false
       in
-      let member_exp off =
-        match e with
-        | Lval e_lval when same_type e_lval -> Some (Lval (addOffsetLval off e_lval))
-        | _ -> None
-      in
+      let member_exp off = if is_compatible then exp_at_offset e off else None in
       List.map (fun off -> (addOffsetLval off lval, member_exp off)) offs
 end

@@ -17,8 +17,7 @@ struct
   type t =
     | Local of varinfo (** Var for function local variable (or formal argument). *)
     | Arg of varinfo (** Var for function formal argument entry value. *)
-    | Return (** Var for function return value. *)
-    | ReturnMember of offset (** Var for member of function return value of struct type. *)
+    | Return of offset (** Var for function return value, or its member if the offset is non-empty. *)
     | Global of varinfo
 
   let var_name = function
@@ -26,8 +25,7 @@ struct
       (* Used to distinguish locals of different functions that share the same name, not needed for base, as we use varinfos directly there *)
       x.vname ^ "#" ^ string_of_int x.vid
     | Arg x -> x.vname ^ "#" ^ string_of_int x.vid ^ "#arg"
-    | Return -> "#ret"
-    | ReturnMember off -> "#ret" ^ CilType.Offset.show off
+    | Return off -> "#ret" ^ CilType.Offset.show off
     | Global g -> g.vname
 end
 
@@ -57,8 +55,7 @@ sig
   val find_metadata: t -> VM.t Option.t
   val local: varinfo -> t
   val arg: varinfo -> t
-  val return: t
-  val return_member: offset -> t
+  val return: offset -> t
   val global: varinfo -> t
   include RelationCil.RV with type t := t
 end
@@ -75,8 +72,7 @@ struct
 
   let local x = make_var (Local x)
   let arg x = make_var (Arg x)
-  let return = make_var Return
-  let return_member off = make_var (ReturnMember off)
+  let return off = make_var (Return off)
   let global g = make_var (Global g)
   let pretty = Var.pretty
 
