@@ -183,6 +183,11 @@ module MallocWrapper = struct
                             )
         | None -> false
       end
+    | Q.IsUniqueInThread v ->
+      begin match NodeVarinfoMap.from_varinfo v with
+        | Some (`Lifted _, _, c) -> not (UniqueCount.is_top c)
+        | _ -> false
+      end
     | _ -> Queries.Result.top q
 
   type marshal = NodeVarinfoMap.marshal

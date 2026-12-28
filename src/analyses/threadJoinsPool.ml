@@ -40,6 +40,12 @@
     made available to unknown functions. {!ThreadEscape} does not consider
     allocated blocks, so whether other threads can access them is tracked here.
 
+    If a thread is not unique, the abstract block stands for one concrete block per
+    thread with this ID. As the state describes a single such thread, it can still
+    track its own block. For this, no pointer may lead to the block of another
+    one of these threads, so none of them may ever make its block accessible to
+    other threads. This is collected flow-insensitively.
+
     Functions can create and join threads in the storage of their callers. The
     state is about the variables of all frames, and pointers are resolved using
     the points-to information of base. Therefore, the state is just passed to
@@ -120,7 +126,7 @@ end
 (** Allocated block for thread handles: type of its elements * who may access it.
 
     Handles in a block are only tracked while all of the following hold:
-    - The abstract block stands for a single concrete one, i.e. not [IsMultiple]. Otherwise, writing a handle would not overwrite the previous one.
+    - The abstract block stands for a single concrete one, at least among those the current thread can access, see [is_multiple]. Otherwise, writing a handle would not overwrite the previous one.
     - Its exposure is not unknown. Every transfer function which makes the address available elsewhere must call [share_var] or [expose_block].
     - It is accessed as an array of the type it has been allocated for.
 
@@ -159,10 +165,11 @@ struct
 
   module V =
   struct
-    include Printable.Either (ThreadIdDomain.Thread) (Printable.Option (CilType.Varinfo) (struct let name = "unknown address" end))
+    include Printable.Either3 (ThreadIdDomain.Thread) (CilType.Varinfo) (Printable.Option (CilType.Varinfo) (struct let name = "unknown address" end))
     include StdV
     let name () = "threadJoinsPool"
     let thread tid = `Left tid
+    let shared v = `Middle v (** Threads which make their instance of an allocated block accessible to other threads, as writes without offset. *)
     let written v = `Right (Some v) (** Writes to a variable which may be accessible to several threads. *)
     let written_unknown = `Right None (** Writes through unknown pointers. *)
     let executed f = `Right (Some f.svar) (** Threads executing a function, as writes without offset. *)
@@ -400,6 +407,15 @@ struct
     let typ = if ask.f (Queries.IsAllocVar v) then None else Some (Cil.unrollType v.vtype) in
     if is_within typ offset then Offset.Unit.of_offs offset else `NoOffset
 
+  (** Whether [v] may stand for several objects which the current thread can access.
+      A private block which each thread allocates once is the one of the current thread.
+      Blocks which other threads with the same ID may have made accessible are not private, see [sync]. *)
+  let is_multiple (ask: Queries.ask) st v =
+    ask.f (Queries.IsMultiple v) &&
+    match Blocks.find_opt v (blocks st) with
+    | Some (_, exposure) when exposure = Exposure.private_ -> not (ask.f (Queries.IsUniqueInThread v))
+    | _ -> true
+
   (** The only object a pointer to [typ] may point to, as variable and offset, if [index] is added to [pointer].
       Only offsets with zero indices are used from base, because it does not account for the pointer type in pointer arithmetic. *)
   let pointed_object (ask: Queries.ask) st pointer index typ =
@@ -429,7 +445,7 @@ struct
     else
       (* Dereferencing a null pointer is undefined, so ignore that a failed allocation returns it. *)
       match AD.elements (AD.remove NullPtr addresses) with
-      | [Addr (v, offset)] when not (ask.f (Queries.IsMultiple v)) ->
+      | [Addr (v, offset)] when not (is_multiple ask st v) ->
         let offset = match offset with
           | `Field _ when Blocks.mem v (blocks st) -> `Index (ValueDomain.IndexDomain.of_int Z.zero, offset) (* see [normalize_offset] *)
           | _ -> offset
@@ -550,6 +566,19 @@ struct
   let record_write man var offset =
     man.sideg var (`Lifted2 (Writes.singleton (offset, man.ask Queries.CurrentThreadId)))
 
+  (** Whether [v] stands for one block per thread with the ID of the allocating one. *)
+  let is_unique_per_instance (ask: Queries.ask) v =
+    ask.f (Queries.IsMultiple v) && ask.f (Queries.IsUniqueInThread v)
+
+  (** Other threads with the same ID must not track their instance of [v] either. *)
+  let record_shared man v =
+    if is_unique_per_instance (Analyses.ask_of_man man) v then record_write man (V.shared v) `NoOffset
+
+  let record_shared_blocks man st =
+    Blocks.iter (fun v (_, exposure) ->
+        if exposure <> Exposure.private_ then record_shared man v
+      ) (blocks st)
+
   (** For writes which are not reported as [Events.Access]. *)
   let record_unknown_write man =
     if ThreadFlag.has_ever_been_multi (Analyses.ask_of_man man) then record_write man V.written_unknown `NoOffset
@@ -605,7 +634,7 @@ struct
     let (v, _) as mval = storage_mval storage in
     UnsafeVars.is_top (unsafe st)
     || UnsafeVars.mem v (unsafe st)
-    || ask.f (Queries.IsMultiple v)
+    || is_multiple ask st v
     || GobOption.exists (fun (_, exposure) -> exposure = Exposure.unknown) (Blocks.find_opt v (blocks st))
     || not (is_private ask st v || is_only_writer man st mval)
 
@@ -999,13 +1028,20 @@ struct
     let ask = Analyses.ask_of_man man in
     match ask.f (Queries.AllocVar location) with
     | `Lifted v when Blocks.mem v (blocks st) && ask.f (Queries.IsMultiple v) -> expose_block v st
-    | `Lifted v when not (ask.f (Queries.IsMultiple v)) ->
+    | `Lifted v when not (ask.f (Queries.IsMultiple v)) || ask.f (Queries.IsUniqueInThread v) ->
       let counts = LengthExps.union (length_exps ask count) (length_exps ask (strip_size_cast count)) in
       poison_var v st
       |> with_blocks (Blocks.add v (`Lifted typ, if is_private_lval ask st lval then Exposure.private_ else Exposure.shared) (blocks st))
       |> with_lengths (Lengths.add v counts (lengths st))
       |> invalidate_lval ask lval (* may overwrite an integer in [count] *)
     | _ -> st
+
+  (** Allocation of a block whose handles are not tracked. Then it is also not tracked who can access it. *)
+  let allocate_untracked_block man location =
+    match man.ask (Queries.AllocVar location) with
+    | `Lifted v -> record_shared man v
+    | `Bot
+    | `Top -> ()
 
   let store_spawned man ~multiple lval tid st =
     let ask = Analyses.ask_of_man man in
@@ -1047,6 +1083,18 @@ struct
           invalidate_addresses ask (ask.f (Queries.ReachableFrom arg)) st
       ) st args
 
+  (** For [args] into which the result of a library function may point.
+      An unknown pointer in them is ignored: the result is unknown as well, and has the same effects as a copy of the pointer.
+      E.g. writing through it gives up everything at that point. *)
+  let invalidate_returned man lval args st =
+    let ask = Analyses.ask_of_man man in
+    List.fold_left (fun st arg ->
+        if Cil.isArithmeticType (Cilfacade.typeOf arg) then st
+        else
+          let st = invalidate_addresses ask (AD.remove UnknownPtr (ask.f (Queries.ReachableFrom arg))) st in
+          if is_private_lval ask st lval then st else share_reachable_blocks man ask arg st
+      ) st args
+
   let invalidate_all_arguments ask args st =
     let st = List.fold_left (fun st exp -> poison_exp_owners exp st) st args in
     let st = List.fold_left (fun st exp -> expose_converted_blocks ask exp st) st args in
@@ -1069,12 +1117,15 @@ struct
       | TPtr (typ, _) | TArray (typ, _, _) -> not (Cil.isArithmeticType typ)
       | _ -> true
     in
-    let returns_address = GobOption.exists (fun lval -> not (Cil.isArithmeticType (Cilfacade.typeOfLval lval))) lval in
     let kept =
-      if returns_address || find_all Spawn <> [] then args
+      if find_all Spawn <> [] then args
       else List.filter may_contain_address (find_all Read)
     in
     let st = invalidate_reachable ask (find Write true @ find_all Free @ kept) st in
+    let st = match lval with
+      | Some lval when not (Cil.isArithmeticType (Cilfacade.typeOfLval lval)) -> invalidate_returned man lval args st
+      | _ -> st
+    in
     if List.mem LibraryDesc.InvalidateGlobals desc.attrs then (
       record_unknown_write man;
       (* Everything which is not private may be reachable from globals. *)
@@ -1169,6 +1220,23 @@ struct
     | Some owner -> lose_slot ask owner st
     | None -> poison_exp_owners id st
 
+  (** The block which is freed by [free pointer], if it is known exactly. *)
+  let freed_block (ask: Queries.ask) st pointer =
+    let addresses = ask.f (Queries.MayPointTo pointer) in
+    if AD.is_top addresses then None
+    else
+      match AD.elements (AD.remove NullPtr addresses) with
+      | [Addr (v, _)] when Blocks.mem v (blocks st) -> Some v
+      | _ -> None
+
+  (** The current thread returns [exp], which another thread may get from [pthread_join]. *)
+  let return_from_thread man exp =
+    record_thread_exit man;
+    let ask = Analyses.ask_of_man man in
+    let st = share_reachable_blocks man ask exp (expose_converted_blocks ask exp man.local) in
+    record_shared_blocks man st;
+    st
+
   let special man lval f args =
     let ask = Analyses.ask_of_man man in
     let desc = LibraryFunctions.find f in
@@ -1184,9 +1252,8 @@ struct
     | ThreadCreate {arg; _}, _ ->
       let st = if created_with_nondefault_attributes ask args then add_lost (TIDs.top ()) man.local else man.local in
       invalidate_result (share_with_thread man arg st)
-    | ThreadExit _, _ ->
-      record_thread_exit man;
-      man.local
+    | ThreadExit {ret_val}, _ ->
+      return_from_thread man ret_val
     | _, "pthread_detach" ->
       let st = begin match args with
         | id :: _ -> lose_detached_owner ask id man.local
@@ -1202,7 +1269,19 @@ struct
       let st = invalidate_arguments (invalidate_result man.local) in
       begin match lval, allocated_elements allocation with
         | Some lval, Some elements -> allocate_block man location lval elements st
-        | _ -> st
+        | Some _, None -> allocate_untracked_block man location; st
+        | None, _ -> st
+      end
+    | Realloc _, _ ->
+      allocate_untracked_block man Heap;
+      invalidate_arguments (invalidate_result man.local)
+    | Free pointer, _ ->
+      begin match freed_block ask man.local pointer with
+        | Some v ->
+          (* Nothing gets the address, and what the block points to is not freed. *)
+          let st = forget_written_lengths ask v `NoOffset (poison_var v (poison_exp_owners pointer man.local)) in
+          with_blocks (Blocks.remove v (blocks st)) st
+        | None -> invalidate_arguments (invalidate_result man.local)
       end
     | Globalize _, _ -> invalidate_all_arguments ask args man.local
     | _, _ -> invalidate_arguments (invalidate_result man.local)
@@ -1227,13 +1306,25 @@ struct
 
   let return man exp f =
     let ask = Analyses.ask_of_man man in
-    if ThreadReturn.is_current ask then record_thread_exit man;
-    let st = Option.fold ~none:man.local ~some:(fun exp -> expose_converted_blocks ask exp man.local) exp in
+    let is_thread_return = ThreadReturn.is_current ask in
+    let st = match exp with
+      | Some exp when is_thread_return -> return_from_thread man exp
+      | Some exp -> expose_converted_blocks ask exp man.local
+      | None ->
+        if is_thread_return then record_thread_exit man;
+        man.local
+    in
     forget_frame ask f st
 
   let sync man _ =
     let ask = Analyses.ask_of_man man in
-    with_arrays (Arrays.map (normalize_array_bounds ask) (arrays man.local)) man.local
+    record_shared_blocks man man.local;
+    let expose_if_shared v (_, exposure) st =
+      if exposure = Exposure.private_ && is_unique_per_instance ask v && not (Writes.is_empty (G.writes (man.global (V.shared v)))) then expose_block v st
+      else st
+    in
+    let st = Blocks.fold expose_if_shared (blocks man.local) man.local in
+    with_arrays (Arrays.map (normalize_array_bounds ask) (arrays st)) st
 
   let body man f =
     if List.exists (fun v -> contains_handles v.vtype) (f.sformals @ f.slocals) then
