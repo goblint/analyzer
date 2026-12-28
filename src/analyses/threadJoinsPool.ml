@@ -441,7 +441,13 @@ struct
     if Arrays.is_empty (arrays st) || MustVars.is_empty (known_lengths st) then st
     else
       let ask = Analyses.ask_of_man man in
-      let bounds = List.filter (fun (e, _) -> Cil.isIntegralType (Cilfacade.typeOf e)) (lower_bounds exp tv) in
+      (* [exp] may be from [Events.SplitBranch] and contain allocated blocks, whose types need not match their offsets. *)
+      let is_integral e =
+        match Cilfacade.typeOf e with
+        | typ -> Cil.isIntegralType typ
+        | exception Cilfacade.TypeOfError _ -> false
+      in
+      let bounds = List.filter (fun (e, _) -> is_integral e) (lower_bounds exp tv) in
       let update v a =
         match known_length ask st v with
         | Some length ->
