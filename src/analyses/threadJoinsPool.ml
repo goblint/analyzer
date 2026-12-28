@@ -104,18 +104,13 @@ struct
     let tids = Scalars.fold (fun _ -> TIDs.join) scalars lost in
     Arrays.fold (fun _ a acc -> TIDs.join acc (array_threads (normalize a))) arrays tids
 
-  let rec is_thread_type = function
-    | TNamed ({tname = "pthread_t"; _}, _) -> true
-    | TNamed ({ttype; _}, _) -> is_thread_type ttype
-    | _ -> false
-
   type length =
     | Constant of Z.t
     | Symbolic of exp (** Length of a variable-length array, evaluated at its declaration. *)
 
   let array_info typ =
     match Cil.unrollType typ with
-    | TArray (element, Some length, _) when is_thread_type element ->
+    | TArray (element, Some length, _) when ValueDomain.Compound.is_thread_type element ->
       begin match Cil.getInteger (Cil.constFold true length) with
         | Some length -> Some (Constant length)
         | None -> Some (Symbolic length)
@@ -205,7 +200,7 @@ struct
 
   let direct_storage ask lval =
     match normalize_lval lval with
-    | Var v, NoOffset when is_thread_type v.vtype -> Some (Scalar v)
+    | Var v, NoOffset when ValueDomain.Compound.is_thread_type v.vtype -> Some (Scalar v)
     | Var v, Index (index, NoOffset) when supported_index ask index ->
       Option.map (fun length -> Element (v, length, index)) (array_info v.vtype)
     | _ -> None
@@ -273,7 +268,7 @@ struct
     || ThreadEscape.has_escaped ask v
 
   let is_thread_storage_root v =
-    is_thread_type v.vtype || Option.is_some (array_info v.vtype)
+    ValueDomain.Compound.is_thread_type v.vtype || Option.is_some (array_info v.vtype)
 
   let poison_var v st =
     match Arrays.find_opt v (arrays st), Scalars.find_opt v (scalars st) with
