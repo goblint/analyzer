@@ -146,13 +146,8 @@ struct
     let tids = Scalars.fold (fun _ -> TIDs.join) scalars lost in
     Arrays.fold (fun _ a acc -> TIDs.join acc (array_threads (normalize a))) arrays tids
 
-  let rec is_thread_type = function
-    | TNamed ({tname = "pthread_t"; _}, _) -> true
-    | TNamed ({ttype; _}, _) -> is_thread_type ttype
-    | _ -> false
-
   let rec contains_handles typ =
-    is_thread_type typ ||
+    ValueDomain.Compound.is_thread_type typ ||
     match Cil.unrollType typ with
     | TArray (typ, _, _) -> contains_handles typ
     | TComp (comp, _) -> List.exists (fun f -> contains_handles f.ftype) comp.cfields
@@ -172,7 +167,7 @@ struct
      another thread or an unknown function. Then [ids[i]] need not be the same
      slot, although [i] is syntactically equal to itself. *)
   let can_partition_by ask v =
-    not v.vglob && Cil.isIntegralType v.vtype && not (is_thread_type v.vtype) && not (BaseUtil.is_volatile v) && not (ThreadEscape.has_escaped ask v)
+    not v.vglob && Cil.isIntegralType v.vtype && not (ValueDomain.Compound.is_thread_type v.vtype) && not (BaseUtil.is_volatile v) && not (ThreadEscape.has_escaped ask v)
 
   let supported_index ask index =
     match Cil.stripCasts index with
@@ -317,7 +312,7 @@ struct
   let storage_of_object ask st (v, offset) =
     let rec go typ offset ~toplevel =
       match Cil.unrollType typ, offset with
-      | _, NoOffset when is_thread_type typ -> Some None
+      | _, NoOffset when ValueDomain.Compound.is_thread_type typ -> Some None
       | TComp _, Field (f, offset) when f.fcomp.cstruct -> go f.ftype offset ~toplevel:false
       | TArray (typ, length, _), Index (index, offset) when supported_index ask index ->
         let length = constant_length length in
@@ -923,7 +918,7 @@ struct
   let enter man lval fexp f args =
     let ask = Analyses.ask_of_man man in
     let matched, additional = match_arguments f.sformals args in
-    let is_passed_handle (formal, arg) = is_thread_type formal.vtype && Option.is_some (storage_of_exp ask man.local arg) in
+    let is_passed_handle (formal, arg) = ValueDomain.Compound.is_thread_type formal.vtype && Option.is_some (storage_of_exp ask man.local arg) in
     let handles, others = List.partition is_passed_handle matched in
     let st = invalidate_arguments ask additional man.local in
     let st = List.fold_left (fun st (_, arg) -> st |> poison_exp_owners arg |> expose_converted_blocks ask arg) st others in

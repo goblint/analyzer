@@ -31,6 +31,7 @@ sig
   val smart_leq: VDQ.t -> VDQ.t -> t -> t -> bool
   val is_immediate_type: typ -> bool
   val is_mutex_type: typ -> bool
+  val is_thread_type: typ -> bool
   val bot_value: ?varAttr:attributes -> typ -> t
   val is_bot_value: t -> bool
   val init_value: ?bitfield:(int option) -> ?varAttr:attributes -> typ -> t
@@ -146,8 +147,9 @@ struct
 
   let is_immediate_type t = is_mutex_type t || isFunctionType t
 
-  let is_thread_type = function
+  let rec is_thread_type = function
     | TNamed ({tname = "pthread_t"; _}, _) -> true
+    | TNamed ({ttype; _}, _) -> is_thread_type ttype
     | _ -> false
 
   let is_jmp_buf_type = function
