@@ -18,6 +18,7 @@ struct
     | Local of varinfo (** Var for function local variable (or formal argument). *)
     | Arg of varinfo (** Var for function formal argument entry value. *)
     | Return (** Var for function return value. *)
+    | ReturnMember of offset (** Var for member of function return value of struct type. *)
     | Global of varinfo
 
   let var_name = function
@@ -26,6 +27,7 @@ struct
       x.vname ^ "#" ^ string_of_int x.vid
     | Arg x -> x.vname ^ "#" ^ string_of_int x.vid ^ "#arg"
     | Return -> "#ret"
+    | ReturnMember off -> "#ret" ^ CilType.Offset.show off
     | Global g -> g.vname
 end
 
@@ -56,6 +58,7 @@ sig
   val local: varinfo -> t
   val arg: varinfo -> t
   val return: t
+  val return_member: offset -> t
   val global: varinfo -> t
   include RelationCil.RV with type t := t
 end
@@ -73,6 +76,7 @@ struct
   let local x = make_var (Local x)
   let arg x = make_var (Arg x)
   let return = make_var Return
+  let return_member off = make_var (ReturnMember off)
   let global g = make_var (Global g)
   let pretty = Var.pretty
 

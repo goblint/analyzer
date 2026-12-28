@@ -488,6 +488,7 @@ module RatOps = RatOps
 module AffineEqualityInvariant = AffineEqualityInvariant
 
 module RelationCil = RelationCil
+module Scalarization = Scalarization
 module SharedFunctions = SharedFunctions
 module GobApron = GobApron
 

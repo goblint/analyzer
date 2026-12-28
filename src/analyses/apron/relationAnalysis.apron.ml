@@ -35,6 +35,13 @@ struct
 
   module RV = RD.V
 
+  (** Struct members are represented by separate variables in the relation.
+      All lvalues and expressions from the program are scalarized before being passed to {!RD}
+      and unscalarized by [ask_of_man] and {!invariant_state} before being passed outside. *)
+  module Scalarize = Scalarization.Make (RD.Tracked)
+
+  let ask_of_man man = Scalarization.unscalarize_ask (Analyses.ask_of_man man)
+
   module PCU = PCU(RD)
 
   (* Result map used for comparison of results for relational traces paper. *)
@@ -86,7 +93,7 @@ struct
           SkipChildren
     end
     in
-    let e' = visitCilExpr visitor e in
+    let e' = visitCilExpr visitor (Scalarize.scalarize_exp e) in
     let rel = RD.add_vars st.rel (List.map RV.local (VH.to_seq_values v_ins |> List.of_seq)) in (* add temporary g#in-s *)
     let rel' = VH.fold (fun v v_in rel ->
         if M.tracing then M.trace "relation" "read_global %a %a" CilType.Varinfo.pretty v CilType.Varinfo.pretty v_in;
@@ -144,7 +151,7 @@ struct
     )
 
   let rec assign_to_global_wrapper (ask:Queries.ask) getg sideg st lv f =
-    match lv with
+    match Scalarize.scalarize_lval lv with
     | (Var v, NoOffset) when RD.Tracked.varinfo_tracked v ->
       if not v.vglob && not (ThreadEscape.has_escaped ask v) then (
         if ask.f (Queries.IsMultiple v) then
@@ -247,12 +254,19 @@ struct
     in
     inner e
 
+  let invalidate_one ask man st lv =
+    List.fold_left (fun st lv ->
+        assign_to_global_wrapper ask man.global man.sideg st lv (fun st v ->
+            let rel' = RD.forget_vars st.rel [RV.local v] in
+            assert_type_bounds ask rel' v (* re-establish type bounds after forget *) (* TODO: no_overflow on wrapped *)
+          )
+      ) st (Scalarize.split_lval lv)
+
   (* Basic transfer functions. *)
-  let assign man (lv:lval) e =
-    let st = man.local in
+  let assign_scalar man st (lv:lval) e =
     let simplified_e = replace_deref_exps man.ask e in
     if M.tracing then M.traceli "relation" "assign %a = %a (simplified to %a)" d_lval lv  d_exp e d_exp simplified_e;
-    let ask = Analyses.ask_of_man man in
+    let ask = ask_of_man man in
     let r = assign_to_global_wrapper ask man.global man.sideg st lv (fun st v ->
         assign_from_globals_wrapper ask man.global st simplified_e (fun apr' e' ->
             if M.tracing then M.traceli "relation" "assign inner %a = %a (%a)" CilType.Varinfo.pretty v d_exp e' d_plainexp e';
@@ -268,9 +282,52 @@ struct
     if M.tracing then M.traceu "relation" "-> %a" D.pretty r;
     r
 
+  (** Copy member variables to relation variables in parallel, which is much cheaper than individual assignments.
+      Type bounds need not be asserted, because they are inherited from the source.
+      @return [None] if some source is not in the relation. *)
+  let copy_members rel copies =
+    if List.for_all (fun (_, member) -> RD.mem_var rel (RV.local member)) copies then (
+      let rel = RD.copy rel in
+      RD.assign_var_parallel_with rel (List.map (Tuple2.map2 RV.local) copies);
+      Some rel
+    )
+    else
+      None
+
+  let assign man (lv:lval) e =
+    let st = man.local in
+    let assigns = Scalarize.split_assign lv e in
+    let assign_members () =
+      (* Members can be assigned sequentially because source and target structs are either disjoint or identical.
+         Queries are answered w.r.t. the state before all of the assignments. *)
+      List.fold_left (fun st (lv, e) ->
+          match e with
+          | Some e -> assign_scalar man st lv e
+          | None -> invalidate_one (ask_of_man man) man st lv
+        ) st assigns
+    in
+    match lv, assigns with
+    | (Var v, _), _ :: _ :: _ when not (man.ask (Queries.IsMultiple v)) ->
+      (* struct assignment *)
+      let copy =
+        let open GobOption.Syntax in
+        let* copies =
+          assigns
+          |> List.filter_map (fun (lv, e) -> Option.map (fun member -> (RV.local member, e)) (Scalarize.member_of_lval lv))
+          |> Scalarize.members_of_exps
+        in
+        copy_members st.rel copies
+      in
+      begin match copy with
+        | Some rel -> {st with rel}
+        | None -> assign_members ()
+      end
+    | _, _ ->
+      assign_members ()
+
   let branch man e b =
     let st = man.local in
-    let ask = Analyses.ask_of_man man in
+    let ask = ask_of_man man in
     let res = assign_from_globals_wrapper ask man.global st e (fun rel' e' ->
         (* not an assign, but must remove g#in-s still *)
         RD.assert_inv ask rel' e' (not b) (no_overflow ask e)
@@ -300,18 +357,29 @@ struct
     (* there should be smarter ways to do this, e.g. by keeping track of which values are written etc. ... *)
     (* See, e.g, Beckschulze E, Kowalewski S, Brauer J (2012) Access-based localization for octagons. Electron Notes Theor Comput Sci 287:29–40 *)
     (* Also, a local *)
-    let vname = GobApron.Var.show var in
-    let equiv v = VM.var_name (Local v) = vname in (* TODO: optimize *)
+    let v = Scalarization.owner var in
+    let equiv = CilType.Varinfo.equal v in (* TODO: optimize *)
     (not @@ List.exists equiv fundec.sformals) && (not @@ List.exists equiv fundec.slocals)
+
+  (** Tracked formals and corresponding arguments, with structs split into members.
+      Formals with missing or unknown arguments are omitted. *)
+  let formal_args f args =
+    GobList.combine_short f.sformals args (* TODO: is it right to ignore missing formals/args? *)
+    |> List.concat_map (fun (x, e) -> Scalarize.split_assign (Cil.var x) e)
+    |> List.filter_map (fun (lv, e) ->
+        match Scalarize.scalarize_lval lv, e with
+        | (Var x, NoOffset), Some e when RD.Tracked.varinfo_tracked x -> Some (x, e)
+        | _, _ -> None
+      )
 
   let make_callee_rel ~thread man f args =
     let fundec = Node.find_fundec man.node in
     let st = man.local in
     let arg_assigns =
-      GobList.combine_short f.sformals args (* TODO: is it right to ignore missing formals/args? *)
-      |> List.filter_map (fun (x, e) ->  if RD.Tracked.varinfo_tracked x then Some (RV.arg x, e) else None)
+      formal_args f args
+      |> List.map (Tuple2.map1 RV.arg)
     in
-    let arg_vars = List.map fst arg_assigns in
+    let arg_vars = List.map RV.arg (Scalarize.scalar_vars f.sformals) in (* also contains formals with missing/unknown args, which remain unconstrained *)
     let new_rel = RD.add_vars st.rel arg_vars in
     (* RD.assign_exp_parallel_with new_rel arg_assigns; (* doesn't need to be parallel since exps aren't arg vars directly *) *)
     (* TODO: parallel version of assign_from_globals_wrapper? *)
@@ -319,7 +387,7 @@ struct
       if thread then
         new_rel
       else
-        let ask = Analyses.ask_of_man man in
+        let ask = ask_of_man man in
         List.fold_left (fun new_rel (var, e) ->
             assign_from_globals_wrapper ask man.global {st with rel = new_rel} e (fun rel' e' ->
                 RD.assign_exp ask rel' var e' (no_overflow ask e)
@@ -330,7 +398,7 @@ struct
     let any_local_reachable = any_local_reachable fundec reachable_from_args in
     RD.remove_filter_with new_rel (fun var ->
         match RV.find_metadata var with
-        | Some (Local v) when not (belongs_to_fundec fundec var || any_local_reachable || ThreadEscape.has_escaped (Analyses.ask_of_man man) v) -> true (* remove caller locals provided they are unreachable *)
+        | Some (Local v) when not (belongs_to_fundec fundec v || any_local_reachable || ThreadEscape.has_escaped (ask_of_man man) v) -> true (* remove caller locals provided they are unreachable *)
         | Some (Arg _) when not (List.mem_cmp Apron.Var.compare var arg_vars) -> true (* remove caller args, but keep just added args *)
         | _ -> false (* keep everything else (just added args, globals, global privs) *)
       );
@@ -343,9 +411,9 @@ struct
 
   let body man f =
     let st = man.local in
-    let ask = Analyses.ask_of_man man in
-    let formals = List.filter RD.Tracked.varinfo_tracked f.sformals in
-    let locals = List.filter RD.Tracked.varinfo_tracked f.slocals in
+    let ask = ask_of_man man in
+    let formals = Scalarize.scalar_vars f.sformals in
+    let locals = Scalarize.scalar_vars f.slocals in
     let new_rel = RD.add_vars st.rel (List.map RV.local (formals @ locals)) in
     (* TODO: do this after local_assigns? *)
     let new_rel = List.fold_left (fun new_rel x ->
@@ -358,7 +426,7 @@ struct
 
   let return man e f =
     let st = man.local in
-    let ask = Analyses.ask_of_man man in
+    let ask = ask_of_man man in
     let new_rel =
       if RD.Tracked.type_tracked (Cilfacade.fundec_return_type f) then
         let rel' = RD.add_vars st.rel [RV.return] in
@@ -368,12 +436,29 @@ struct
               )
           ) rel' e
         (* default value rel' leaves V.return unconstrained *)
-      else
-        RD.copy st.rel
+      else (
+        match Scalarize.member_offsets (Cilfacade.fundec_return_type f) with
+        | [] -> RD.copy st.rel
+        | offs ->
+          let rel' = RD.add_vars st.rel (List.map RV.return_member offs) in
+          match e with
+          | Some (Lval lv) ->
+            let assigns = List.map (fun off -> (RV.return_member off, Some (Lval (addOffsetLval off lv)))) offs in
+            begin match Option.bind (Scalarize.members_of_exps assigns) (copy_members rel') with
+              | Some rel' -> rel'
+              | None ->
+                List.fold_left (fun rel' off ->
+                    let e = Lval (addOffsetLval off lv) in
+                    assign_from_globals_wrapper ask man.global {st with rel = rel'} e (fun rel' e' ->
+                        RD.assign_exp ask rel' (RV.return_member off) e' (no_overflow ask e)
+                      )
+                  ) rel' offs
+            end
+          | _ -> rel' (* leaves members unconstrained *)
+      )
     in
     let local_vars =
-      f.sformals @ f.slocals
-      |> List.filter RD.Tracked.varinfo_tracked
+      Scalarize.scalar_vars (f.sformals @ f.slocals)
       |> List.map RV.local
     in
     RD.remove_vars_with new_rel local_vars;
@@ -396,18 +481,17 @@ struct
     if M.tracing then M.tracel "combine-rel" "relation fun_st: %a" D.pretty fun_st;
     let new_fun_rel = RD.add_vars fun_st.rel (RD.vars st.rel) in
     let arg_substitutes =
-      let filter_actuals (x,e) =
-        RD.Tracked.varinfo_tracked x
-        && List.for_all (fun v -> not (VS.mem v reachable_from_args)) (Basetype.CilExp.get_vars e)
+      let filter_actuals (_, e) =
+        List.for_all (fun v -> not (VS.mem v reachable_from_args)) (Basetype.CilExp.get_vars e)
       in
-      GobList.combine_short f.sformals args (* TODO: is it right to ignore missing formals/args? *)
+      formal_args f args
       (* Do not do replacement for actuals whose value may be modified after the call *)
       |> List.filter filter_actuals
       |> List.map (Tuple2.map1 RV.arg)
     in
     (* RD.substitute_exp_parallel_with new_fun_rel arg_substitutes; (* doesn't need to be parallel since exps aren't arg vars directly *) *)
     (* TODO: parallel version of assign_from_globals_wrapper? *)
-    let ask = Analyses.ask_of_man man in
+    let ask = ask_of_man man in
     let new_fun_rel = List.fold_left (fun new_fun_rel (var, e) ->
         assign_from_globals_wrapper ask man.global {st with rel = new_fun_rel} e (fun rel' e' ->
             (* not an assign, but still works? *)
@@ -418,17 +502,17 @@ struct
       ) new_fun_rel arg_substitutes
     in
     let any_local_reachable = any_local_reachable fundec reachable_from_args in
-    let arg_vars = f.sformals |> List.filter (RD.Tracked.varinfo_tracked) |> List.map RV.arg in
+    let arg_vars = Scalarize.scalar_vars f.sformals |> List.map RV.arg in
     if M.tracing then M.tracel "combine-rel" "relation remove vars: %a" (docList (GobApron.Var.pretty ())) arg_vars;
     RD.remove_vars_with new_fun_rel arg_vars; (* fine to remove arg vars that also exist in caller because unify from new_rel adds them back with proper constraints *)
     let tainted = f_ask.f Queries.MayBeTainted in
     let tainted_vars = TaintPartialContexts.conv_varset tainted in
     let new_rel = RD.keep_filter st.rel (fun var ->
         match RV.find_metadata var with
-        | Some (Local v) when not (belongs_to_fundec fundec var || any_local_reachable || ThreadEscape.has_escaped ask v) -> true (* keep caller locals, provided they were not passed to the function *)
+        | Some (Local v) when not (belongs_to_fundec fundec v || any_local_reachable || ThreadEscape.has_escaped ask v) -> true (* keep caller locals, provided they were not passed to the function *)
         | Some (Arg _) -> true (* keep caller args *)
         | Some ((Local _ | Global _)) when not (RD.mem_var new_fun_rel var) -> false (* remove locals and globals, for which no record exists in the new_fun_apr *)
-        | Some ((Local v | Global v)) when not (TaintPartialContexts.VS.mem v tainted_vars) -> true (* keep locals and globals, which have not been touched by the call *)
+        | Some ((Local v | Global v)) when not (TaintPartialContexts.VS.mem (Scalarization.owner v) tainted_vars) -> true (* keep locals and globals, which have not been touched by the call *)
         | _ -> false (* remove everything else (globals, global privs, reachable things from the caller) *)
       )
     in
@@ -444,7 +528,7 @@ struct
     let unify_st = man.local in
     if RD.Tracked.type_tracked (Cilfacade.fundec_return_type f) then
       let unify_st' = Option.map_default (fun lv ->
-          let ask = Analyses.ask_of_man man in
+          let ask = ask_of_man man in
           assign_to_global_wrapper ask man.global man.sideg unify_st lv (fun st v ->
               let rel = RD.assign_var st.rel (RV.local v) RV.return in
               assert_type_bounds ask rel v (* TODO: should be done in return instead *)
@@ -453,15 +537,26 @@ struct
       in
       RD.remove_vars_with unify_st'.rel [RV.return]; (* mutates! *)
       unify_st'
-    else
-      unify_st
-
-
-  let invalidate_one ask man st lv =
-    assign_to_global_wrapper ask man.global man.sideg st lv (fun st v ->
-        let rel' = RD.forget_vars st.rel [RV.local v] in
-        assert_type_bounds ask rel' v (* re-establish type bounds after forget *) (* TODO: no_overflow on wrapped *)
-      )
+    else (
+      match Scalarize.member_offsets (Cilfacade.fundec_return_type f) with
+      | [] -> unify_st
+      | offs ->
+        let ask = ask_of_man man in
+        let assign_member lv st off =
+          assign_to_global_wrapper ask man.global man.sideg st (addOffsetLval off lv) (fun st v ->
+              let rel = RD.assign_var st.rel (RV.local v) (RV.return_member off) in
+              assert_type_bounds ask rel v
+            )
+        in
+        let unify_st' = Option.map_default (fun lv ->
+            match Scalarization.is_same_struct (Cilfacade.typeOfLval lv) (Cilfacade.fundec_return_type f) with
+            | true -> List.fold_left (assign_member lv) unify_st offs
+            | false (* incompatible function pointer *)
+            | exception Cilfacade.TypeOfError _ -> invalidate_one ask man unify_st lv
+          ) unify_st r
+        in
+        {unify_st' with rel = RD.remove_vars unify_st'.rel (List.map RV.return_member offs)}
+    )
 
 
   (* Give the set of reachables from argument. *)
@@ -474,7 +569,7 @@ struct
 
 
   let forget_reachable man st es =
-    let ask = Analyses.ask_of_man man in
+    let ask = ask_of_man man in
     let rs =
       let ad = reachables ask es in
       let to_cil addr rs =
@@ -494,7 +589,7 @@ struct
     else
       (* copied from branch *)
       let st = man.local in
-      let ask = Analyses.ask_of_man man in
+      let ask = ask_of_man man in
       let res = assign_from_globals_wrapper ask man.global st e (fun apr' e' ->
           (* not an assign, but must remove g#in-s still *)
           RD.assert_inv ask apr' e' false (no_overflow ask e)
@@ -530,11 +625,11 @@ struct
     in
     let st' = forget_reachable man man.local deep_addrs in
     let shallow_lvals = List.concat_map lvallist shallow_addrs in
-    List.fold_left (invalidate_one (Analyses.ask_of_man man) man) st' shallow_lvals
+    List.fold_left (invalidate_one (ask_of_man man) man) st' shallow_lvals
 
 
   let special man r f args =
-    let ask = Analyses.ask_of_man man in
+    let ask = ask_of_man man in
     let st = man.local in
     let desc = LibraryFunctions.find f in
     match desc.special args, f.vname with
@@ -573,7 +668,7 @@ struct
     let keep_local = GobConfig.get_bool "ana.relation.invariant.local" in
     let keep_global = GobConfig.get_bool "ana.relation.invariant.global" in
 
-    let ask = Analyses.ask_of_man man in
+    let ask = ask_of_man man in
 
     if ThreadFlag.has_ever_been_multi ask then (
       let priv_vars =
@@ -597,7 +692,7 @@ struct
         | _ -> false
       in
       let rel = RD.keep_filter rel var_filter in
-      (rel, e_inv)
+      (rel, fun e -> Scalarization.unscalarize_exp (e_inv e))
     )
     else (
       (* filter variables *)
@@ -607,7 +702,7 @@ struct
         | _ -> false
       in
       let apr = RD.keep_filter man.local.rel var_filter in
-      (apr, Fun.id)
+      (apr, Scalarization.unscalarize_exp)
     )
 
   let invariant_exps = RelationCil.invariant_exps (module RV) RD.invariant_constraints
@@ -622,6 +717,13 @@ struct
     |> Seq.fold_left (fun acc x -> Invariant.(acc && of_exp x)) Invariant.none
 
   let transition_state ask apr =
+    (* AnyPrev variables of struct members cannot be expressed in transition invariants. *)
+    let apr = RD.remove_filter apr (fun var ->
+        match RV.find_metadata var with
+        | Some (Local v) -> Scalarization.is_member v
+        | _ -> false
+      )
+    in
     let vars = RD.vars apr in
     let loop_counter_vis = List.filter_map (fun var ->
         match RV.to_cil_varinfo var with
@@ -658,7 +760,7 @@ struct
       RD.top ()
 
   let query_invariant_transition man =
-    let ask = Analyses.ask_of_man man in
+    let ask = ask_of_man man in
     let scope = Node.find_fundec man.node in
 
     let (apr, e_inv) = invariant_state man context in
@@ -672,7 +774,7 @@ struct
   let query_invariant_global man g =
     if GobConfig.get_bool "ana.relation.invariant.global" && man.ask (GhostVarAvailable Multithreaded) then (
       let var = WitnessGhost.to_varinfo Multithreaded in
-      let inv = Priv.invariant_global (Analyses.ask_of_man man) man.global g in
+      let inv = Priv.invariant_global (ask_of_man man) man.global g in
       Invariant.(of_exp (UnOp (LNot, Lval (GoblintCil.var var), GoblintCil.intType)) || inv) [@coverage off] (* bisect_ppx cannot handle redefined (||) *)
     )
     else
@@ -680,7 +782,7 @@ struct
 
   let query man (type a) (q: a Queries.t): a Queries.result =
     let open Queries in
-    let ask = Analyses.ask_of_man man in
+    let ask = ask_of_man man in
     let st = man.local in
     let eval_int e no_ov =
       let esimple = replace_deref_exps man.ask e in
@@ -734,11 +836,11 @@ struct
        Otherwise thread is analyzed with no global inits, reading globals gives bot, which turns into top, which might get published...
        sync `Thread doesn't help us here, it's not specific to entering multithreaded mode.
        EnterMultithreaded events only execute after threadenter and threadspawn. *)
-    if not (ThreadFlag.has_ever_been_multi (Analyses.ask_of_man man)) then
-      ignore (Priv.enter_multithreaded (Analyses.ask_of_man man) man.global man.sideg st);
+    if not (ThreadFlag.has_ever_been_multi (ask_of_man man)) then
+      ignore (Priv.enter_multithreaded (ask_of_man man) man.global man.sideg st);
     match Cilfacade.find_varinfo_fundec f with
     | fd ->
-      let st' = Priv.threadenter (Analyses.ask_of_man man) man.global st in
+      let st' = Priv.threadenter (ask_of_man man) man.global st in
       let new_rel = make_callee_rel ~thread:true man fd args in
       [{st' with rel = new_rel}]
     | exception Not_found ->
@@ -751,7 +853,7 @@ struct
     man.local
 
   let event man e oman =
-    let ask = Analyses.ask_of_man man in
+    let ask = ask_of_man man in
     let st = man.local in
     match e with
     | Events.Lock (addr, _) when ThreadFlag.has_ever_been_multi ask -> (* TODO: is this condition sound? *)
@@ -765,14 +867,14 @@ struct
             ) st addr
         )
     | Events.EnterMultiThreaded ->
-      Priv.enter_multithreaded (Analyses.ask_of_man man) man.global man.sideg st
+      Priv.enter_multithreaded (ask_of_man man) man.global man.sideg st
     | Events.Escape escaped ->
-      Priv.escape man.node (Analyses.ask_of_man man) man.global man.sideg st escaped
+      Priv.escape man.node (ask_of_man man) man.global man.sideg st escaped
     | Assert exp ->
       assert_fn man exp true
     | Events.Unassume {exp = e; tokens} ->
       let e_orig = e in
-      let ask = Analyses.ask_of_man man in
+      let ask = ask_of_man man in
       let e = replace_deref_exps man.ask e in
       let (rel, e, v_ins) = read_globals_to_locals ask man.global man.local e in
 
@@ -848,7 +950,7 @@ struct
       PCU.RH.replace results man.node new_value;
     end;
     WideningTokenLifter.with_local_side_tokens (fun () ->
-        Priv.sync (Analyses.ask_of_man man) man.global man.sideg man.local (reason :> [`Normal | `Join | `JoinCall of CilType.Fundec.t | `Return | `Init | `Thread])
+        Priv.sync (ask_of_man man) man.global man.sideg man.local (reason :> [`Normal | `Join | `JoinCall of CilType.Fundec.t | `Return | `Init | `Thread])
       )
 
   let init marshal =
