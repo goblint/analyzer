@@ -1,4 +1,4 @@
-// PARAM: --enable ana.int.interval --set ana.activated[+] thread --set ana.activated[+] threadJoins --set ana.activated[+] threadJoinsPool --set lib.activated[+] klever
+// PARAM: --enable ana.int.interval --set ana.activated[+] threadJoinsPool --set lib.activated[+] klever
 #include <goblint.h>
 #include <pthread.h>
 

@@ -305,6 +305,8 @@ module type SPartitioned =
 sig
   include S
   val replace_constant_pivot: VDQ.t -> t -> Cil.exp -> t
+  val drop_covered_partition: t -> (Cil.exp -> bool) -> t
+  val partition_by_last: t -> Cil.exp -> t
   val set_with_length: SizeDomain.t option -> VDQ.t -> t -> Basetype.CilExp.t option * idx -> value -> t
   val smart_join_with_length: SizeDomain.t option -> VDQ.t -> VDQ.t -> t -> t -> t
   val smart_widen_with_length: SizeDomain.t option -> VDQ.t -> VDQ.t  -> t -> t-> t
@@ -479,6 +481,16 @@ struct
     | Partitioned (e, parts) when Cil.isConstant e && not (not_allowed_for_part pivot)
                                   && GobOption.exists2 Z.equal (value e) (value pivot) ->
       Partitioned (pivot, parts)
+    | _ -> a
+
+  let drop_covered_partition a is_past_end =
+    match a with
+    | Partitioned (e, (xl, _, _)) when is_past_end e -> Joint xl
+    | _ -> a
+
+  let partition_by_last a pivot =
+    match a with
+    | Joint v when not (not_allowed_for_part pivot) -> normalize (Partitioned (pivot, (v, v, Val.bot ())))
     | _ -> a
 
   let map f = function
@@ -926,6 +938,8 @@ struct
   let fold_left f a (x, l) = Base.fold_left f a x
   let get_vars_in_e (x, _) = Base.get_vars_in_e x
   let replace_constant_pivot ask (x, l) pivot = Base.replace_constant_pivot ask x pivot, l
+  let drop_covered_partition (x, l) is_past_end = Base.drop_covered_partition x is_past_end, l
+  let partition_by_last (x, l) pivot = Base.partition_by_last x pivot, l
 
   let smart_join x_vdq y_vdq (x,xl) (y,yl) =
     let l = SizeDomain.join xl yl in
