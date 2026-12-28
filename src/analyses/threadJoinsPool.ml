@@ -127,7 +127,7 @@ struct
      another thread or an unknown function. Then [ids[i]] need not be the same
      slot, although [i] is syntactically equal to itself. *)
   let can_partition_by ask v =
-    not v.vglob && Cil.isIntegralType v.vtype && not (BaseUtil.is_volatile v) && not (ThreadEscape.has_escaped ask v)
+    Cil.isIntegralType v.vtype && not (BaseUtil.is_volatile v) && not (BaseUtil.is_global ask v)
 
   let supported_index ask index =
     match Cil.stripCasts index with
@@ -166,12 +166,12 @@ struct
   let rec strip_exact_casts (ask: Queries.ask) exp =
     match exp with
     | CastE (_, typ, e) when Cil.isIntegralType typ && Cil.isIntegralType (Cilfacade.typeOf e) ->
-      let min, max = IntDomain.Size.range (Cilfacade.get_ikind typ) in
-      let within (l, u) = Z.leq min l && Z.leq u max in
       let exact =
-        within (IntDomain.Size.range (Cilfacade.get_ikind (Cilfacade.typeOf e))) ||
+        IntDomain.Size.is_cast_injective ~from_type:(Cilfacade.typeOf e) ~to_type:typ ||
         match ask.f (Queries.EvalInt e) with
-        | `Lifted i -> GobOption.exists2 (fun l u -> within (l, u)) (IntDomain.IntDomTuple.minimal i) (IntDomain.IntDomTuple.maximal i)
+        | `Lifted i ->
+          let min, max = IntDomain.Size.range (Cilfacade.get_ikind typ) in
+          GobOption.exists2 (fun l u -> Z.leq min l && Z.leq u max) (IntDomain.IntDomTuple.minimal i) (IntDomain.IntDomTuple.maximal i)
         | `Bot
         | `Top -> false
       in
@@ -263,9 +263,8 @@ struct
   let var_is_unsafe (ask: Queries.ask) st v =
     UnsafeVars.is_top (unsafe st)
     || UnsafeVars.mem v (unsafe st)
-    || v.vglob
+    || BaseUtil.is_global ask v
     || ask.f (Queries.IsMultiple v)
-    || ThreadEscape.has_escaped ask v
 
   let is_thread_storage_root v =
     ValueDomain.Compound.is_thread_type v.vtype || Option.is_some (array_info v.vtype)
