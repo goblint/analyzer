@@ -796,7 +796,13 @@ struct
     if Arrays.is_empty (arrays st) || Lengths.is_empty (lengths st) then st
     else
       let ask = Analyses.ask_of_man man in
-      let bounds = List.filter (fun (e, _) -> Cil.isIntegralType (Cilfacade.typeOf e)) (lower_bounds exp tv) in
+      (* [exp] may be from [Events.SplitBranch] and contain allocated blocks, whose types need not match their offsets. *)
+      let is_integral e =
+        match Cilfacade.typeOf e with
+        | typ -> Cil.isIntegralType typ
+        | exception Cilfacade.TypeOfError _ -> false
+      in
+      let bounds = List.filter (fun (e, _) -> is_integral e) (lower_bounds exp tv) in
       let update (v, _) a =
         let lengths = known_lengths ask st v in
         List.fold_left (fun a (index, bound) ->
