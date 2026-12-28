@@ -1221,6 +1221,20 @@ struct
       invalidate_lval ask lval st
     | None -> man.local
 
+  (** Whether an access through [pointer] is only considered to be at an unknown address because base has no address for offsets to a null pointer.
+      Such an access is undefined behavior, so it can be ignored. *)
+  let is_unknown_from_null (ask: Queries.ask) pointer =
+    let rec base_pointer exp =
+      match exp with
+      | AddrOf (Mem pointer, _)
+      | StartOf (Mem pointer, _) -> base_pointer pointer
+      | CastE (_, _, e) when Cil.isPointerType (Cilfacade.typeOf e) -> base_pointer e
+      | BinOp ((PlusPI | IndexPI | MinusPI), e, _, _) -> base_pointer e
+      | _ -> exp
+    in
+    let addresses = ask.f (Queries.MayPointTo (base_pointer pointer)) in
+    not (AD.is_top addresses) && AD.may_be_null addresses
+
   let event man event oman =
     let ask = Analyses.ask_of_man man in
     match event with
@@ -1229,13 +1243,14 @@ struct
       let st = invalidate_partition_variables ask escaped man.local in
       UnsafeVars.fold (share_var man) escaped st
     | Events.Longjmped _ -> poison_all man.local
-    | Events.Access {ad; kind = Write | Free; _} ->
+    | Events.Access {ad; exp; kind = Write | Free; reach; _} ->
       (* Handles may be tracked by another thread. *)
       let may_be_tracked v =
         not (is_private ask man.local v) && (contains_handles v.vtype || man.ask (Queries.IsAllocVar v))
       in
       AD.iter (function
           | Addr (v, offset) when may_be_tracked v -> record_write man (V.written v) (written_offset ask v offset)
+          | UnknownPtr when not reach && is_unknown_from_null (Analyses.ask_of_man oman) exp -> ()
           | UnknownPtr -> record_write man V.written_unknown `NoOffset
           | Addr _
           | NullPtr
