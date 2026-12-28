@@ -212,7 +212,7 @@ struct
      another thread or an unknown function. Then [ids[i]] need not be the same
      slot, although [i] is syntactically equal to itself. *)
   let can_partition_by ask v =
-    not v.vglob && Cil.isIntegralType v.vtype && not (ValueDomain.Compound.is_thread_type v.vtype) && not (BaseUtil.is_volatile v) && not (ThreadEscape.has_escaped ask v)
+    Cil.isIntegralType v.vtype && not (ValueDomain.Compound.is_thread_type v.vtype) && not (BaseUtil.is_volatile v) && not (BaseUtil.is_global ask v)
 
   let supported_index ask index =
     match Cil.stripCasts index with
@@ -248,12 +248,12 @@ struct
   let rec strip_exact_casts (ask: Queries.ask) exp =
     match exp with
     | CastE (_, typ, e) when Cil.isIntegralType typ && Cil.isIntegralType (Cilfacade.typeOf e) ->
-      let min, max = IntDomain.Size.range (Cilfacade.get_ikind typ) in
-      let within (l, u) = Z.leq min l && Z.leq u max in
       let exact =
-        within (IntDomain.Size.range (Cilfacade.get_ikind (Cilfacade.typeOf e))) ||
+        IntDomain.Size.is_cast_injective ~from_type:(Cilfacade.typeOf e) ~to_type:typ ||
         match ask.f (Queries.EvalInt e) with
-        | `Lifted i -> GobOption.exists2 (fun l u -> within (l, u)) (IntDomain.IntDomTuple.minimal i) (IntDomain.IntDomTuple.maximal i)
+        | `Lifted i ->
+          let min, max = IntDomain.Size.range (Cilfacade.get_ikind typ) in
+          GobOption.exists2 (fun l u -> Z.leq min l && Z.leq u max) (IntDomain.IntDomTuple.minimal i) (IntDomain.IntDomTuple.maximal i)
         | `Bot
         | `Top -> false
       in
@@ -276,11 +276,6 @@ struct
     | Some (`Lifted typ, _) -> Some (TArray (typ, None, []))
     | Some _ -> None
     | None -> Some v.vtype
-
-  let rec unit_offset = function
-    | NoOffset -> `NoOffset
-    | Field (f, o) -> `Field (f, unit_offset o)
-    | Index (_, o) -> `Index ((), unit_offset o)
 
   (** Whether writing to one of the offsets into the same object cannot change the other one. *)
   let rec disjoint_offsets (o1: Offset.Unit.t) (o2: Offset.Unit.t) =
@@ -391,8 +386,8 @@ struct
       | _ -> None
     in
     match Option.bind (root_type st v) (fun typ -> go typ offset ~toplevel:true) with
-    | Some (Some (length, index)) -> Some (Element ((v, unit_offset offset), length, index))
-    | Some None -> Some (Scalar (v, unit_offset offset))
+    | Some (Some (length, index)) -> Some (Element ((v, Offset.Unit.of_cil offset), length, index))
+    | Some None -> Some (Scalar (v, Offset.Unit.of_cil offset))
     | None -> None
 
   let direct_storage ask st lval =
@@ -460,7 +455,7 @@ struct
   let is_private (ask: Queries.ask) st v =
     match Blocks.find_opt v (blocks st) with
     | Some (_, exposure) -> exposure = Exposure.private_
-    | None -> not v.vglob && not (ThreadEscape.has_escaped ask v)
+    | None -> not (BaseUtil.is_global ask v)
 
   let record_write man var offset =
     man.sideg var (`Lifted2 (Writes.singleton (offset, man.ask Queries.CurrentThreadId)))
@@ -554,7 +549,7 @@ struct
       match exp with
       | Lval (host, offset) ->
         begin match host with
-          | Var v -> st := poison_offset v (unit_offset offset) !st
+          | Var v -> st := poison_offset v (Offset.Unit.of_cil offset) !st
           | Mem pointer -> poison ~converted:false pointer
         end;
         poison_indices offset
@@ -719,7 +714,7 @@ struct
       | Some (v, offset) as target ->
         let st = match Option.bind target (storage_of_object ask st) with
           | Some storage -> lose_slot ask storage st
-          | None -> poison_offset v (unit_offset offset) st
+          | None -> poison_offset v (Offset.Unit.of_cil offset) st
         in
         begin match offset with
           | NoOffset -> invalidate_partition_variables ask (UnsafeVars.singleton v) st
@@ -1100,20 +1095,13 @@ struct
       record_write man (V.executed f) `NoOffset;
     man.local
 
-  (** Parameters of [f] with the corresponding arguments, and additional arguments. *)
-  let rec match_arguments formals args =
-    match formals, args with
-    | formal :: formals, arg :: args ->
-      let matched, additional = match_arguments formals args in
-      (formal, arg) :: matched, additional
-    | _, additional -> [], additional
-
   (* The callee can access the storage of its callers through pointers. The
      state is about the variables of all frames, so it can just be passed on
      and the effects of the callee are considered when analyzing it. *)
   let enter man lval fexp f args =
     let ask = Analyses.ask_of_man man in
-    let matched, additional = match_arguments f.sformals args in
+    let matched = GobList.combine_short f.sformals args in
+    let additional = BatList.drop (List.length f.sformals) args in
     let is_passed_handle (formal, arg) = ValueDomain.Compound.is_thread_type formal.vtype && Option.is_some (storage_of_exp ask man.local arg) in
     let handles, others = List.partition is_passed_handle matched in
     let st = invalidate_all_arguments ask additional man.local in
@@ -1182,7 +1170,7 @@ struct
   (** Express lengths in terms of the parameters by the arguments instead. *)
   let combine_env man lval fexp f args fc au f_ask =
     let ask = Analyses.ask_of_man man in
-    let matched, _ = match_arguments f.sformals args in
+    let matched = GobList.combine_short f.sformals args in
     let argument v =
       match List.find_opt (fun (formal, _) -> CilType.Varinfo.equal v formal) matched with
       | Some (formal, arg) when is_unchanged_formal f v
