@@ -29,7 +29,7 @@
     they had there, comparing an index with the same expression tells whether
     all elements have been covered.
 
-    Blocks allocated by [malloc (n * sizeof (t))] or [calloc] are treated like
+    Blocks allocated by [malloc (n * sizeof (t))], [calloc] or [alloca] are treated like
     variable-length arrays, if the abstract block stands for a single concrete
     one (see [ana.malloc.unique_address_count]) and its address has not been
     made available to unknown functions. {!ThreadEscape} does not consider
@@ -115,7 +115,7 @@ end
 
     Handles in a block are only tracked while all of the following hold:
     - The abstract block stands for a single concrete one, i.e. not [IsMultiple]. Otherwise, writing a handle would not overwrite the previous one.
-    - Its exposure is not unknown. Every transfer function which makes the address available elsewhere must call [share_block] or [expose_block].
+    - Its exposure is not unknown. Every transfer function which makes the address available elsewhere must call [share_var] or [expose_block].
     - It is accessed as an array of the type it has been allocated for.
 
     The lengths in {!Lengths} are upper bounds for the number of elements, in terms of the current values of their variables.
@@ -840,8 +840,10 @@ struct
       | None, None -> None
     in
     match (allocation: LibraryDesc.special) with
-    | Malloc (BinOp (Mult, e1, e2, _)) -> elements e1 e2
-    | Malloc size -> Option.map (fun typ -> (typ, Cil.one)) (element size)
+    | Malloc (BinOp (Mult, e1, e2, _))
+    | Alloca (BinOp (Mult, e1, e2, _)) -> elements e1 e2
+    | Malloc size
+    | Alloca size -> Option.map (fun typ -> (typ, Cil.one)) (element size)
     | Calloc {count; size} -> elements count size
     | _ -> None
 
@@ -860,9 +862,9 @@ struct
   (* If the multiplication overflows, there are fewer elements than [count].
      This is fine, as the length is only used to conclude that an index is
      past the end. *)
-  let allocate_block man lval (typ, count) st =
+  let allocate_block man location lval (typ, count) st =
     let ask = Analyses.ask_of_man man in
-    match ask.f (Queries.AllocVar Heap) with
+    match ask.f (Queries.AllocVar location) with
     | `Lifted v when Blocks.mem v (blocks st) && ask.f (Queries.IsMultiple v) -> expose_block v st
     | `Lifted v when not (ask.f (Queries.IsMultiple v)) ->
       let counts = List.filter (trackable_length ask) [count; strip_size_cast count] in
@@ -1059,10 +1061,12 @@ struct
     | _, "pthread_cancel" ->
       (* The thread remains joinable, so its owner keeps the obligation. See [tid_exited_cleanly]. *)
       invalidate_result man.local
-    | (Malloc _ | Calloc _ as allocation), _ ->
+    | (Malloc _ | Calloc _ | Alloca _ as allocation), _ ->
+      (* The end of the lifetime of a block from [alloca] needs no special treatment, as blocks of later calls are different from it or [IsMultiple]. *)
+      let location: Queries.AllocationLocation.t = match allocation with Alloca _ -> Stack | _ -> Heap in
       let st = invalidate_arguments (invalidate_result man.local) in
       begin match lval, allocated_elements allocation with
-        | Some lval, Some elements -> allocate_block man lval elements st
+        | Some lval, Some elements -> allocate_block man location lval elements st
         | _ -> st
       end
     | Globalize _, _ -> invalidate_all_arguments ask args man.local
