@@ -352,14 +352,13 @@ struct
     in
     List.fold (fun vs e -> VS.join vs (to_vs e)) (VS.empty ()) args
 
-  let belongs_to_fundec fundec var =
+  (** Whether variable (or the struct it is a member of) is a formal or local of the function. *)
+  let is_local_of fundec v =
     (* TODO: currently, we pass all locals of the caller to the callee, provided one of them is reachable to preserve relationality *)
     (* there should be smarter ways to do this, e.g. by keeping track of which values are written etc. ... *)
     (* See, e.g, Beckschulze E, Kowalewski S, Brauer J (2012) Access-based localization for octagons. Electron Notes Theor Comput Sci 287:29–40 *)
-    (* Also, a local *)
-    let v = Scalarization.owner var in
-    let equiv = CilType.Varinfo.equal v in (* TODO: optimize *)
-    (not @@ List.exists equiv fundec.sformals) && (not @@ List.exists equiv fundec.slocals)
+    let equal = CilType.Varinfo.equal (Scalarization.owner v) in (* TODO: optimize *)
+    List.exists equal fundec.sformals || List.exists equal fundec.slocals
 
   (** Tracked formals and corresponding arguments, with structs split into members.
       Formals with missing or unknown arguments are omitted. *)
@@ -398,7 +397,7 @@ struct
     let any_local_reachable = any_local_reachable fundec reachable_from_args in
     RD.remove_filter_with new_rel (fun var ->
         match RV.find_metadata var with
-        | Some (Local v) when not (belongs_to_fundec fundec v || any_local_reachable || ThreadEscape.has_escaped (ask_of_man man) v) -> true (* remove caller locals provided they are unreachable *)
+        | Some (Local v) when is_local_of fundec v && not (any_local_reachable || ThreadEscape.has_escaped (ask_of_man man) v) -> true (* remove caller locals provided they are unreachable *)
         | Some (Arg _) when not (List.mem_cmp Apron.Var.compare var arg_vars) -> true (* remove caller args, but keep just added args *)
         | _ -> false (* keep everything else (just added args, globals, global privs) *)
       );
@@ -509,7 +508,7 @@ struct
     let tainted_vars = TaintPartialContexts.conv_varset tainted in
     let new_rel = RD.keep_filter st.rel (fun var ->
         match RV.find_metadata var with
-        | Some (Local v) when not (belongs_to_fundec fundec v || any_local_reachable || ThreadEscape.has_escaped ask v) -> true (* keep caller locals, provided they were not passed to the function *)
+        | Some (Local v) when is_local_of fundec v && not (any_local_reachable || ThreadEscape.has_escaped ask v) -> true (* keep caller locals, provided they were not passed to the function *)
         | Some (Arg _) -> true (* keep caller args *)
         | Some ((Local _ | Global _)) when not (RD.mem_var new_fun_rel var) -> false (* remove locals and globals, for which no record exists in the new_fun_apr *)
         | Some ((Local v | Global v)) when not (TaintPartialContexts.VS.mem (Scalarization.owner v) tainted_vars) -> true (* keep locals and globals, which have not been touched by the call *)
