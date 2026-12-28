@@ -14,52 +14,69 @@
     - bit-fields, because assigning to them truncates to a width which is not reflected by their type,
     - (members of) unions, because they overlap,
     - array elements,
-    - structs with more than [ana.relation.struct-members-limit] members, because the cost of relational domains grows quickly with the number of variables. *)
+    - structs with more than {!Params.max_members} members, because the cost of relational domains grows quickly with the number of variables. *)
 
 open GoblintCil
 
-module M = Messages
-module VH = Hashtbl.Make (CilType.Varinfo)
+module Member =
+struct
+  type t = {
+    struct_var: CilType.Varinfo.t;
+    offset: CilType.Offset.t; (** Only contains fields. *)
+  } [@@deriving eq, ord, hash]
 
-(** Mapping from member variables to the struct variable and offset they represent. *)
-let origins: (varinfo * offset) VH.t = VH.create 113
+  let rec fields = function
+    | Field (f, off) -> f :: fields off
+    | NoOffset
+    | Index _ -> []
 
-let origin v = VH.find_opt origins v
+  let name_varinfo {struct_var; offset} =
+    struct_var.vname ^ CilType.Offset.show offset
+
+  let typ {struct_var; offset} =
+    match List.rev (fields offset) with
+    | f :: _ -> f.ftype
+    | [] -> struct_var.vtype
+
+  let describe_varinfo _ {struct_var; _} =
+    "member of " ^ struct_var.vname
+
+  (** Similar to {!Cilfacade.create_var}, but
+      - depends on the [vid] of the struct, because structs with the same name may exist in different functions,
+      - uses a disjoint range, so it cannot collide with variables from there. *)
+  let create_vid {struct_var; offset} =
+    - (1 lsl 30) - Hashtbl.hash (string_of_int struct_var.vid ^ CilType.Offset.show offset) (* Hashtbl.hash returns less than 2^30 *)
+
+  let create_varinfo ({struct_var; offset} as x) =
+    {struct_var with
+     vname = name_varinfo x;
+     vtype = typ x;
+     vattr = List.concat_map (fun f -> f.fattr) (fields offset) @ struct_var.vattr; (* preserve goblint_relation_track attribute, which may be on struct or field *)
+     vid = create_vid x;
+    }
+end
+
+(** Mapping between struct members and variables representing them. *)
+module MemberMap = RichVarinfo.BiVarinfoMap.MakeCustom (Member)
+
+(** Must be called before analyzing (another version of) a program, because its variables may have changed. *)
+let reset = MemberMap.reset
+
+let is_member = MemberMap.mem_varinfo
 
 (** The variable declared in the program, which [v] is (a member of). *)
 let owner v =
-  match origin v with
-  | Some (s, _) -> s
+  match MemberMap.from_varinfo v with
+  | Some {struct_var; _} -> struct_var
   | None -> v
-
-let is_member v = VH.mem origins v
-
-(** Register the member variable for a struct member.
-    @return [false] if its [vid] is already used by a different member due to a hash collision.
-    Then the member must not be tracked, because it couldn't be distinguished from the other one.
-    This is consistent throughout the analysis because entries are never removed. *)
-let register member (s, off) =
-  match origin member with
-  | Some (s', off') when not (CilType.Varinfo.equal s s' && String.equal (CilType.Offset.show off) (CilType.Offset.show off')) ->
-    if M.tracing then M.trace "relation" "scalarization vid collision: %s.%a and %s.%a" s.vname CilType.Offset.pretty off s'.vname CilType.Offset.pretty off';
-    false
-  | _ ->
-    VH.replace origins member (s, off);
-    true
-
-(** Like {!Cilfacade.create_var}, but
-    - depends on the [vid] of the struct, because structs with the same name may exist in different functions,
-    - uses a disjoint range, so it cannot collide with variables from there. *)
-let member_vid s path =
-  - (1 lsl 30) - Hashtbl.hash (string_of_int s.vid ^ "." ^ path) (* Hashtbl.hash returns less than 2^30 *)
 
 let unscalarize_visitor = object
   inherit nopCilVisitor
 
   method! vlval = function
     | (Var v, off) ->
-      begin match origin v with
-        | Some (s, member_off) -> ChangeDoChildrenPost ((Var s, addOffset off member_off), Fun.id)
+      begin match MemberMap.from_varinfo v with
+        | Some {struct_var; offset} -> ChangeDoChildrenPost ((Var struct_var, addOffset off offset), Fun.id)
         | None -> DoChildren
       end
     | _ -> DoChildren
@@ -67,10 +84,7 @@ end
 
 (** Replace member variables with the struct members they represent. *)
 let unscalarize_exp e =
-  if VH.length origins = 0 then
-    e
-  else
-    visitCilExpr unscalarize_visitor e
+  visitCilExpr unscalarize_visitor e
 
 (** Allow querying other analyses, which do not know about member variables, using scalarized expressions. *)
 let unscalarize_ask (ask: Queries.ask): Queries.ask =
@@ -118,10 +132,15 @@ sig
       Then the entire assignment just copies variables, which can be done in parallel. *)
 end
 
-module Make (Tracked: RelationCil.Tracked): S =
-struct
-  let is_enabled () = GobConfig.get_bool "ana.relation.struct-members"
+module type Params =
+sig
+  val max_members: unit -> int
+  (** Only scalarize structs with at most this many members.
+      0 disables scalarization. *)
+end
 
+module Make (Tracked: RelationCil.Tracked) (Params: Params): S =
+struct
   let rec struct_offsets typ =
     match unrollType typ with
     | TComp ({cstruct = true; cfields; _}, _) ->
@@ -136,10 +155,10 @@ struct
     | _ -> []
 
   let member_offsets typ =
-    if is_enabled () then (
+    let max_members = Params.max_members () in
+    if max_members > 0 then (
       let offs = struct_offsets typ in
-      let limit = GobConfig.get_int "ana.relation.struct-members-limit" in
-      if limit > 0 && List.compare_length_with offs limit > 0 then
+      if List.compare_length_with offs max_members > 0 then
         [] (* all or nothing, so that all users agree on which members are tracked *)
       else
         offs
@@ -150,34 +169,19 @@ struct
   let is_scalarizable v =
     not v.vglob && not v.vaddrof && member_offsets v.vtype <> []
 
-  (** Fields along the offset, if it is a scalarizable member of the type. *)
-  let rec member_fields typ off =
+  let rec is_member_offset typ off =
     match unrollType typ, off with
     | TComp (c, _), Field (f, off') when c.cstruct && CilType.Compinfo.equal c f.fcomp && Option.is_none f.fbitfield ->
-      begin match off' with
-        | NoOffset when Tracked.type_tracked f.ftype -> Some [f]
-        | _ -> Option.map (List.cons f) (member_fields f.ftype off')
-      end
-    | _, _ -> None
+      off' = NoOffset && Tracked.type_tracked f.ftype || is_member_offset f.ftype off'
+    | _, _ -> false
 
   let member_var v off =
-    if is_scalarizable v then (
-      match member_fields v.vtype off with
-      | Some fields ->
-        let path = String.concat "." (List.map (fun f -> f.fname) fields) in
-        let f = List.hd (List.rev fields) in
-        let member = {v with
-                      vname = v.vname ^ "." ^ path;
-                      vtype = f.ftype;
-                      vattr = List.concat_map (fun f -> f.fattr) fields @ v.vattr; (* preserve goblint_relation_track attribute, which may be on struct or field *)
-                      vid = member_vid v path;
-                     }
-        in
-        if Tracked.varinfo_tracked member && register member (v, off) then
-          Some member
-        else
-          None
-      | None -> None
+    if is_scalarizable v && is_member_offset v.vtype off then (
+      let member = MemberMap.to_varinfo {struct_var = v; offset = off} in
+      if Tracked.varinfo_tracked member then
+        Some member
+      else
+        None
     )
     else
       None
@@ -224,10 +228,7 @@ struct
   end
 
   let scalarize_exp e =
-    if is_enabled () then
-      visitCilExpr scalarize_visitor e
-    else
-      e
+    visitCilExpr scalarize_visitor e
 
   let split_offsets = function
     | (Var v, off) when is_scalarizable v ->

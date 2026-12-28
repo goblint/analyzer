@@ -38,7 +38,17 @@ struct
   (** Struct members are represented by separate variables in the relation.
       All lvalues and expressions from the program are scalarized before being passed to {!RD}
       and unscalarized by [ask_of_man] and {!invariant_state} before being passed outside. *)
-  module Scalarize = Scalarization.Make (RD.Tracked)
+  module Scalarize = Scalarization.Make (RD.Tracked) (
+    struct
+      let max_members () =
+        if GobConfig.get_bool "ana.relation.struct-members" then
+          match GobConfig.get_int "ana.relation.struct-members-limit" with
+          | 0 -> max_int
+          | limit -> limit
+        else
+          0
+    end
+    )
 
   let ask_of_man man = Scalarization.unscalarize_ask (Analyses.ask_of_man man)
 
@@ -953,6 +963,7 @@ struct
       )
 
   let init marshal =
+    Scalarization.reset ();
     Priv.init ()
 
   let store_data file =
