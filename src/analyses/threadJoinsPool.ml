@@ -57,6 +57,8 @@ struct
   let smart_leq _ _ = leq
 end
 
+(* The smart operations cannot be used: they evaluate the pivots in both states, but [D.join] has no access to integer values.
+   Instead, [move_partition_pivots] partitions by the index when a loop starts, such that both states at the loop head usually have the same pivot. *)
 module PoolArray = ArrayDomain.PartitionedWithLength (Slot)
 module Arrays = MapDomain.PatriciaMapBot (Basetype.Variables) (PoolArray)
 module Scalars = MapDomain.PatriciaMapBot (Basetype.Variables) (TIDs)
