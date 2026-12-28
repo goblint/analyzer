@@ -1384,7 +1384,7 @@ struct
         not (is_private ask man.local v)
         && match Cil.unrollType v.vtype with
         | TComp _ | TInt _ | TEnum _ -> true
-        | typ -> contains_handles typ || man.ask (Queries.IsAllocVar v)
+        | _ -> contains_handles v.vtype || man.ask (Queries.IsAllocVar v) (* not the unrolled type, as [pthread_t] is recognized by its name and may be a pointer *)
       in
       AD.iter (function
           | Addr (v, offset) when may_be_tracked v -> record_write man (V.written v) (written_offset ask v offset)
