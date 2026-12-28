@@ -128,18 +128,13 @@ struct
     let tids = Scalars.fold (fun _ -> TIDs.join) scalars lost in
     Arrays.fold (fun _ a acc -> TIDs.join acc (array_threads (normalize a))) arrays tids
 
-  let rec is_thread_type = function
-    | TNamed ({tname = "pthread_t"; _}, _) -> true
-    | TNamed ({ttype; _}, _) -> is_thread_type ttype
-    | _ -> false
-
   type length =
     | Constant of Z.t
     | Symbolic of exp (** Length of a variable-length array, evaluated at its declaration. *)
 
   let array_info typ =
     match Cil.unrollType typ with
-    | TArray (element, Some length, _) when is_thread_type element ->
+    | TArray (element, Some length, _) when ValueDomain.Compound.is_thread_type element ->
       begin match Cil.getInteger (Cil.constFold true length) with
         | Some length -> Some (Constant length)
         | None -> Some (Symbolic length)
@@ -241,7 +236,7 @@ struct
 
   let points_to_thread typ =
     match Cil.unrollType typ with
-    | TPtr (typ, _) -> is_thread_type typ
+    | TPtr (typ, _) -> ValueDomain.Compound.is_thread_type typ
     | _ -> false
 
   (** The element of an allocated block accessed by [Mem pointer], if it is known exactly. *)
@@ -267,14 +262,14 @@ struct
 
   let direct_storage ask st lval =
     match normalize_lval lval with
-    | Var v, NoOffset when is_thread_type v.vtype -> Some (Scalar v)
+    | Var v, NoOffset when ValueDomain.Compound.is_thread_type v.vtype -> Some (Scalar v)
     | Var v, Index (index, NoOffset) when supported_index ask index ->
       begin match array_info v.vtype with
         | Some (Constant length) -> Some (Element (v, Some length, index))
         | Some (Symbolic _) -> Some (Element (v, None, index))
         | None -> None
       end
-    | Mem pointer, NoOffset as lval when is_thread_type (Cilfacade.typeOfLval lval) -> block_element ask st pointer
+    | Mem pointer, NoOffset as lval when ValueDomain.Compound.is_thread_type (Cilfacade.typeOfLval lval) -> block_element ask st pointer
     | _ -> None
 
   (* A cast through a narrower type can change the handle. *)
@@ -345,7 +340,7 @@ struct
     | None -> v.vglob || ThreadEscape.has_escaped ask v
 
   let is_thread_storage_root v =
-    is_thread_type v.vtype || Option.is_some (array_info v.vtype)
+    ValueDomain.Compound.is_thread_type v.vtype || Option.is_some (array_info v.vtype)
 
   let poison_var v st =
     match Arrays.find_opt v (arrays st), Scalars.find_opt v (scalars st) with
@@ -593,8 +588,8 @@ struct
   (** The number [n] of handles in an allocation of size [n * sizeof (pthread_t)]. *)
   let allocated_handles size =
     let is_thread_size = function
-      | SizeOf typ -> is_thread_type typ
-      | SizeOfE e -> is_thread_type (Cilfacade.typeOf e)
+      | SizeOf typ -> ValueDomain.Compound.is_thread_type typ
+      | SizeOfE e -> ValueDomain.Compound.is_thread_type (Cilfacade.typeOf e)
       | _ -> false
     in
     match size with
