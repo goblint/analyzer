@@ -167,7 +167,7 @@ struct
      another thread or an unknown function. Then [ids[i]] need not be the same
      slot, although [i] is syntactically equal to itself. *)
   let can_partition_by ask v =
-    not v.vglob && Cil.isIntegralType v.vtype && not (ValueDomain.Compound.is_thread_type v.vtype) && not (BaseUtil.is_volatile v) && not (ThreadEscape.has_escaped ask v)
+    Cil.isIntegralType v.vtype && not (ValueDomain.Compound.is_thread_type v.vtype) && not (BaseUtil.is_volatile v) && not (BaseUtil.is_global ask v)
 
   let supported_index ask index =
     match Cil.stripCasts index with
@@ -203,12 +203,12 @@ struct
   let rec strip_exact_casts (ask: Queries.ask) exp =
     match exp with
     | CastE (_, typ, e) when Cil.isIntegralType typ && Cil.isIntegralType (Cilfacade.typeOf e) ->
-      let min, max = IntDomain.Size.range (Cilfacade.get_ikind typ) in
-      let within (l, u) = Z.leq min l && Z.leq u max in
       let exact =
-        within (IntDomain.Size.range (Cilfacade.get_ikind (Cilfacade.typeOf e))) ||
+        IntDomain.Size.is_cast_injective ~from_type:(Cilfacade.typeOf e) ~to_type:typ ||
         match ask.f (Queries.EvalInt e) with
-        | `Lifted i -> GobOption.exists2 (fun l u -> within (l, u)) (IntDomain.IntDomTuple.minimal i) (IntDomain.IntDomTuple.maximal i)
+        | `Lifted i ->
+          let min, max = IntDomain.Size.range (Cilfacade.get_ikind typ) in
+          GobOption.exists2 (fun l u -> Z.leq min l && Z.leq u max) (IntDomain.IntDomTuple.minimal i) (IntDomain.IntDomTuple.maximal i)
         | `Bot
         | `Top -> false
       in
@@ -394,7 +394,7 @@ struct
     || ask.f (Queries.IsMultiple v)
     || match Blocks.find_opt v (blocks st) with
     | Some (_, exposed) -> exposed
-    | None -> v.vglob || ThreadEscape.has_escaped ask v
+    | None -> BaseUtil.is_global ask v
 
   (** Give up all handles in [v] which may overlap with [offset]. *)
   let poison_offset v offset st =
@@ -600,7 +600,7 @@ struct
 
   (** Whether only the current thread and functions it calls directly with the address can access the target of [lval]. *)
   let is_private_lval (ask: Queries.ask) lval =
-    let is_private v = not v.vglob && not (ThreadEscape.has_escaped ask v) in
+    let is_private v = not (BaseUtil.is_global ask v) in
     match lval with
     | Var v, _ -> is_private v
     | Mem _, _ ->
