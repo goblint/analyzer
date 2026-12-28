@@ -16,8 +16,7 @@
     unsupported operation, or cannot be represented precisely enough, its
     obligations are moved to the permanent [lost] set.  A thread ID is only
     reported as must-joined if no instance of it remains in a slot or in
-    [lost].  This is the coverage condition missing from the proof of concept
-    in https://github.com/goblint/analyzer/pull/1180.  The supported storage
+    [lost].  The supported storage
     is local scalars and local arrays indexed by constants or plain local
     scalars that have not escaped.
 
