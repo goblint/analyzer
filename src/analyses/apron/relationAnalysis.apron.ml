@@ -35,9 +35,7 @@ struct
 
   module RV = RD.V
 
-  (** Struct members are represented by separate variables in the relation.
-      All lvalues and expressions from the program are scalarized before being passed to {!RD}
-      and unscalarized by [ask_of_man] and {!invariant_state} before being passed outside. *)
+  (** Decides which members of local structs are tracked in the relation. *)
   module Scalarize = Scalarization.Make (RD.Tracked) (
     struct
       let max_members () =
@@ -49,8 +47,6 @@ struct
           0
     end
     )
-
-  let ask_of_man man = Scalarization.unscalarize_ask (Analyses.ask_of_man man)
 
   module PCU = PCU(RD)
 
@@ -103,7 +99,7 @@ struct
           SkipChildren
     end
     in
-    let e' = visitCilExpr visitor (Scalarize.scalarize_exp e) in
+    let e' = visitCilExpr visitor e in
     let rel = RD.add_vars st.rel (List.map RV.local (VH.to_seq_values v_ins |> List.of_seq)) in (* add temporary g#in-s *)
     let rel' = VH.fold (fun v v_in rel ->
         if M.tracing then M.trace "relation" "read_global %a %a" CilType.Varinfo.pretty v CilType.Varinfo.pretty v_in;
@@ -161,19 +157,19 @@ struct
     )
 
   let rec assign_to_global_wrapper (ask:Queries.ask) getg sideg st lv f =
-    match Scalarize.scalarize_lval lv with
-    | (Var v, NoOffset) when RD.Tracked.varinfo_tracked v ->
-      if not v.vglob && not (ThreadEscape.has_escaped ask v) then (
+    match lv with
+    | (Var v, off) when Scalarize.is_tracked (v, off) ->
+      if off <> NoOffset || not v.vglob && not (ThreadEscape.has_escaped ask v) then ( (* tracked struct members are never global or escaped *)
         if ask.f (Queries.IsMultiple v) then
-          {st with rel = RD.join (f st v) st.rel}
+          {st with rel = RD.join (f st (v, off)) st.rel}
         else
-          {st with rel = f st v}
+          {st with rel = f st (v, off)}
       )
       else (
         let v_out = Cilfacade.create_var @@ makeVarinfo false (v.vname ^ "#out") v.vtype in (* temporary local g#out for global g *)
         v_out.vattr <- v.vattr; (*copy the attributes because the tracking may depend on them. Otherwise an assertion fails *)
         let st = {st with rel = RD.add_vars st.rel [RV.local v_out]} in (* add temporary g#out *)
-        let st' = {st with rel = f st v_out} in (* g#out = e; *)
+        let st' = {st with rel = f st (v_out, NoOffset)} in (* g#out = e; *)
         if M.tracing then M.trace "relation" "write_global %a %a" CilType.Varinfo.pretty v CilType.Varinfo.pretty v_out;
         let st' = write_global ask getg sideg st' v v_out in (* g = g#out; *)
         let rel'' = RD.remove_vars st'.rel [RV.local v_out] in (* remove temporary g#out *)
@@ -215,14 +211,16 @@ struct
     res
   )
 
-  let assert_type_bounds ask rel x =
-    assert (RD.Tracked.varinfo_tracked x);
-    match Cilfacade.get_ikind x.vtype with
+  let assert_type_bounds ask rel (x, off) =
+    let lval = (Var x, off) in
+    let typ = Cilfacade.typeOfLval lval in
+    assert (RD.Tracked.type_tracked typ);
+    match Cilfacade.get_ikind typ with
     | ik ->
       let (type_min, type_max) = IntDomain.Size.range ik in
       (* TODO: don't go through CIL exp? *)
-      let e1 = BinOp (Le, Lval (Cil.var x), (Cil.kintegerCilint ik type_max), intType) in
-      let e2 = BinOp (Ge, Lval (Cil.var x), (Cil.kintegerCilint ik type_min), intType) in
+      let e1 = BinOp (Le, Lval lval, (Cil.kintegerCilint ik type_max), intType) in
+      let e2 = BinOp (Ge, Lval lval, (Cil.kintegerCilint ik type_min), intType) in
       (* TODO: do not duplicate no_overflow defined via ask: https://github.com/goblint/analyzer/pull/1297#discussion_r1477281950 *)
       let rel = RD.assert_inv ask rel e1 false (no_overflow ask e1) in (* TODO: how can be overflow when asserting type bounds? *)
       let rel = RD.assert_inv ask rel e2 false (no_overflow ask e2) in
@@ -266,9 +264,9 @@ struct
 
   let invalidate_one ask man st lv =
     List.fold_left (fun st lv ->
-        assign_to_global_wrapper ask man.global man.sideg st lv (fun st v ->
-            let rel' = RD.forget_vars st.rel [RV.local v] in
-            assert_type_bounds ask rel' v (* re-establish type bounds after forget *) (* TODO: no_overflow on wrapped *)
+        assign_to_global_wrapper ask man.global man.sideg st lv (fun st mval ->
+            let rel' = RD.forget_vars st.rel [RV.local_mval mval] in
+            assert_type_bounds ask rel' mval (* re-establish type bounds after forget *) (* TODO: no_overflow on wrapped *)
           )
       ) st (Scalarize.split_lval lv)
 
@@ -277,12 +275,12 @@ struct
     let simplified_e = replace_deref_exps man.ask e in
     if M.tracing then M.traceli "relation" "assign %a = %a (simplified to %a)" d_lval lv  d_exp e d_exp simplified_e;
     let ask = ask_of_man man in
-    let r = assign_to_global_wrapper ask man.global man.sideg st lv (fun st v ->
+    let r = assign_to_global_wrapper ask man.global man.sideg st lv (fun st mval ->
         assign_from_globals_wrapper ask man.global st simplified_e (fun apr' e' ->
-            if M.tracing then M.traceli "relation" "assign inner %a = %a (%a)" CilType.Varinfo.pretty v d_exp e' d_plainexp e';
+            if M.tracing then M.traceli "relation" "assign inner %a = %a (%a)" d_lval (Var (fst mval), snd mval) d_exp e' d_plainexp e';
             if M.tracing then M.trace "relation" "st: %a" RD.pretty apr';
-            let r = RD.assign_exp ask apr' (RV.local v) e' (no_overflow ask simplified_e) in
-            let r' = assert_type_bounds ask r v in
+            let r = RD.assign_exp ask apr' (RV.local_mval mval) e' (no_overflow ask simplified_e) in
+            let r' = assert_type_bounds ask r mval in
             if M.tracing then M.traceu "relation" "-> %a" RD.pretty r';
             if RD.is_bot_env r' then raise Deadcode;
             r'
@@ -292,13 +290,13 @@ struct
     if M.tracing then M.traceu "relation" "-> %a" D.pretty r;
     r
 
-  (** Copy member variables to relation variables in parallel, which is much cheaper than individual assignments.
+  (** Copy struct members to relation variables in parallel, which is much cheaper than individual assignments.
       Type bounds need not be asserted, because they are inherited from the source.
       @return [None] if some source is not in the relation. *)
   let copy_members rel copies =
-    if List.for_all (fun (_, member) -> RD.mem_var rel (RV.local member)) copies then (
+    if List.for_all (fun (_, member) -> RD.mem_var rel (RV.local_mval member)) copies then (
       let rel = RD.copy rel in
-      RD.assign_var_parallel_with rel (List.map (Tuple2.map2 RV.local) copies);
+      RD.assign_var_parallel_with rel (List.map (Tuple2.map2 RV.local_mval) copies);
       Some rel
     )
     else
@@ -323,7 +321,10 @@ struct
         let open GobOption.Syntax in
         let* copies =
           assigns
-          |> List.filter_map (fun (lv, e) -> Option.map (fun member -> (RV.local member, e)) (Scalarize.member_of_lval lv))
+          |> List.filter_map (function
+              | ((Var v, off), e) when Scalarize.is_tracked (v, off) -> Some (RV.local_mval (v, off), e)
+              | _ -> None
+            )
           |> Scalarize.members_of_exps
         in
         copy_members st.rel copies
@@ -362,12 +363,12 @@ struct
     in
     List.fold (fun vs e -> VS.join vs (to_vs e)) (VS.empty ()) args
 
-  (** Whether variable (or the struct it is a member of) is a formal or local of the function. *)
+  (** Whether variable is a formal or local of the function. *)
   let is_local_of fundec v =
     (* TODO: currently, we pass all locals of the caller to the callee, provided one of them is reachable to preserve relationality *)
     (* there should be smarter ways to do this, e.g. by keeping track of which values are written etc. ... *)
     (* See, e.g, Beckschulze E, Kowalewski S, Brauer J (2012) Access-based localization for octagons. Electron Notes Theor Comput Sci 287:29–40 *)
-    let equal = CilType.Varinfo.equal (Scalarization.owner v) in (* TODO: optimize *)
+    let equal = CilType.Varinfo.equal v in (* TODO: optimize *)
     List.exists equal fundec.sformals || List.exists equal fundec.slocals
 
   (** Tracked formals and corresponding arguments, with structs split into members.
@@ -376,8 +377,8 @@ struct
     GobList.combine_short f.sformals args (* TODO: is it right to ignore missing formals/args? *)
     |> List.concat_map (fun (x, e) -> Scalarize.split_assign (Cil.var x) e)
     |> List.filter_map (fun (lv, e) ->
-        match Scalarize.scalarize_lval lv, e with
-        | (Var x, NoOffset), Some e when RD.Tracked.varinfo_tracked x -> Some (x, e)
+        match lv, e with
+        | (Var x, off), Some e when Scalarize.is_tracked (x, off) -> Some ((x, off), e)
         | _, _ -> None
       )
 
@@ -386,9 +387,9 @@ struct
     let st = man.local in
     let arg_assigns =
       formal_args f args
-      |> List.map (Tuple2.map1 RV.arg)
+      |> List.map (Tuple2.map1 RV.arg_mval)
     in
-    let arg_vars = List.map RV.arg (Scalarize.scalar_vars f.sformals) in (* also contains formals with missing/unknown args, which remain unconstrained *)
+    let arg_vars = List.map RV.arg_mval (Scalarize.scalars f.sformals) in (* also contains formals with missing/unknown args, which remain unconstrained *)
     let new_rel = RD.add_vars st.rel arg_vars in
     (* RD.assign_exp_parallel_with new_rel arg_assigns; (* doesn't need to be parallel since exps aren't arg vars directly *) *)
     (* TODO: parallel version of assign_from_globals_wrapper? *)
@@ -407,7 +408,7 @@ struct
     let any_local_reachable = any_local_reachable fundec reachable_from_args in
     RD.remove_filter_with new_rel (fun var ->
         match RV.find_metadata var with
-        | Some (Local v) when is_local_of fundec v && not (any_local_reachable || ThreadEscape.has_escaped (ask_of_man man) v) -> true (* remove caller locals provided they are unreachable *)
+        | Some (Local (v, _)) when is_local_of fundec v && not (any_local_reachable || ThreadEscape.has_escaped (ask_of_man man) v) -> true (* remove caller locals provided they are unreachable *)
         | Some (Arg _) when not (List.mem_cmp Apron.Var.compare var arg_vars) -> true (* remove caller args, but keep just added args *)
         | _ -> false (* keep everything else (just added args, globals, global privs) *)
       );
@@ -421,15 +422,15 @@ struct
   let body man f =
     let st = man.local in
     let ask = ask_of_man man in
-    let formals = Scalarize.scalar_vars f.sformals in
-    let locals = Scalarize.scalar_vars f.slocals in
-    let new_rel = RD.add_vars st.rel (List.map RV.local (formals @ locals)) in
+    let formals = Scalarize.scalars f.sformals in
+    let locals = Scalarize.scalars f.slocals in
+    let new_rel = RD.add_vars st.rel (List.map RV.local_mval (formals @ locals)) in
     (* TODO: do this after local_assigns? *)
     let new_rel = List.fold_left (fun new_rel x ->
         assert_type_bounds ask new_rel x
       ) new_rel (formals @ locals)
     in
-    let local_assigns = List.map (fun x -> (RV.local x, RV.arg x)) formals in
+    let local_assigns = List.map (fun x -> (RV.local_mval x, RV.arg_mval x)) formals in
     RD.assign_var_parallel_with new_rel local_assigns; (* doesn't need to be parallel since arg vars aren't local vars *)
     {st with rel = new_rel}
 
@@ -458,8 +459,8 @@ struct
         (* default value rel' leaves return variables unconstrained *)
     in
     let local_vars =
-      Scalarize.scalar_vars (f.sformals @ f.slocals)
-      |> List.map RV.local
+      Scalarize.scalars (f.sformals @ f.slocals)
+      |> List.map RV.local_mval
     in
     RD.remove_vars_with new_rel local_vars;
     let st' = {st with rel = new_rel} in
@@ -487,7 +488,7 @@ struct
       formal_args f args
       (* Do not do replacement for actuals whose value may be modified after the call *)
       |> List.filter filter_actuals
-      |> List.map (Tuple2.map1 RV.arg)
+      |> List.map (Tuple2.map1 RV.arg_mval)
     in
     (* RD.substitute_exp_parallel_with new_fun_rel arg_substitutes; (* doesn't need to be parallel since exps aren't arg vars directly *) *)
     (* TODO: parallel version of assign_from_globals_wrapper? *)
@@ -502,17 +503,17 @@ struct
       ) new_fun_rel arg_substitutes
     in
     let any_local_reachable = any_local_reachable fundec reachable_from_args in
-    let arg_vars = Scalarize.scalar_vars f.sformals |> List.map RV.arg in
+    let arg_vars = Scalarize.scalars f.sformals |> List.map RV.arg_mval in
     if M.tracing then M.tracel "combine-rel" "relation remove vars: %a" (docList (GobApron.Var.pretty ())) arg_vars;
     RD.remove_vars_with new_fun_rel arg_vars; (* fine to remove arg vars that also exist in caller because unify from new_rel adds them back with proper constraints *)
     let tainted = f_ask.f Queries.MayBeTainted in
     let tainted_vars = TaintPartialContexts.conv_varset tainted in
     let new_rel = RD.keep_filter st.rel (fun var ->
         match RV.find_metadata var with
-        | Some (Local v) when is_local_of fundec v && not (any_local_reachable || ThreadEscape.has_escaped ask v) -> true (* keep caller locals, provided they were not passed to the function *)
+        | Some (Local (v, _)) when is_local_of fundec v && not (any_local_reachable || ThreadEscape.has_escaped ask v) -> true (* keep caller locals, provided they were not passed to the function *)
         | Some (Arg _) -> true (* keep caller args *)
         | Some ((Local _ | Global _)) when not (RD.mem_var new_fun_rel var) -> false (* remove locals and globals, for which no record exists in the new_fun_apr *)
-        | Some ((Local v | Global v)) when not (TaintPartialContexts.VS.mem (Scalarization.owner v) tainted_vars) -> true (* keep locals and globals, which have not been touched by the call *)
+        | Some ((Local (v, _) | Global v)) when not (TaintPartialContexts.VS.mem v tainted_vars) -> true (* keep locals and globals, which have not been touched by the call *)
         | _ -> false (* remove everything else (globals, global privs, reachable things from the caller) *)
       )
     in
@@ -534,9 +535,9 @@ struct
       with Cilfacade.TypeOfError _ -> false
     in
     let assign_return lv st off =
-      assign_to_global_wrapper ask man.global man.sideg st (addOffsetLval off lv) (fun st v ->
-          let rel = RD.assign_var st.rel (RV.local v) (RV.return off) in
-          assert_type_bounds ask rel v (* TODO: should be done in return instead *)
+      assign_to_global_wrapper ask man.global man.sideg st (addOffsetLval off lv) (fun st mval ->
+          let rel = RD.assign_var st.rel (RV.local_mval mval) (RV.return off) in
+          assert_type_bounds ask rel mval (* TODO: should be done in return instead *)
         )
     in
     let unify_st' = Option.map_default (fun lv ->
@@ -671,7 +672,7 @@ struct
       let (rel, e_inv, v_ins_inv) = read_globals_to_locals_inv ask man.global man.local priv_vars in
       (* filter variables *)
       let var_filter v = match RV.find_metadata v with
-        | Some (Local v) ->
+        | Some (Local (v, _)) ->
           if VH.mem v_ins_inv v then
             keep_global
           else if ThreadEscape.has_escaped ask v then
@@ -683,7 +684,7 @@ struct
         | _ -> false
       in
       let rel = RD.keep_filter rel var_filter in
-      (rel, fun e -> Scalarization.unscalarize_exp (e_inv e))
+      (rel, e_inv)
     )
     else (
       (* filter variables *)
@@ -693,7 +694,7 @@ struct
         | _ -> false
       in
       let apr = RD.keep_filter man.local.rel var_filter in
-      (apr, Scalarization.unscalarize_exp)
+      (apr, Fun.id)
     )
 
   let invariant_exps = RelationCil.invariant_exps (module RV) RD.invariant_constraints
@@ -711,14 +712,15 @@ struct
     (* AnyPrev variables of struct members cannot be expressed in transition invariants. *)
     let apr = RD.remove_filter apr (fun var ->
         match RV.find_metadata var with
-        | Some (Local v) -> Scalarization.is_member v
+        | Some (Local (_, NoOffset)) -> false
+        | Some (Local _) -> true
         | _ -> false
       )
     in
     let vars = RD.vars apr in
     let loop_counter_vis = List.filter_map (fun var ->
-        match RV.to_cil_varinfo var with
-        | Some vi when TerminationPreprocessing.VarToStmt.mem vi !LoopTermination.loop_counters -> Some vi
+        match RV.to_cil_lval var with
+        | Some (Var vi, NoOffset) when TerminationPreprocessing.VarToStmt.mem vi !LoopTermination.loop_counters -> Some vi
         | _ -> None
       ) vars
     in
@@ -727,9 +729,9 @@ struct
       assert (not vi.vglob); (* loop counters should all be local *)
       let anyprev_vars = List.map (fun var ->
           match RV.find_metadata var with
-          | Some (Local x) -> RV.local (TransitionInvariant.ExtVarMap.to_varinfo (AnyPrev x))
+          | Some (Local (x, NoOffset)) -> RV.local (TransitionInvariant.ExtVarMap.to_varinfo (AnyPrev x))
           | Some (Global x) -> RV.global (TransitionInvariant.ExtVarMap.to_varinfo (AnyPrev x))
-          | _ -> assert false (* should be filtered out by invariant_state *)
+          | _ -> assert false (* should be filtered out by invariant_state and above *)
         ) vars
       in
       let anyprev_apr = (* apr, but all vars have been replaced with corresponding AnyPrev vars while maintaining their relations *)
@@ -869,8 +871,8 @@ struct
       let e = replace_deref_exps man.ask e in
       let (rel, e, v_ins) = read_globals_to_locals ask man.global man.local e in
 
-      let vars = Basetype.CilExp.get_vars e |> List.unique ~eq:CilType.Varinfo.equal |> List.filter RD.Tracked.varinfo_tracked in
-      let rel = RD.forget_vars rel (List.map RV.local vars) in (* havoc *)
+      let vars = Scalarize.scalars_of_exp e in
+      let rel = RD.forget_vars rel (List.map RV.local_mval vars) in (* havoc *)
       let rel = List.fold_left (assert_type_bounds ask) rel vars in (* add type bounds to avoid overflow in top state *)
       let rec dummyask =
         (* assert_inv calls texpr1_expr_of_cil_exp, which simplifies the constraint based on the pre-state of the transition;
@@ -897,7 +899,7 @@ struct
       let rel = RD.assert_inv dummyask rel e false (no_overflow ask e_orig) in (* assume *)
       let rel =
         if GobConfig.get_bool "ana.apron.strengthening" then
-          RD.keep_vars rel (List.map RV.local vars) (* restrict *)
+          RD.keep_vars rel (List.map RV.local_mval vars) (* restrict *)
         else
           rel (* naive unassume: will be homogeneous join below *)
       in
@@ -945,7 +947,6 @@ struct
       )
 
   let init marshal =
-    Scalarization.reset ();
     Priv.init ()
 
   let store_data file =

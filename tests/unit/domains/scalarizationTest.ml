@@ -7,39 +7,41 @@ module Scalarize = Scalarization.Make (RelationCil.AutotuneTracked) (struct let 
 let make_struct name fields =
   let comp = mkCompInfo true name (fun _ -> List.map (fun f -> (f, intType, None, [], locUnknown)) fields) [] in
   let v = {(makeVarinfo false "s" (TComp (comp, []))) with vid = 320} in
-  let lval f = (Var v, Field (getCompField comp f, NoOffset)) in
-  (v, lval)
+  let offset f = Field (getCompField comp f, NoOffset) in
+  (v, offset)
 
-let is_member lval = Option.is_some (Scalarize.member_of_lval lval)
+let test_scalars _ =
+  let (v, offset) = make_struct "scalars" ["x"; "y"] in
+  let i = makeVarinfo false "i" intType in
+  let offsets v = List.map snd (Scalarize.scalars [v]) in
+  let assert_offsets msg expected actual =
+    assert_bool msg (List.equal CilType.Offset.equal expected actual)
+  in
+  assert_offsets "struct" [offset "x"; offset "y"] (offsets v);
+  assert_offsets "scalar" [NoOffset] (offsets i);
+  assert_offsets "address taken" [] (offsets {v with vaddrof = true});
+  assert_offsets "global" [] (offsets {v with vglob = true});
+  assert_bool "entire struct" (not (Scalarize.is_tracked (v, NoOffset)))
 
-let test_roundtrip _ =
-  let (_, lval) = make_struct "roundtrip" ["x"; "y"] in
-  let e = BinOp (PlusA, Lval (lval "x"), Lval (lval "y"), intType) in
-  let e' = Scalarize.scalarize_exp e in
-  assert_bool "scalarized" (not (CilType.Exp.equal e e'));
-  assert_bool "unscalarized" (CilType.Exp.equal e (Scalarization.unscalarize_exp e'))
-
-(** Members with colliding hashes must not be confused. *)
-let test_collision _ =
-  let (a, b) = ("f3415", "f22159") in
-  let (v, lval) = make_struct "collision" [a; b] in
-  let vid lval = Scalarization.Member.create_vid {struct_var = v; offset = snd lval} in
-  assert_equal ~msg:"hashes collide" ~printer:string_of_int (vid (lval a)) (vid (lval b));
-  let var lval = Option.get (Scalarize.member_of_lval lval) in
-  assert_bool "different variables" (not (CilType.Varinfo.equal (var (lval a)) (var (lval b))));
-  let e = BinOp (PlusA, Lval (lval a), Lval (lval b), intType) in
-  assert_bool "not confused" (CilType.Exp.equal e (Scalarization.unscalarize_exp (Scalarize.scalarize_exp e)))
+let test_scalars_of_exp _ =
+  let (v, offset) = make_struct "scalars_of_exp" ["x"; "y"] in
+  let x = Lval (Var v, offset "x") in
+  match Scalarize.scalars_of_exp (BinOp (PlusA, x, x, intType)) with
+  | [(v', off)] ->
+    assert_bool "variable" (CilType.Varinfo.equal v v');
+    assert_bool "offset" (CilType.Offset.equal (offset "x") off)
+  | _ -> assert_failure "expected exactly one member"
 
 let test_limit _ =
   let fields n = List.init n (fun i -> "m" ^ string_of_int i) in
-  let (_, at) = make_struct "at_limit" (fields 16) in
-  let (_, above) = make_struct "above_limit" (fields 17) in
-  assert_bool "at limit" (is_member (at "m0"));
-  assert_bool "above limit" (not (is_member (above "m0")))
+  let (at, at_offset) = make_struct "at_limit" (fields 16) in
+  let (above, above_offset) = make_struct "above_limit" (fields 17) in
+  assert_bool "at limit" (Scalarize.is_tracked (at, at_offset "m0"));
+  assert_bool "above limit" (not (Scalarize.is_tracked (above, above_offset "m0")))
 
 let tests =
   "scalarizationTest" >::: [
-    "roundtrip" >:: test_roundtrip;
-    "collision" >:: test_collision;
+    "scalars" >:: test_scalars;
+    "scalars_of_exp" >:: test_scalars_of_exp;
     "limit" >:: test_limit;
   ]

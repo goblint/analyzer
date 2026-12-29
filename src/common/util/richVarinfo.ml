@@ -44,29 +44,21 @@ struct
   let store x vi =
     XH.replace !xh x vi
 
-  let to_varinfo_helper create_f store_f x =
+  let to_varinfo_helper store_f x =
     try
       XH.find !xh x
     with Not_found ->
-      let vi = create_f x in
+      let vi = create_var (X.name_varinfo x) (X.typ x) in
       store_f x vi;
       vi
 
-  let create x = create_var (X.name_varinfo x) (X.typ x)
-
   let to_varinfo x =
-    to_varinfo_helper create store x
+    to_varinfo_helper store x
 
   let marshal () = !xh
 
   let unmarshal = Option.iter ((:=) xh)
   let bindings () = List.of_seq (XH.to_seq !xh)
-end
-
-module type Custom =
-sig
-  include H
-  val create_varinfo: t -> varinfo
 end
 
 (* module to maintain bidirectional mappings between some type t and varinfo.
@@ -81,7 +73,6 @@ struct
     val from_varinfo: varinfo -> t option
     val mem_varinfo: varinfo -> bool
     val describe_varinfo: varinfo -> t -> string
-    val reset: unit -> unit
   end
 
   (* Collection of all BiVarinfo mappings.
@@ -110,7 +101,7 @@ struct
 
   (** For technical resaons, this functor cannot register the module it creates in [Collection] itself.
       Thus this functor is private to this file, and should only be used through the [Make] defined below. *)
-  module PrivateMake (X: Custom) =
+  module PrivateMake (X: H) =
   struct
     module M = Make(X)
     (* Mapping from varinfo to X.t *)
@@ -119,20 +110,12 @@ struct
     type marshal = M.marshal * t VH.t
     let vh = ref (VH.create 113)
 
-    (** Avoid confusing elements whose varinfos have the same [vid] due to a hash collision. *)
-    let rec avoid_collision vi =
-      if VH.mem !vh vi then
-        avoid_collision {vi with vid = vi.vid - 1}
-      else
-        vi
-
     let to_varinfo x =
-      let create_f x = avoid_collision (X.create_varinfo x) in
       let store_f x vi =
         M.store x vi;
         VH.replace !vh vi x
       in
-      M.to_varinfo_helper create_f store_f x
+      M.to_varinfo_helper store_f x
 
     let from_varinfo vi =
       VH.find_opt !vh vi
@@ -153,14 +136,10 @@ struct
       | None -> ()
 
     let bindings = M.bindings
-
-    let reset () =
-      M.XH.reset !M.xh;
-      VH.reset !vh
   end
 
   (** Create a BiVarinfoMap and register it in the collection *)
-  module MakeCustom (X: Custom) =
+  module Make (X: H) =
   struct
     module BiVarinfoMap = PrivateMake(X)
     include BiVarinfoMap
@@ -168,10 +147,4 @@ struct
       let m = (module BiVarinfoMap: S) in
       Collection.register_mapping m;
   end
-
-  module Make (X: H) =
-    MakeCustom (struct
-      include X
-      let create_varinfo x = create_var (name_varinfo x) (typ x)
-    end)
 end

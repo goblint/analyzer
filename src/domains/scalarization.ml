@@ -2,12 +2,8 @@
 
     A {e member} is a non-struct member (possibly in nested structs) of a local struct variable whose address is never taken.
     Such a member cannot be aliased, so it behaves exactly like a separate local variable.
-    Hence, each member is represented by its own {!GoblintCil.varinfo}, which an analysis can handle like any other local variable.
-    The analysis only has to
-    + replace lvalues and expressions from the program using {!S.scalarize_lval} and {!S.scalarize_exp},
-    + replace declared variables using {!S.scalar_vars},
-    + split up struct assignments using {!S.split_lval} and {!S.split_assign}, and
-    + translate back using {!unscalarize_exp}, {!unscalarize_ask} and {!owner} when communicating with the outside.
+    Hence, an analysis can track it, identified by the variable and offset, just like any other local variable.
+    This module decides which members are tracked and splits up struct assignments accordingly.
 
     The following are not scalarized:
     - globals (including static locals), because other analyses (e.g. for protecting mutexes) would have to know about their members,
@@ -17,85 +13,6 @@
     - structs with more than {!Params.max_members} members, because the cost of relational domains grows quickly with the number of variables. *)
 
 open GoblintCil
-
-module Member =
-struct
-  type t = {
-    struct_var: CilType.Varinfo.t;
-    offset: CilType.Offset.t; (** Only contains fields. *)
-  } [@@deriving eq, ord, hash]
-
-  let rec fields = function
-    | Field (f, off) -> f :: fields off
-    | NoOffset
-    | Index _ -> []
-
-  let name_varinfo {struct_var; offset} =
-    struct_var.vname ^ CilType.Offset.show offset
-
-  let typ {struct_var; offset} =
-    match List.rev (fields offset) with
-    | f :: _ -> f.ftype
-    | [] -> struct_var.vtype
-
-  let describe_varinfo _ {struct_var; _} =
-    "member of " ^ struct_var.vname
-
-  (** Similar to {!Cilfacade.create_var}, but
-      - depends on the [vid] of the struct, because structs with the same name may exist in different functions,
-      - uses a disjoint range, so it cannot collide with variables from there. *)
-  let create_vid {struct_var; offset} =
-    - (1 lsl 30) - Hashtbl.hash (string_of_int struct_var.vid ^ CilType.Offset.show offset) (* Hashtbl.hash returns less than 2^30 *)
-
-  let create_varinfo ({struct_var; offset} as x) =
-    {struct_var with
-     vname = name_varinfo x;
-     vtype = typ x;
-     vattr = List.concat_map (fun f -> f.fattr) (fields offset) @ struct_var.vattr; (* preserve goblint_relation_track attribute, which may be on struct or field *)
-     vid = create_vid x;
-    }
-end
-
-(** Mapping between struct members and variables representing them. *)
-module MemberMap = RichVarinfo.BiVarinfoMap.MakeCustom (Member)
-
-(** Must be called before analyzing (another version of) a program, because its variables may have changed. *)
-let reset = MemberMap.reset
-
-let is_member = MemberMap.mem_varinfo
-
-(** The variable declared in the program, which [v] is (a member of). *)
-let owner v =
-  match MemberMap.from_varinfo v with
-  | Some {struct_var; _} -> struct_var
-  | None -> v
-
-let unscalarize_visitor = object
-  inherit nopCilVisitor
-
-  method! vlval = function
-    | (Var v, off) ->
-      begin match MemberMap.from_varinfo v with
-        | Some {struct_var; offset} -> ChangeDoChildrenPost ((Var struct_var, addOffset off offset), Fun.id)
-        | None -> DoChildren
-      end
-    | _ -> DoChildren
-end
-
-(** Replace member variables with the struct members they represent. *)
-let unscalarize_exp e =
-  visitCilExpr unscalarize_visitor e
-
-(** Allow querying other analyses, which do not know about member variables, using scalarized expressions. *)
-let unscalarize_ask (ask: Queries.ask): Queries.ask =
-  let f (type a) (q: a Queries.t): a =
-    match q with
-    | EvalInt e -> ask.f (EvalInt (unscalarize_exp e))
-    | MaySignedOverflow e -> ask.f (MaySignedOverflow (unscalarize_exp e))
-    | IsMultiple v -> ask.f (IsMultiple (owner v))
-    | q -> ask.f q
-  in
-  {f}
 
 (** Whether assigning between the types is possible without reinterpreting structs. *)
 let compatible_types t1 t2 =
@@ -114,22 +31,19 @@ let exp_at_offset e off =
 
 module type S =
 sig
-  val member_offsets: typ -> offset list
-  (** Offsets of all scalarizable members of a struct type. Empty for other types. *)
-
   val value_offsets: typ -> offset list
   (** Offsets of all scalars which a value of the type consists of:
-      just {!GoblintCil.NoOffset} for tracked types and {!member_offsets} for others. *)
+      just {!GoblintCil.NoOffset} for tracked types and offsets of all scalarizable members for struct types. *)
 
-  val scalar_vars: varinfo list -> varinfo list
-  (** Tracked variables corresponding to declared variables:
+  val is_tracked: varinfo * offset -> bool
+  (** Whether it is a tracked variable or a tracked member of a scalarizable struct. *)
+
+  val scalars: varinfo list -> (varinfo * offset) list
+  (** Everything tracked for declared variables:
       tracked variables are kept, scalarizable structs are replaced with their tracked members and all others are removed. *)
 
-  val scalarize_lval: lval -> lval
-  (** Replace struct member with corresponding member variable, if possible. *)
-
-  val scalarize_exp: exp -> exp
-  (** Replace all struct members in the expression with corresponding member variables, if possible. *)
+  val scalars_of_exp: exp -> (varinfo * offset) list
+  (** Tracked variables and members which are read by the expression, without duplicates. *)
 
   val split_lval: lval -> lval list
   (** Split lvalue of struct type into its members, if it is scalarizable. *)
@@ -138,12 +52,9 @@ sig
   (** Split assignment (or argument passing) of struct type into assignments of its members, if it is scalarizable.
       The right-hand side is [None] if the member is assigned an unknown value. *)
 
-  val member_of_lval: lval -> varinfo option
-  (** Member variable corresponding to the lvalue, if there is one. *)
-
-  val members_of_exps: ('a * exp option) list -> ('a * varinfo) list option
-  (** Member variables corresponding to right-hand sides from {!split_assign}, if all of them have one.
-      Then the entire assignment just copies variables, which can be done in parallel. *)
+  val members_of_exps: ('a * exp option) list -> ('a * (varinfo * offset)) list option
+  (** Tracked members which right-hand sides from {!split_assign} consist of, if all of them are just a member.
+      Then the entire assignment just copies members, which can be done in parallel. *)
 end
 
 module type Params =
@@ -189,45 +100,50 @@ struct
   let is_scalarizable v =
     not v.vglob && not v.vaddrof && member_offsets v.vtype <> []
 
-  let rec is_member_offset typ off =
+  (** Whether offset is for a (nested) scalarizable member and has suitable attributes.
+      @param attrs Attributes of the variable and surrounding fields. *)
+  let rec is_member_offset attrs typ off =
     match unrollType typ, off with
     | TComp (c, _), Field (f, off') when c.cstruct && CilType.Compinfo.equal c f.fcomp && Option.is_none f.fbitfield ->
-      off' = NoOffset && Tracked.type_tracked f.ftype || is_member_offset f.ftype off'
+      let attrs = f.fattr @ attrs in (* goblint_relation_track attribute may be on struct or field *)
+      begin match off' with
+        | NoOffset -> Tracked.type_tracked f.ftype && Tracked.attributes_tracked attrs
+        | _ -> is_member_offset attrs f.ftype off'
+      end
     | _, _ -> false
 
-  let member_var v off =
-    if is_scalarizable v && is_member_offset v.vtype off then (
-      let member = MemberMap.to_varinfo {struct_var = v; offset = off} in
-      if Tracked.varinfo_tracked member then
-        Some member
-      else
-        None
-    )
-    else
-      None
+  let is_tracked_member (v, off) =
+    is_scalarizable v && is_member_offset v.vattr v.vtype off
 
-  let scalar_vars vs =
+  let is_tracked (v, off) =
+    match off with
+    | NoOffset -> Tracked.varinfo_tracked v
+    | _ -> is_tracked_member (v, off)
+
+  let scalars vs =
     List.concat_map (fun v ->
-        if Tracked.varinfo_tracked v then
-          [v]
-        else if is_scalarizable v then
-          List.filter_map (member_var v) (member_offsets v.vtype)
-        else
-          []
+        List.map (fun off -> (v, off)) (value_offsets v.vtype)
+        |> List.filter is_tracked
       ) vs
 
-  let member_of_lval = function
-    | (Var v, (Field _ as off)) -> member_var v off
-    | _ -> None
+  let scalars_of_exp e =
+    let acc = ref [] in
+    let visitor = object
+      inherit nopCilVisitor
 
-  let scalarize_lval lval =
-    match member_of_lval lval with
-    | Some member -> Cil.var member
-    | None -> lval
+      method! vlval = function
+        | (Var v, off) when is_tracked (v, off) ->
+          acc := (v, off) :: !acc;
+          SkipChildren
+        | _ -> DoChildren
+    end
+    in
+    ignore (visitCilExpr visitor e);
+    BatList.unique ~eq:(fun (v1, off1) (v2, off2) -> CilType.Varinfo.equal v1 v2 && CilType.Offset.equal off1 off2) !acc
 
   let members_of_exps l =
     let member_of_exp = function
-      | (x, Some (Lval lval)) -> Option.map (fun member -> (x, member)) (member_of_lval lval)
+      | (x, Some (Lval (Var v, off))) when is_tracked_member (v, off) -> Some (x, (v, off))
       | _ -> None
     in
     let members = List.filter_map member_of_exp l in
@@ -235,20 +151,6 @@ struct
       Some members
     else
       None
-
-  let scalarize_visitor = object
-    inherit nopCilVisitor
-
-    method! vlval lval =
-      let lval' = scalarize_lval lval in
-      if lval' == lval then
-        DoChildren
-      else
-        ChangeTo lval'
-  end
-
-  let scalarize_exp e =
-    visitCilExpr scalarize_visitor e
 
   let split_offsets = function
     | (Var v, off) when is_scalarizable v ->

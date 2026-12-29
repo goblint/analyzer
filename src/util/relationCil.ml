@@ -5,6 +5,9 @@ open GoblintCil
 module type Tracked =
 sig
   val type_tracked: typ -> bool
+  val attributes_tracked: attributes -> bool
+  (** Whether variables (or struct members) with the attributes should be tracked, assuming that their type is. *)
+
   val varinfo_tracked: varinfo -> bool
 end
 
@@ -23,10 +26,13 @@ module Tracked: Tracked =
 struct
   include TypeTracked
 
+  let attributes_tracked attrs =
+    let hasTrackAttribute = List.exists (fun (Attr(s,_)) -> s = "goblint_relation_track") in
+    not (GobConfig.get_bool "annotation.goblint_relation_track") || hasTrackAttribute attrs
+
   let varinfo_tracked vi =
     (* no vglob check here, because globals are allowed in relation, but just have to be handled separately *)
-    let hasTrackAttribute = List.exists (fun (Attr(s,_)) -> s = "goblint_relation_track") in
-    type_tracked vi.vtype && (not (GobConfig.get_bool "annotation.goblint_relation_track") || hasTrackAttribute vi.vattr)
+    type_tracked vi.vtype && attributes_tracked vi.vattr
 end
 
 (** To be used in autotuner. *)
@@ -34,16 +40,18 @@ module AutotuneTracked: Tracked =
 struct
   include TypeTracked
 
-  let isGoblintStub v = List.exists (fun (Attr(s,_)) -> s = "goblint_stub") v.vattr
+  let isGoblintStub = List.exists (fun (Attr(s,_)) -> s = "goblint_stub")
 
-  let varinfo_tracked vi = type_tracked vi.vtype && not (isGoblintStub vi) (* must not check for goblint_relation_track because the autotuner wants to add them based on this *)
+  let attributes_tracked attrs = not (isGoblintStub attrs)
+
+  let varinfo_tracked vi = type_tracked vi.vtype && attributes_tracked vi.vattr (* must not check for goblint_relation_track because the autotuner wants to add them based on this *)
 end
 
 module type RV =
 sig
   type t
   val pretty: unit -> t -> Pretty.doc
-  val to_cil_varinfo: t -> varinfo option
+  val to_cil_lval: t -> lval option
 end
 
 (** Render a linear constraint in signed long long arithmetic, moving negative
@@ -71,9 +79,9 @@ let exp_of_constraint (type var) (module RV: RV with type t = var) (linear_const
 
   (* Returned boolean indicates whether returned expression should be negated. *)
   let cil_exp_of_linexpr_term i v =
-    match RV.to_cil_varinfo v with
-    | Some vinfo when IntDomain.Size.is_cast_injective ~from_type:vinfo.vtype ~to_type:longlong ->
-      let var = Cilfacade.mkCast ~kind:Explicit ~e:(Lval(Var vinfo,NoOffset)) ~newt:longlong in
+    match RV.to_cil_lval v with
+    | Some lval when IntDomain.Size.is_cast_injective ~from_type:(Cilfacade.typeOfLval lval) ~to_type:longlong ->
+      let var = Cilfacade.mkCast ~kind:Explicit ~e:(Lval lval) ~newt:longlong in
       if Z.equal i Z.one then
         false, var
       else if Z.equal i Z.minus_one then
