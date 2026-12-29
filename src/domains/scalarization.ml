@@ -1,7 +1,8 @@
 (** Scalarization of struct variables for (relational) analyses that only track scalar variables.
 
     A {e member} is a non-struct member (possibly in nested structs) of a local struct variable whose address is never taken.
-    Such a member cannot be aliased, so it behaves exactly like a separate local variable.
+    Such a member can neither be aliased nor escape to other threads ([ThreadEscape] only considers variables whose address is taken),
+    so it behaves exactly like a separate local variable.
     Hence, an analysis can track it, identified by the variable and offset, just like any other local variable.
     This module decides which members are tracked and splits up struct assignments accordingly.
 
