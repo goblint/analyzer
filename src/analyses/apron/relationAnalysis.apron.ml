@@ -38,13 +38,8 @@ struct
   (** Decides which members of local structs are tracked in the relation. *)
   module Scalarize = Scalarization.Make (RD.Tracked) (
     struct
-      let max_members () =
-        if GobConfig.get_bool "ana.relation.struct-members" then
-          match GobConfig.get_int "ana.relation.struct-members-limit" with
-          | 0 -> max_int
-          | limit -> limit
-        else
-          0
+      let enabled () = GobConfig.get_bool "ana.relation.struct-members"
+      let max_members () = GobConfig.get_int "ana.relation.struct-members-limit"
     end
     )
 
@@ -290,51 +285,14 @@ struct
     if M.tracing then M.traceu "relation" "-> %a" D.pretty r;
     r
 
-  (** Copy struct members to relation variables in parallel, which is much cheaper than individual assignments.
-      Type bounds need not be asserted, because they are inherited from the source.
-      @return [None] if some source is not in the relation. *)
-  let copy_members rel copies =
-    if List.for_all (fun (_, member) -> RD.mem_var rel (RV.local_mval member)) copies then (
-      let rel = RD.copy rel in
-      RD.assign_var_parallel_with rel (List.map (Tuple2.map2 RV.local_mval) copies);
-      Some rel
-    )
-    else
-      None
-
   let assign man (lv:lval) e =
-    let st = man.local in
-    let assigns = Scalarize.split_assign lv e in
-    let assign_members () =
-      (* Members can be assigned sequentially because source and target structs are either disjoint or identical.
-         Queries are answered w.r.t. the state before all of the assignments. *)
-      List.fold_left (fun st (lv, e) ->
-          match e with
-          | Some e -> assign_scalar man st lv e
-          | None -> invalidate_one (ask_of_man man) man st lv
-        ) st assigns
-    in
-    match lv, assigns with
-    | (Var v, _), _ :: _ :: _ when not (man.ask (Queries.IsMultiple v)) ->
-      (* struct assignment *)
-      let copy =
-        let open GobOption.Syntax in
-        let* copies =
-          assigns
-          |> List.filter_map (function
-              | ((Var v, off), e) when Scalarize.is_tracked (v, off) -> Some (RV.local_mval (v, off), e)
-              | _ -> None
-            )
-          |> Scalarize.members_of_exps
-        in
-        copy_members st.rel copies
-      in
-      begin match copy with
-        | Some rel -> {st with rel}
-        | None -> assign_members ()
-      end
-    | _, _ ->
-      assign_members ()
+    (* Struct members can be assigned sequentially because source and target structs are either disjoint or identical.
+       Queries are answered w.r.t. the state before all of the assignments. *)
+    List.fold_left (fun st (lv, e) ->
+        match e with
+        | Some e -> assign_scalar man st lv e
+        | None -> invalidate_one (ask_of_man man) man st lv
+      ) man.local (Scalarize.split_assign lv e)
 
   let branch man e b =
     let st = man.local in
@@ -451,10 +409,7 @@ struct
       | offs ->
         let rel' = RD.add_vars st.rel (List.map RV.return offs) in
         Option.map_default (fun e ->
-            let copies = Scalarize.members_of_exps (List.map (fun off -> (RV.return off, Scalarization.exp_at_offset e off)) offs) in
-            match Option.bind copies (copy_members rel') with
-            | Some rel' -> rel'
-            | None -> List.fold_left (fun rel' off -> assign_return rel' e off) rel' offs
+            List.fold_left (fun rel' off -> assign_return rel' e off) rel' offs
           ) rel' e
         (* default value rel' leaves return variables unconstrained *)
     in

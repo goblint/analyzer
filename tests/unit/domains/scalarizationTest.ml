@@ -2,7 +2,11 @@ open Goblint_lib
 open OUnit2
 open GoblintCil
 
-module Scalarize = Scalarization.Make (RelationCil.AutotuneTracked) (struct let max_members () = 16 end)
+module MakeScalarize (Params: Scalarization.Params) = Scalarization.Make (RelationCil.AutotuneTracked) (Params)
+
+module Scalarize = MakeScalarize (struct let enabled () = true let max_members () = 16 end)
+module Unlimited = MakeScalarize (struct let enabled () = true let max_members () = 0 end)
+module Disabled = MakeScalarize (struct let enabled () = false let max_members () = 0 end)
 
 let make_struct name fields =
   let comp = mkCompInfo true name (fun _ -> List.map (fun f -> (f, intType, None, [], locUnknown)) fields) [] in
@@ -37,7 +41,9 @@ let test_limit _ =
   let (at, at_offset) = make_struct "at_limit" (fields 16) in
   let (above, above_offset) = make_struct "above_limit" (fields 17) in
   assert_bool "at limit" (Scalarize.is_tracked (at, at_offset "m0"));
-  assert_bool "above limit" (not (Scalarize.is_tracked (above, above_offset "m0")))
+  assert_bool "above limit" (not (Scalarize.is_tracked (above, above_offset "m0")));
+  assert_bool "no limit" (Unlimited.is_tracked (above, above_offset "m0"));
+  assert_bool "disabled" (not (Disabled.is_tracked (at, at_offset "m0")))
 
 let tests =
   "scalarizationTest" >::: [

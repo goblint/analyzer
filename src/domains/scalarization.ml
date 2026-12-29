@@ -51,17 +51,16 @@ sig
   val split_assign: lval -> exp -> (lval * exp option) list
   (** Split assignment (or argument passing) of struct type into assignments of its members, if it is scalarizable.
       The right-hand side is [None] if the member is assigned an unknown value. *)
-
-  val members_of_exps: ('a * exp option) list -> ('a * (varinfo * offset)) list option
-  (** Tracked members which right-hand sides from {!split_assign} consist of, if all of them are just a member.
-      Then the entire assignment just copies members, which can be done in parallel. *)
 end
 
 module type Params =
 sig
+  val enabled: unit -> bool
+  (** Whether to scalarize structs at all. *)
+
   val max_members: unit -> int
   (** Only scalarize structs with at most this many members.
-      0 disables scalarization. *)
+      0 means no limit. *)
 end
 
 module Make (Tracked: RelationCil.Tracked) (Params: Params): S =
@@ -80,10 +79,10 @@ struct
     | _ -> []
 
   let member_offsets typ =
-    let max_members = Params.max_members () in
-    if max_members > 0 then (
+    if Params.enabled () then (
+      let max_members = Params.max_members () in
       let offs = struct_offsets typ in
-      if List.compare_length_with offs max_members > 0 then
+      if max_members > 0 && List.compare_length_with offs max_members > 0 then
         [] (* all or nothing, so that all users agree on which members are tracked *)
       else
         offs
@@ -97,23 +96,21 @@ struct
     else
       member_offsets typ
 
-  let is_scalarizable v =
-    not v.vglob && not v.vaddrof && member_offsets v.vtype <> []
+  (** Offsets of all scalarizable members of a variable, regardless of their attributes. *)
+  let var_member_offsets v =
+    if v.vglob || v.vaddrof then
+      []
+    else
+      member_offsets v.vtype
 
-  (** Whether offset is for a (nested) scalarizable member and has suitable attributes.
-      @param attrs Attributes of the variable and surrounding fields. *)
-  let rec is_member_offset attrs typ off =
-    match unrollType typ, off with
-    | TComp (c, _), Field (f, off') when c.cstruct && CilType.Compinfo.equal c f.fcomp && Option.is_none f.fbitfield ->
-      let attrs = f.fattr @ attrs in (* goblint_relation_track attribute may be on struct or field *)
-      begin match off' with
-        | NoOffset -> Tracked.type_tracked f.ftype && Tracked.attributes_tracked attrs
-        | _ -> is_member_offset attrs f.ftype off'
-      end
-    | _, _ -> false
+  let rec offset_attributes = function
+    | Field (f, off) -> f.fattr @ offset_attributes off
+    | NoOffset
+    | Index _ -> []
 
   let is_tracked_member (v, off) =
-    is_scalarizable v && is_member_offset v.vattr v.vtype off
+    List.exists (CilType.Offset.equal off) (var_member_offsets v)
+    && Tracked.attributes_tracked (offset_attributes off @ v.vattr) (* goblint_relation_track attribute may be on struct or field *)
 
   let is_tracked (v, off) =
     match off with
@@ -141,19 +138,8 @@ struct
     ignore (visitCilExpr visitor e);
     BatList.unique ~eq:(fun (v1, off1) (v2, off2) -> CilType.Varinfo.equal v1 v2 && CilType.Offset.equal off1 off2) !acc
 
-  let members_of_exps l =
-    let member_of_exp = function
-      | (x, Some (Lval (Var v, off))) when is_tracked_member (v, off) -> Some (x, (v, off))
-      | _ -> None
-    in
-    let members = List.filter_map member_of_exp l in
-    if List.compare_lengths members l = 0 then
-      Some members
-    else
-      None
-
   let split_offsets = function
-    | (Var v, off) when is_scalarizable v ->
+    | (Var v, off) when var_member_offsets v <> [] ->
       begin match Cilfacade.typeOffset v.vtype off with
         | typ -> member_offsets typ
         | exception Cilfacade.TypeOfError _ -> []
