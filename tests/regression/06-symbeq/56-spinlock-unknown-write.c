@@ -1,4 +1,4 @@
-// PARAM: --set ana.activated[+] "'var_eq'"  --set ana.activated[+] "'symb_locks'"
+// NOMAC PARAM: --set ana.activated[+] "'var_eq'"  --set ana.activated[+] "'symb_locks'"
 // Writing an integer through an unknown pointer does not change the address of a per-element lock, even if the lock
 // is an integer, as pthread_spinlock_t is.
 #include <pthread.h>

@@ -1,4 +1,4 @@
-// PARAM: --set ana.activated[+] "'var_eq'"  --set ana.activated[+] "'symb_locks'"
+// NOMAC PARAM: --set ana.activated[+] "'var_eq'"  --set ana.activated[+] "'symb_locks'"
 // The lock of one element does not protect another element.
 #include <pthread.h>
 #include <stdlib.h>
