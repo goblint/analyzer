@@ -332,6 +332,23 @@ as main never joins the worker), but not for the racing unprotected writes.
         left: main_worker_20_3_at_11_3
         right: main_at_22_3
 
+A spinlock is exported as a mutex, as it is only ever held exclusively.
+
+  $ goblint --enable witness.yaml.enabled --set 'witness.yaml.entry-types[*]' x_c2rust_concurrency --set witness.yaml.path spinlock.yml spinlock.c > /dev/null
+  [Warning] The concurrency witness exporter implicitly activates threadJoins analysis.
+  [Warning] The concurrency witness exporter implicitly activates thread analysis.
+  [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
+  [Warning] The concurrency witness exporter implicitly disables sem.asm.ignore: its facts must also hold for inline assembly.
+  $ sed -n '/    locks:/,/    epochs:/{/    epochs:/!p};/predicate: protects/,/region:/p' spinlock.yml
+      locks:
+        lock_s:
+          object: lock_object_s
+          kind: mutex
+        predicate: protects
+        during: whole
+        lock: lock_s
+        region: region_counter
+
 The multi-threaded phase of main is an interval epoch from before the line of its thread creations to before the
 first line after the joins, where main is single-threaded again. Markers on macro lines denote the boundary before
 the macro expansion. Goblint's weak protection ignores main's single-threaded accesses, so counter is protected

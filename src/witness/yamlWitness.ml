@@ -351,10 +351,12 @@ struct
 
   let id prefix (v: varinfo) = prefix ^ object_name v
 
+  (** The kind of a lock is its discipline: an rwlock can be held for reading, all other locks only exclusively, which
+      makes them mutexes. *)
   let lock_kind (t: typ) =
     let typ = CilType.Typ.show t in
     if BatString.exists typ "rwlock" then Some "rwlock"
-    else if BatString.exists typ "mutex" then Some "mutex"
+    else if BatString.exists typ "mutex" || BatString.exists typ "spinlock" then Some "mutex"
     else None
 
   (** Synchronization objects are not data regions: their library operations are neither plain nor atomic accesses. *)
