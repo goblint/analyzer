@@ -241,7 +241,9 @@ struct
         | TPtr (t,a) -> t
         | at -> at
       in
-      bt = voidType || (isIntegralType at && isIntegralType bt) || (deref && typ_equal (TPtr (at,[]) ) bt) || typ_equal at bt ||
+      (* An address does not depend on the memory it points to, only on its subexpressions. *)
+      let is_address = match a with AddrOf _ | StartOf _ -> true | _ -> false in
+      (not is_address && (bt = voidType || (isIntegralType at && isIntegralType bt) || (deref && typ_equal (TPtr (at,[]) ) bt) || typ_equal at bt)) ||
       match a with
       | Const _
       | SizeOf _
