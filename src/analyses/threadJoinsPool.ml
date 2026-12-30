@@ -110,17 +110,21 @@ module Lengths = MapDomain.PatriciaMapBot (Basetype.Variables) (LengthExps)
 (** Who may access an allocated block. *)
 module Exposure =
 struct
-  let private_ = 0 (** Only the current thread. *)
-  let shared = 1 (** Other threads, through pointers which base knows. *)
-  let unknown = 2 (** Anything, e.g. because an unknown function got the address. *)
+  let confined = 0 (** Only the current thread, and its address is only in local variables whose address is not taken. So it is not the target of an unknown pointer read from memory. *)
+  let private_ = 1 (** Only the current thread. *)
+  let shared = 2 (** Other threads, through pointers which base knows. *)
+  let unknown = 3 (** Anything, e.g. because an unknown function got the address. *)
 
   include Lattice.Chain (struct
-      let n () = 3
+      let n () = 4
       let names = function
-        | 0 -> "private"
-        | 1 -> "shared"
+        | 0 -> "confined"
+        | 1 -> "private"
+        | 2 -> "shared"
         | _ -> "unknown"
     end)
+
+  let is_private exposure = leq exposure private_
 end
 
 (** Allocated block for thread handles: type of its elements * who may access it.
@@ -413,7 +417,7 @@ struct
   let is_multiple (ask: Queries.ask) st v =
     ask.f (Queries.IsMultiple v) &&
     match Blocks.find_opt v (blocks st) with
-    | Some (_, exposure) when exposure = Exposure.private_ -> not (ask.f (Queries.IsUniqueInThread v))
+    | Some (_, exposure) when Exposure.is_private exposure -> not (ask.f (Queries.IsUniqueInThread v))
     | _ -> true
 
   (** The only object a pointer to [typ] may point to, as variable and offset, if [index] is added to [pointer].
@@ -560,7 +564,7 @@ struct
   (** Whether other threads cannot access [v]. *)
   let is_private (ask: Queries.ask) st v =
     match Blocks.find_opt v (blocks st) with
-    | Some (_, exposure) -> exposure = Exposure.private_
+    | Some (_, exposure) -> Exposure.is_private exposure
     | None -> not (BaseUtil.is_global ask v)
 
   let record_write man var offset =
@@ -576,7 +580,7 @@ struct
 
   let record_shared_blocks man st =
     Blocks.iter (fun v (_, exposure) ->
-        if exposure <> Exposure.private_ then record_shared man v
+        if not (Exposure.is_private exposure) then record_shared man v
       ) (blocks st)
 
   (** For writes which are not reported as [Events.Access]. *)
@@ -838,9 +842,20 @@ struct
       List.fold_left (fun st (v, offset) -> forget_written_lengths ask v (written_offset ask v offset) st) st (AD.to_mval addresses)
       |> invalidate_vars ask (UnsafeVars.of_list (AD.to_var_may addresses))
 
+  (** Give up everything which depends on values in memory, as any of them may be overwritten.
+      In contrast to {!poison_all}, nothing becomes accessible by this, so handles which are stored later can still be tracked. *)
+  let overwrite_unknown (ask: Queries.ask) st =
+    let lost = outstanding Fun.id st in
+    let has_no_address v _ = not v.vglob && not v.vaddrof && not (ask.f (Queries.IsAllocVar v)) in
+    st
+    |> with_arrays (Arrays.empty ())
+    |> with_scalars (Scalars.empty ())
+    |> add_lost lost
+    |> map_lengths (LengthExps.filter (for_all_length_objects has_no_address))
+
   (** Give up everything which depends on the values at [addresses], as they are overwritten by unknown ones. *)
   let overwrite_addresses ask addresses st =
-    if AD.is_top addresses then poison_all st
+    if AD.is_top addresses then overwrite_unknown ask st
     else
       AD.fold (fun addr st ->
           match addr with
@@ -881,16 +896,33 @@ struct
       let addresses = ask.f (Queries.MayPointTo (AddrOf lval)) in
       not (AD.is_top addresses) && List.for_all (is_private ask st) (AD.to_var_may addresses)
 
-  let expose_reachable_blocks (ask: Queries.ask) exp st =
+  (** Tracked blocks which are reachable from [exp]. *)
+  let reachable_blocks (ask: Queries.ask) exp st =
     let addresses = ask.f (Queries.ReachableFrom exp) in
-    if AD.is_top addresses then Blocks.fold (fun v _ st -> expose_block v st) (blocks st) st
-    else List.fold_left (fun st v -> if Blocks.mem v (blocks st) then expose_block v st else st) st (AD.to_var_may addresses)
+    let known = List.filter (fun v -> Blocks.mem v (blocks st)) (AD.to_var_may addresses) in
+    if AD.is_top addresses then
+      Blocks.fold (fun v (_, exposure) acc -> if exposure = Exposure.confined then acc else v :: acc) (blocks st) known
+    else known
+
+  let expose_reachable_blocks ask exp st =
+    List.fold_left (fun st v -> expose_block v st) st (reachable_blocks ask exp st)
+
+  (** The address of blocks reachable from [exp] is stored in [lval], see [Exposure.confined]. *)
+  let store_addresses ask lval exp st =
+    match lval with
+    | Var v, NoOffset when not v.vglob && not v.vaddrof -> st
+    | _ when Blocks.is_empty (blocks st) || Cil.isArithmeticType (Cilfacade.typeOf exp) -> st
+    | _ ->
+      let unconfine st v =
+        match Blocks.find_opt v (blocks st) with
+        | Some (typ, exposure) -> with_blocks (Blocks.add v (typ, Exposure.join exposure Exposure.private_) (blocks st)) st
+        | None -> st
+      in
+      List.fold_left unconfine st (AD.to_var_may (ask.Queries.f (Queries.ReachableFrom exp)))
 
   (** Share blocks which are reachable from [exp]. Local variables are handled by {!ThreadEscape}. *)
   let share_reachable_blocks man (ask: Queries.ask) exp st =
-    let addresses = ask.f (Queries.ReachableFrom exp) in
-    let reachable = if AD.is_top addresses then List.map fst (Blocks.bindings (blocks st)) else AD.to_var_may addresses in
-    List.fold_left (fun st v -> if Blocks.mem v (blocks st) then share_var man v st else st) st reachable
+    List.fold_left (fun st v -> share_var man v st) st (reachable_blocks ask exp st)
 
   (** Integers are not tracked as addresses, so expose blocks whose address is converted to one. *)
   let expose_converted_blocks ask exp st =
@@ -914,9 +946,20 @@ struct
     let ask = Analyses.ask_of_man man in
     if Blocks.is_empty (blocks st) then st
     else
-      let st = expose_converted_blocks ask rhs st in
+      let st = store_addresses ask lval rhs (expose_converted_blocks ask rhs st) in
       if Cil.isArithmeticType (Cilfacade.typeOf rhs) || is_private_lval ask st lval then st
       else share_reachable_blocks man ask rhs st
+
+  let is_unknown_target (ask: Queries.ask) = function
+    | Var _, _ -> false
+    | Mem _, _ as lval -> AD.is_top (ask.f (Queries.MayPointTo (AddrOf lval)))
+
+  (** Give up storage whose address is written to an unknown location, as {!ThreadEscape} ignores this.
+      Unknown pointers in [exp] are ignored, as the location then has the same effects as the pointer they are copied from. *)
+  let leak_to_unknown_target ask lval ?(exp_ask=ask) exp st =
+    if is_unknown_target ask lval && not (Cil.isArithmeticType (Cilfacade.typeOf exp)) then
+      invalidate_addresses ask (AD.remove UnknownPtr (exp_ask.Queries.f (Queries.ReachableFrom exp))) st
+    else st
 
   (** After assigning a length to an integer, the integer is also known to be the length. *)
   let assign_lengths man lval rhs st =
@@ -932,7 +975,7 @@ struct
 
   let assign man lval rhs =
     let ask = Analyses.ask_of_man man in
-    let st = share_assigned_blocks man lval rhs man.local in
+    let st = leak_to_unknown_target ask lval rhs (share_assigned_blocks man lval rhs man.local) in
     assign_lengths man lval rhs @@
     match lval with
     | Var variable, NoOffset when can_partition_by ask variable ->
@@ -1029,9 +1072,17 @@ struct
     match ask.f (Queries.AllocVar location) with
     | `Lifted v when Blocks.mem v (blocks st) && ask.f (Queries.IsMultiple v) -> expose_block v st
     | `Lifted v when not (ask.f (Queries.IsMultiple v)) || ask.f (Queries.IsUniqueInThread v) ->
+      let exposure =
+        if is_unknown_target ask lval then Exposure.unknown
+        else if is_private_lval ask st lval then
+          match lval with
+          | Var v, NoOffset when not v.vaddrof -> Exposure.confined
+          | _ -> Exposure.private_
+        else Exposure.shared
+      in
       let counts = LengthExps.union (length_exps ask count) (length_exps ask (strip_size_cast count)) in
       poison_var v st
-      |> with_blocks (Blocks.add v (`Lifted typ, if is_private_lval ask st lval then Exposure.private_ else Exposure.shared) (blocks st))
+      |> with_blocks (Blocks.add v (`Lifted typ, exposure) (blocks st))
       |> with_lengths (Lengths.add v counts (lengths st))
       |> invalidate_lval ask lval (* may overwrite an integer in [count] *)
     | _ -> st
@@ -1076,12 +1127,26 @@ struct
         if TIDs.leq live evaluated then st
         else add_lost live st
 
-  let invalidate_reachable (ask: Queries.ask) args st =
+  let invalidate_reachable ?(ignore_unknown=false) (ask: Queries.ask) args st =
     List.fold_left (fun st arg ->
         if Cil.isArithmeticType (Cilfacade.typeOf arg) then st
         else (* pointers, but also structs containing them *)
-          invalidate_addresses ask (ask.f (Queries.ReachableFrom arg)) st
+          let addresses = ask.f (Queries.ReachableFrom arg) in
+          invalidate_addresses ask (if ignore_unknown then AD.remove UnknownPtr addresses else addresses) st
       ) st args
+
+  (** Whether [exp] is a stream from [stdio.h]. *)
+  let is_stream exp =
+    match Cilfacade.typeOf (Cil.stripCasts exp) with
+    | TPtr (TNamed ({tname = "FILE"; _}, _), _) -> true
+    | typ ->
+      match Cil.unrollType typ with
+      | TPtr (typ, _) ->
+        begin match Cil.unrollType typ with
+          | TComp ({cname = "_IO_FILE" | "__sFILE"; _}, _) -> true
+          | _ -> false
+        end
+      | _ -> false
 
   (** For [args] into which the result of a library function may point.
       An unknown pointer in them is ignored: the result is unknown as well, and has the same effects as a copy of the pointer.
@@ -1121,7 +1186,11 @@ struct
       if find_all Spawn <> [] then args
       else List.filter may_contain_address (find_all Read)
     in
-    let st = invalidate_reachable ask (find Write true @ find_all Free @ kept) st in
+    (* Streams are managed by the library and only lead to other memory of the program by [setvbuf], see [special]. Base does not know where they point to.
+       Freeing a handle does not join its thread, and memory cannot be used after it is freed. So nothing is missed if the freed pointer is unknown. *)
+    let streams, others = List.partition is_stream (find Write true @ kept) in
+    let st = invalidate_reachable ask others st in
+    let st = invalidate_reachable ~ignore_unknown:true ask (streams @ find_all Free) st in
     let st = match lval with
       | Some lval when not (Cil.isArithmeticType (Cilfacade.typeOfLval lval)) -> invalidate_returned man lval args st
       | _ -> st
@@ -1264,7 +1333,6 @@ struct
       (* The thread remains joinable, so its owner keeps the obligation. See [tid_exited_cleanly]. *)
       invalidate_result man.local
     | (Malloc _ | Calloc _ | Alloca _ as allocation), _ ->
-      (* The end of the lifetime of a block from [alloca] needs no special treatment, as blocks of later calls are different from it or [IsMultiple]. *)
       let location: Queries.AllocationLocation.t = match allocation with Alloca _ -> Stack | _ -> Heap in
       let st = invalidate_arguments (invalidate_result man.local) in
       begin match lval, allocated_elements allocation with
@@ -1283,7 +1351,8 @@ struct
           with_blocks (Blocks.remove v (blocks st)) st
         | None -> invalidate_arguments (invalidate_result man.local)
       end
-    | Globalize _, _ -> invalidate_all_arguments ask args man.local
+    | Globalize _, _
+    | _, ("setbuf" | "setvbuf") -> invalidate_all_arguments ask (List.filter (fun arg -> not (is_stream arg)) args) (invalidate_result man.local)
     | _, _ -> invalidate_arguments (invalidate_result man.local)
 
   let is_local_of f v = List.exists (CilType.Varinfo.equal v) (f.sformals @ f.slocals)
@@ -1320,7 +1389,7 @@ struct
     let ask = Analyses.ask_of_man man in
     record_shared_blocks man man.local;
     let expose_if_shared v (_, exposure) st =
-      if exposure = Exposure.private_ && is_unique_per_instance ask v && not (Writes.is_empty (G.writes (man.global (V.shared v)))) then expose_block v st
+      if Exposure.is_private exposure && is_unique_per_instance ask v && not (Writes.is_empty (G.writes (man.global (V.shared v)))) then expose_block v st
       else st
     in
     let st = Blocks.fold expose_if_shared (blocks man.local) man.local in
@@ -1341,7 +1410,7 @@ struct
     let is_passed_handle (formal, arg) = ValueDomain.Compound.is_thread_type formal.vtype && Option.is_some (storage_of_exp ask man.local arg) in
     let handles, others = List.partition is_passed_handle matched in
     let st = invalidate_all_arguments ask additional man.local in
-    let st = List.fold_left (fun st (_, arg) -> st |> poison_exp_owners arg |> expose_converted_blocks ask arg) st others in
+    let st = List.fold_left (fun st (formal, arg) -> st |> poison_exp_owners arg |> expose_converted_blocks ask arg |> store_addresses ask (var formal) arg) st others in
     (* Indices of the caller cannot be compared to ones of the callee, so forget partitions of the arrays it can access. *)
     let st =
       if Arrays.is_empty (arrays st) then st
@@ -1429,7 +1498,15 @@ struct
         end
       | _ -> None
     in
-    map_lengths (fun exps -> LengthExps.of_list (List.filter_map substitute (LengthExps.elements exps))) au
+    let st = map_lengths (fun exps -> LengthExps.of_list (List.filter_map substitute (LengthExps.elements exps))) au in
+    (* Blocks from [alloca] in the callee are gone. In case of recursion, the same abstract block may also stand for one of the caller. *)
+    Blocks.fold (fun v _ st ->
+        let is_dead = not (Blocks.mem v (blocks man.local)) && f_ask.Queries.f (Queries.IsAllocVar v) && not (f_ask.Queries.f (Queries.IsHeapVar v)) in
+        if is_dead then
+          let st = forget_written_lengths f_ask v `NoOffset (poison_var v st) in
+          with_blocks (Blocks.remove v (blocks st)) st
+        else st
+      ) (blocks st) st
 
   let asm man _ _ _ =
     record_unknown_write man;
@@ -1439,12 +1516,12 @@ struct
     match lval with
     | Some lval ->
       let ask = Analyses.ask_of_man man in
-      let st = man.local in
+      let st = store_addresses f_ask lval (Lval (ReturnUtil.return_lval ())) man.local in
       let st =
         if Blocks.is_empty (blocks st) || is_private_lval ask st lval then st
         else share_reachable_blocks man f_ask (Lval (ReturnUtil.return_lval ())) st
       in
-      invalidate_lval ask lval st
+      invalidate_lval ask lval (leak_to_unknown_target ask lval ~exp_ask:f_ask (Lval (ReturnUtil.return_lval ())) st)
     | None -> man.local
 
   (** Whether an access through [pointer] is only considered to be at an unknown address because base has no address for offsets to a null pointer.

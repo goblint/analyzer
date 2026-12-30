@@ -155,6 +155,36 @@ module MallocWrapper = struct
 
   let name () = "mallocWrapper"
 
+  (** Whether only [alloca] is called at a node. *)
+  let is_alloca_node = function
+    | `Lifted (Node.Statement {skind = Instr instrs; _}) ->
+      let is_alloca = function
+        | Call (_, Lval (Var f, NoOffset), args, _, _) when LibraryFunctions.is_special f ->
+          begin match (LibraryFunctions.find f).special args with
+            | Alloca _ -> true
+            | _ -> false
+          end
+        | _ -> false
+      in
+      let calls = List.filter (function Call _ -> true | _ -> false) instrs in
+      calls <> [] && List.for_all is_alloca calls
+    | _ -> false
+
+  let combine_env man lval fexp f args fc (_, callee_counter as au) f_ask =
+    let node, counter = combine_env man lval fexp f args fc au f_ask in
+    let _, caller_counter = man.local in
+    if UniqueCallCounter.is_top callee_counter || UniqueCallCounter.equal callee_counter caller_counter then (node, counter)
+    else
+      (* The blocks which the callee allocated by [alloca] are gone, so only count those of the caller and its callers, as for local variables. *)
+      let restore node _ counter =
+        if is_alloca_node node then
+          match UniqueCallCounter.find_opt node caller_counter with
+          | Some count -> UniqueCallCounter.add node count counter
+          | None -> UniqueCallCounter.remove node counter
+        else counter
+      in
+      (node, UniqueCallCounter.fold restore counter counter)
+
   let query (man: (D.t, G.t, C.t, V.t) man) (type a) (q: a Q.t): a Q.result =
     let wrapper_node, counter = man.local in
     match q with
