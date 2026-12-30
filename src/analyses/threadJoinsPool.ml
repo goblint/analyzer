@@ -1410,7 +1410,7 @@ struct
     let is_passed_handle (formal, arg) = ValueDomain.Compound.is_thread_type formal.vtype && Option.is_some (storage_of_exp ask man.local arg) in
     let handles, others = List.partition is_passed_handle matched in
     let st = invalidate_all_arguments ask additional man.local in
-    let st = List.fold_left (fun st (formal, arg) -> st |> poison_exp_owners arg |> expose_converted_blocks ask arg |> store_addresses ask (Var formal, NoOffset) arg) st others in
+    let st = List.fold_left (fun st (formal, arg) -> st |> poison_exp_owners arg |> expose_converted_blocks ask arg |> store_addresses ask (var formal) arg) st others in
     (* Indices of the caller cannot be compared to ones of the callee, so forget partitions of the arrays it can access. *)
     let st =
       if Arrays.is_empty (arrays st) then st
