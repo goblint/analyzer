@@ -2297,8 +2297,11 @@ struct
         let start_addr = eval_tv ~man man.local start in
         let start_funvars = AD.to_var_may start_addr in
         let start_funvars_with_unknown =
-          if AD.mem Addr.UnknownPtr start_addr then
+          if AD.mem Addr.UnknownPtr start_addr then (
+            (* The unknown function is not any of the program's. *)
+            if !AnalysisState.postsolving then AnalysisState.call_ignored := true;
             dummyFunDec.svar :: start_funvars
+          )
           else
             start_funvars
         in

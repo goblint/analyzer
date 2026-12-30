@@ -15,6 +15,10 @@ let svcomp_may_overflow = ref false
 
 (** Whether the termination analysis detects the program as non-terminating *)
 let svcomp_may_not_terminate = ref false
+(** Whether a call was ignored: one of an unknown function, also as the start routine of a thread, or one with the
+    wrong number of arguments. The results then miss its effects. *)
+let call_ignored = ref false
+
 (** Whether an invalid free happened *)
 let svcomp_may_invalid_free = ref false
 

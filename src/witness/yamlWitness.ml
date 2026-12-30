@@ -2596,6 +2596,16 @@ struct
     let yaml_entries =
       if entry_type_enabled Concurrency.entry_type then
         let threads, points, accesses, thread_facts, epochs, protected = concurrency_details () in
+        (* No fact accounts for the effects of a call that the analysis ignored: the callee may access, lock, create or
+           join anything. *)
+        let accesses, thread_facts, epochs, protected =
+          if !AnalysisState.call_ignored then (
+            M.warn_noloc ~category:Witness "no concurrency facts exported: the analysis ignored a call of an unknown function or with the wrong number of arguments (withheld: %d protects, %d accesses, %d thread facts)" (List.length protected) (List.length accesses) (List.length thread_facts);
+            [], [], [], []
+          )
+          else
+            accesses, thread_facts, epochs, protected
+        in
         yaml_entries @ [Concurrency.entry ~task ~threads ~points ~accesses ~thread_facts ~epochs ~protected]
       else
         yaml_entries

@@ -999,6 +999,41 @@ reads and writes spin, and m protects nothing.
         - read
         - write
 
+A call that Goblint ignores blocks all facts. In each program, a worker writes counter without m in a function that
+Goblint does not analyze, so m would wrongly protect counter. The worker calls increment, which takes no argument,
+through a pointer to a function that takes one, and Goblint ignores calls with the wrong number of arguments:
+
+  $ goblint --enable witness.yaml.enabled --set 'witness.yaml.entry-types[*]' x_c2rust_concurrency --set witness.yaml.path ignored-call.yml ignored-call.c | grep 'concurrency facts'
+  [Warning] The concurrency witness exporter implicitly activates threadJoins analysis.
+  [Warning] The concurrency witness exporter implicitly activates thread analysis.
+  [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
+  [Warning] The concurrency witness exporter implicitly disables sem.asm.ignore: its facts must also hold for inline assembly.
+  [Warning][Witness] no concurrency facts exported: the analysis ignored a call of an unknown function or with the wrong number of arguments (withheld: 1 protects, 2 accesses, 1 thread facts)
+  $ sed -n '/    facts:/,$p' ignored-call.yml
+      facts: []
+
+The worker calls increment through a pointer cast from an integer, so Goblint does not know the function it calls:
+
+  $ goblint --enable witness.yaml.enabled --set 'witness.yaml.entry-types[*]' x_c2rust_concurrency --set witness.yaml.path unknown-call.yml unknown-call.c | grep 'concurrency facts'
+  [Warning] The concurrency witness exporter implicitly activates threadJoins analysis.
+  [Warning] The concurrency witness exporter implicitly activates thread analysis.
+  [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
+  [Warning] The concurrency witness exporter implicitly disables sem.asm.ignore: its facts must also hold for inline assembly.
+  [Warning][Witness] no concurrency facts exported: the analysis ignored a call of an unknown function or with the wrong number of arguments (withheld: 1 protects, 2 accesses, 1 thread facts)
+  $ sed -n '/    facts:/,$p' unknown-call.yml
+      facts: []
+
+A thread's start routine is a pointer cast from an integer, so Goblint does not know the function the thread runs:
+
+  $ goblint --enable witness.yaml.enabled --set 'witness.yaml.entry-types[*]' x_c2rust_concurrency --set witness.yaml.path unknown-thread.yml unknown-thread.c | grep 'concurrency facts'
+  [Warning] The concurrency witness exporter implicitly activates threadJoins analysis.
+  [Warning] The concurrency witness exporter implicitly activates thread analysis.
+  [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
+  [Warning] The concurrency witness exporter implicitly disables sem.asm.ignore: its facts must also hold for inline assembly.
+  [Warning][Witness] no concurrency facts exported: the analysis ignored a call of an unknown function or with the wrong number of arguments (withheld: 1 protects, 2 accesses, 1 thread facts)
+  $ sed -n '/    facts:/,$p' unknown-thread.yml
+      facts: []
+
 Threads created in a loop by a thread created once are a class with a singleton parent. The threads that the threads
 of a class create are a class below it, here all grandchildren of all helpers.
 

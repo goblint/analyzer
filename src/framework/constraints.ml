@@ -324,6 +324,8 @@ struct
       | _ ->
         (* Depends on base for query. *)
         let ad = man.ask (Queries.EvalFunvar e) in
+        (* An unknown function is not called. *)
+        if !AnalysisState.postsolving && Queries.AD.may_be_unknown ad then AnalysisState.call_ignored := true;
         Queries.AD.to_var_may ad (* TODO: don't convert, handle UnknownPtr below *)
     in
     let one_function f =
@@ -352,6 +354,7 @@ struct
         else begin
           let geq = if var_arg then ">=" else "" in
           M.warn ~category:Unsound ~tags:[Category Call; CWE 685] "Potential call to function %a with wrong number of arguments (expected: %s%d, actual: %d). This call will be ignored." CilType.Varinfo.pretty f geq p_length arg_length;
+          if !AnalysisState.postsolving then AnalysisState.call_ignored := true;
           None
         end
       | _ ->
