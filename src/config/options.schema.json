@@ -1684,6 +1684,13 @@
               "type": "string",
               "enum": ["assume_top", "assume_none"],
               "default": "assume_none"
+            },
+            "arithmetic": {
+              "title": "sem.null-pointer.arithmetic",
+              "description": "Arithmetic on NULL pointers. assume_top: NULL + n is any pointer unless n is 0, assume_none: assume n is 0, so NULL + n is NULL, and so is &NULL->f",
+              "type": "string",
+              "enum": ["assume_top", "assume_none"],
+              "default": "assume_top"
             }
           },
           "additionalProperties": false
