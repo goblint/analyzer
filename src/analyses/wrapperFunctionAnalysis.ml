@@ -119,7 +119,9 @@ module MallocWrapper = struct
         let wrappers () = get_string_list "ana.malloc.wrappers"
 
         let is_wrapped = function
-          | LibraryDesc.(Malloc _ | Calloc _ | Realloc _) -> true (* No Alloca because alloca variables are out of scope and invalid when returned from a wrapper anyway. *)
+          (* Alloca variables are out of scope and invalid when returned from a wrapper, but their calls must be counted nevertheless:
+             otherwise, the variables of repeated calls at the same node would be considered to be a single one, see [IsMultiple]. *)
+          | LibraryDesc.(Malloc _ | Calloc _ | Realloc _ | Alloca _) -> true
           | _ -> false
       end)
 
