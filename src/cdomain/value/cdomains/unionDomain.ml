@@ -6,6 +6,7 @@ module type Arg =
 sig
   include Lattice.S
   val cast: kind:castkind -> typ -> t -> t
+  val top_value: ?varAttr:attributes -> typ -> t
 end
 
 module type S =
@@ -35,7 +36,15 @@ struct
 
   let meet (f, x) (g, y) =
     let field = Field.meet f g in
-    let value = Values.meet x y in
+    let value =
+      try
+        Values.meet x y
+      with IntDomain.IncompatibleIKinds _ ->
+      (* If a field is unknown, the values may be of fields of different types, e.g., an int and a pointer. *)
+      match field with
+      | `Lifted fd -> Values.top_value ~varAttr:fd.fattr fd.ftype
+      | _ -> Values.top ()
+    in
     (field, value)
 
   let invariant ~value_invariant ~offset ~lval (lift_f, v) =
