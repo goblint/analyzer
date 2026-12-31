@@ -138,10 +138,7 @@ struct
       | "pthread_cancel", [id] ->
         (* Any thread may cancel, not just the one that joins, so this must be flow-insensitive. *)
         let tids = man.ask (Queries.EvalThread id) in
-        if ConcDomain.ThreadSet.is_top tids then
-          man.sideg ThreadIdDomain.UnknownThread true
-        else
-          ConcDomain.ThreadSet.iter (fun tid -> man.sideg tid true) tids
+        ConcDomain.ThreadSet.iter (fun tid -> man.sideg tid true) tids (* may include UnknownThread *)
       | _ -> ()
     end;
     man.local
