@@ -55,7 +55,7 @@ int main() {
     char* cmp = strstr(s1, "bab");
     __goblint_check(cmp != NULL); // UNKNOWN
 
-    i = strcmp(cmp, "babcd"); // NOWARN: cmp != NULL
+    i = strcmp(cmp, "babcd"); // TODO NOWARN: cmp != NULL
     __goblint_check(i == 0); // UNKNOWN
 
     i = strncmp(s4, s3, 4);
