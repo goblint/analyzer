@@ -1223,8 +1223,8 @@ struct
 
   let thread_join ?(force=false) (ask:Q.ask) getg exp (st: relation_components_t) =
     let w,lmust,l = st.priv in
-    let tids = ask.f (Q.EvalThread exp) in
     if force then (
+      let tids = ask.f (Q.EvalThread exp) in
       if ConcDomain.ThreadSet.is_top tids then (
         Assumptions.add "Unknown thread ID assume-joined, relation privatization unsound"; (* TODO: something more sound *)
         st (* cannot find all thread IDs to join them all *)
@@ -1233,7 +1233,7 @@ struct
         (* fold throws if the thread set is top *)
         let tids' = ConcDomain.ThreadSet.diff_mustset tids (ask.f Q.MustJoinedThreads) in (* avoid unnecessary imprecision by force joining already must-joined threads, e.g. 46-apron2/04-other-assume-inprec *)
         let (lmust', l') = ConcDomain.ThreadSet.fold (fun tid (lmust, l) ->
-            let lmust',l' = G.thread (getg (V.thread tid)) in
+            let lmust',l' = thread_summary ask getg tid in
             (LMust.union lmust' lmust, L.join l l')
           ) tids' (lmust, l)
         in
@@ -1241,17 +1241,8 @@ struct
       )
     )
     else (
-      if ConcDomain.ThreadSet.is_top tids then
-        st
-      else
-        match ConcDomain.ThreadSet.elements tids with
-        | [tid] ->
-          let lmust',l' = G.thread (getg (V.thread tid)) in
-          {st with priv = (w, LMust.union lmust' lmust, L.join l l')}
-        | _ ->
-          (* To match the paper more closely, one would have to join in the non-definite case too *)
-          (* Given how we handle lmust (for initialization), doing this might actually be beneficial given that it grows lmust *)
-          st
+      let (lmust', l') = join_thread_summaries ask getg exp (lmust, l) in
+      {st with priv = (w, lmust', l')}
     )
 
   let thread_return ask getg sideg tid (st: relation_components_t) =

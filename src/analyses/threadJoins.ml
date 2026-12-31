@@ -50,6 +50,13 @@ struct
     if ThreadReturn.is_current (Analyses.ask_of_man man) then threadreturn man;
     man.local
 
+  (** Threads joined by the exited thread [tid] and whether it exited cleanly. *)
+  let exit_summary man tid =
+    if man.ask (Queries.MayBeCancelled tid) then
+      (MustTIDsWithBot.empty (), false) (* may have been cancelled before joining any of its threads or never return by itself *)
+    else
+      man.global tid
+
   let special man (lval: lval option) (f:varinfo) (arglist:exp list) : D.t =
     let desc = LibraryFunctions.find f in
     match desc.special arglist, f.vname with
@@ -64,7 +71,7 @@ struct
         match threads with
         | [(ThreadIdDomain.Thread tid_ft) as tid] when TID.is_unique tid->
           let (local_joined, local_clean) = man.local in
-          let (other_joined, other_clean) = man.global tid in
+          let (other_joined, other_clean) = exit_summary man tid in
           if MustTIDsWithBot.is_bot other_joined then
             raise Deadcode
           else
@@ -86,7 +93,7 @@ struct
       List.fold_left (fun (joined, clean) tid ->
           match tid with
           | ThreadIdDomain.Thread tid_ft ->
-            let (other_joined, other_clean) = man.global tid in
+            let (other_joined, other_clean) = exit_summary man tid in
             (* TODO: Also is_bot and Deadcode case here? (NB! This is in a loop.) *)
             (MustTIDsWithBot.union (MustTIDsWithBot.add tid_ft joined) other_joined, clean && other_clean)
           | ThreadIdDomain.UnknownThread -> assert false (* unreachable *)

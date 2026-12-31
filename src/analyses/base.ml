@@ -1603,16 +1603,22 @@ struct
         | _ -> Queries.Result.top q
       end
     | Q.ReachableFrom e -> begin
-        match eval_rv_address ~man man.local e with
-        | Top -> Queries.Result.top q
-        | Bot -> Queries.Result.bot q (* TODO: remove *)
-        | Address a ->
+        let reachable_from_addrs a =
           let a' = AD.remove Addr.UnknownPtr a in (* run reachable_vars without unknown just to be safe: TODO why? *)
           let addrs = reachable_vars ~man man.local a' in
           if AD.may_be_unknown a then
             AD.add UnknownPtr addrs (* add unknown back *)
           else
             addrs
+        in
+        match eval_rv_address ~man man.local e with
+        | Top -> Queries.Result.top q
+        | Bot -> Queries.Result.bot q (* TODO: remove *)
+        | Address a -> reachable_from_addrs a
+        | (Struct _ | Union _ | Array _ | Blob _) as v ->
+          (* A struct, union, array or blob value reaches what the pointers stored in it reach, as in [collect_funargs]. *)
+          let t = try Cilfacade.typeOf e with Cilfacade.TypeOfError _ -> voidType in
+          reachable_from_addrs (reachable_from_value (Analyses.ask_of_man man) v t (CilType.Exp.show e))
         | Int i ->
           begin match Cilfacade.typeOf e with
             | t when Cil.isPointerType t -> AD.of_int i (* integer used as pointer *)
@@ -2723,7 +2729,14 @@ struct
           begin match eval_rv ~man st id with
             | Thread a when ValueDomain.Threads.is_top a -> invalidate ~must:true ~man st [ret_var]
             | Thread a ->
-              let v = List.fold VD.join (VD.bot ()) (List.map (fun x -> G.thread (man.global (V.thread x))) (ValueDomain.Threads.elements a)) in
+              let return_value tid =
+                let v = G.thread (man.global (V.thread tid)) in
+                if man.ask (Q.MayBeCancelled tid) then
+                  VD.join v (Address (AD.of_int (ID.of_int (Cilfacade.ptrdiff_ikind ()) Z.minus_one))) (* PTHREAD_CANCELED *)
+                else
+                  v
+              in
+              let v = List.fold VD.join (VD.bot ()) (List.map return_value (ValueDomain.Threads.elements a)) in
               (* TODO: is this type right? *)
               set ~man st ret_a (Cilfacade.typeOf ret_var) v
             | _      -> invalidate ~must:true ~man st [ret_var]
