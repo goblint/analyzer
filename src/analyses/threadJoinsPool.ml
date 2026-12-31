@@ -29,6 +29,11 @@
     they had there, comparing an index with the same expression tells whether
     all elements have been covered.
 
+    A length may also be in memory, e.g. in the field [pool->size]. Such an integer
+    is identified by its variable (or allocated block) and the fields leading to it.
+    It can be used if the current thread forgets it on its own writes, and no other
+    thread ever writes to it (see below).
+
     Blocks allocated by [malloc (n * sizeof (t))], [calloc] or [alloca] are treated like
     variable-length arrays, if the abstract block stands for a single concrete
     one (see [ana.malloc.unique_address_count]) and its address has not been
@@ -49,6 +54,7 @@
     writes to them. For this, all writes to memory which other threads can
     access are collected flow-insensitively, per variable and with the fields
     leading to them. So a thread may write a result next to its handle.
+    The same is done for integers which are used as lengths.
     A write through an unknown pointer may write to any such memory. *)
 
 open GoblintCil
@@ -228,7 +234,7 @@ struct
     | BinOp ((PlusA | MinusA | Mult), e1, e2, _) -> trackable_length ask e1 && trackable_length ask e2
     | _ -> false
 
-  (** Expressions which are at least the length of the variable-length array or allocated block [v]. *)
+  (** Expressions which are at least the length of the variable-length array or allocated block [v], and only depend on local scalars. See also [is_length]. *)
   let known_lengths ask st v =
     match Lengths.find_opt v (lengths st) with
     | Some exps when not (LengthExps.is_bot exps) -> List.filter (trackable_length ask) (LengthExps.elements exps)
@@ -284,6 +290,90 @@ struct
     | `Field (f1, _), `Field (f2, _) -> f1.fcomp.cstruct && CilType.Compinfo.equal f1.fcomp f2.fcomp
     | `Index (_, o1), `Index (_, o2) -> disjoint_offsets o1 o2
     | _, _ -> false
+
+  (** Offset for comparing accesses to integers which are used in lengths.
+      There may be an index for the first element of an allocated block or not, and another index may be used to access the same integer. *)
+  let length_offset (ask: Queries.ask) v (offset: Offset.Unit.t): Offset.Unit.t =
+    match offset with
+    | `Index ((), offset) when ask.f (Queries.IsAllocVar v) -> offset
+    | _ -> offset
+
+  (** The integer accessed by [lval] as variable and fields, if it is known exactly and may be used in a length.
+      For allocated blocks, it is in the first element. *)
+  let length_object (ask: Queries.ask) lval =
+    let rec only_fields = function
+      | NoOffset -> true
+      | Field (f, offset) -> Option.is_none f.fbitfield && only_fields offset
+      | Index _ -> false
+    in
+    let rec fields_of_offs typ (offset: ValueDomain.Offs.t) =
+      match offset with
+      | `NoOffset -> Some (NoOffset, typ)
+      | `Field (f, offset) -> Option.map (fun (offset, typ) -> (Field (f, offset), typ)) (fields_of_offs f.ftype offset)
+      | `Index _ -> None
+    in
+    let is_zero i = GobOption.exists (Z.equal Z.zero) (ValueDomain.IndexDomain.to_int i) in
+    let target () = match lval with
+      | Var v, offset -> Some (v, offset)
+      | Mem pointer, offset ->
+        let addresses = ask.f (Queries.MayPointTo pointer) in
+        if AD.is_top addresses then None
+        else
+          (* As in [pointed_object], dereferencing a null pointer is undefined. *)
+          match AD.elements (AD.remove NullPtr addresses) with
+          | [Addr (v, pointed)] ->
+            let is_alloc = ask.f (Queries.IsAllocVar v) in
+            let pointed = match pointed with
+              | `Index (i, pointed) when is_alloc && is_zero i -> pointed
+              | _ -> pointed
+            in
+            begin match fields_of_offs v.vtype pointed with
+              | Some (NoOffset, _) when is_alloc -> Some (v, offset) (* the type of an allocated block is not reliable *)
+              | Some (pointed, typ) when same_type typ (Cilfacade.typeOfLval (Mem pointer, NoOffset)) -> Some (v, Cil.addOffset offset pointed)
+              | _ -> None
+            end
+          | _ -> None
+    in
+    let is_supported (v, offset) =
+      let typ = Cilfacade.typeOfLval lval in
+      Cil.isIntegralType typ && not (ValueDomain.Compound.is_thread_type typ)
+      && not (Cil.hasAttribute "volatile" (Cil.typeAttrs typ)) && not (BaseUtil.is_volatile v)
+      && only_fields offset
+      && (match Cil.unrollType v.vtype with TArray _ -> false | _ -> true)
+      && not (ask.f (Queries.IsMultiple v))
+    in
+    match target () with
+    | Some target when is_supported target -> Some target
+    | _
+    | exception Cilfacade.TypeOfError _ -> None
+
+  (** Express a length such that it only consists of local scalars and of integers in memory, which are identified by variable and fields.
+      The type of an allocated block need not match the fields, so do not evaluate the result. *)
+  let rec canonical_length ask length =
+    match length with
+    | Const _ -> Some length
+    | Lval (Var v, NoOffset) when can_partition_by ask v -> Some length
+    | Lval lval -> Option.map (fun (v, offset) -> Lval (Var v, offset)) (length_object ask lval)
+    | CastE (kind, typ, e) when Cil.isIntegralType typ -> Option.map (fun e -> CastE (kind, typ, e)) (canonical_length ask e)
+    | BinOp ((PlusA | MinusA | Mult as op), e1, e2, typ) ->
+      begin match canonical_length ask e1, canonical_length ask e2 with
+        | Some e1, Some e2 -> Some (BinOp (op, e1, e2, typ))
+        | _, _ -> None
+      end
+    | _ -> None
+
+  let rec for_all_length_objects f length =
+    match length with
+    | Lval (Var v, offset) -> f v offset
+    | CastE (_, _, e) -> for_all_length_objects f e
+    | BinOp (_, e1, e2, _) -> for_all_length_objects f e1 && for_all_length_objects f e2
+    | _ -> true
+
+  (** Forget lengths in terms of integers at [offset] of [v], as they are overwritten. *)
+  let forget_written_lengths ask v offset st =
+    let offset = length_offset ask v offset in
+    let unaffected v' offset' = not (CilType.Varinfo.equal v v') || disjoint_offsets offset (Offset.Unit.of_cil offset') in
+    map_lengths (LengthExps.filter (for_all_length_objects unaffected)) st
 
   (** Base has no index for the first element of an allocated block. *)
   let normalize_offset st v (offset: Offset.Unit.t): Offset.Unit.t =
@@ -466,11 +556,12 @@ struct
 
   (** Whether no thread but the current one ever writes to [offset] of [v].
       This is flow-insensitive, so it also holds for threads which are created later. *)
-  let is_only_writer man st (v, offset) =
+  let is_only_writer ?normalize man st (v, offset) =
+    let normalize = Option.value normalize ~default:(normalize_offset st v) in
     match man.ask Queries.CurrentThreadId with
     | `Lifted tid when TID.is_unique tid ->
       let by_current (_, writer) = ThreadIdDomain.ThreadLifted.equal writer (`Lifted tid) in
-      let harmless (written, _ as write) = by_current write || disjoint_offsets offset (normalize_offset st v written) in
+      let harmless (written, _ as write) = by_current write || disjoint_offsets offset (normalize written) in
       let all p var = Writes.for_all p (G.writes (man.global var)) in
       all by_current V.written_unknown
       && all harmless (V.written v)
@@ -482,6 +573,31 @@ struct
         | _ -> false
       )
     | _ -> false
+
+  (** Whether [exp] is known to be at least the length of the variable-length array or allocated block [v].
+      Integers in memory can only be used if no other thread may change them. The current thread forgets them on writes, see [forget_written_lengths]. *)
+  let is_length man st v exp =
+    let ask = Analyses.ask_of_man man in
+    let is_unchanged v offset =
+      (match offset with NoOffset -> can_partition_by ask v | _ -> false)
+      || is_private ask st v || is_only_writer ~normalize:(length_offset ask v) man st (v, Offset.Unit.of_cil offset)
+    in
+    List.exists (equal_values ask exp) (known_lengths ask st v) ||
+    match Lengths.find_opt v (lengths st) with
+    | Some exps when not (LengthExps.is_bot exps) && not (LengthExps.is_empty exps) ->
+      begin match canonical_length ask (strip_exact_casts ask exp) with
+        | Some exp -> LengthExps.mem exp exps && for_all_length_objects is_unchanged exp
+        | None -> false
+      end
+    | _ -> false
+
+  (** Expressions for a length of [count]. *)
+  let length_exps ask count =
+    LengthExps.of_list (List.filter_map (canonical_length ask) [count; strip_exact_casts ask count])
+
+  (** Forget lengths in terms of integers which are accessible to unknown functions. *)
+  let forget_accessible_lengths ask st =
+    map_lengths (LengthExps.filter (for_all_length_objects (fun v _ -> is_private ask st v))) st
 
   (** Whether handles must not be tracked in [storage]. *)
   let is_unsafe man st storage =
@@ -612,7 +728,8 @@ struct
     with Cilfacade.TypeOfError _ ->
       None
 
-  let move_partition_pivots (ask: Queries.ask) variable rhs st =
+  let move_partition_pivots man variable rhs st =
+    let ask = Analyses.ask_of_man man in
     let vdask = Queries.to_value_domain_ask ask in
     let move = movement_for_assignment ask variable rhs in
     (* [move_if_affected] checks array bounds before shifting the pivot.
@@ -640,7 +757,7 @@ struct
     let at_symbolic_end v =
       match strip_exact_casts ask rhs with
       | BinOp (MinusA, e, one, _) ->
-        GobOption.exists (Z.equal Z.one) (Cil.getInteger one) && List.exists (equal_values ask e) (known_lengths ask st v)
+        GobOption.exists (Z.equal Z.one) (Cil.getInteger one) && is_length man st v e
       | _ -> false
     in
     let update (v, _) a =
@@ -661,8 +778,10 @@ struct
     in
     with_arrays (Arrays.mapi update (arrays st)) st
 
-  let invalidate_partition_variables (ask: Queries.ask) variables st =
-    let st = forget_lengths (fun v -> UnsafeVars.mem v variables) st in
+  (** Forget everything in terms of the values of [variables]. If they are not [written], this is because other threads may access them from now on.
+      For globals and allocated blocks, this is considered by [is_length]. *)
+  let invalidate_partition_variables ?(written=true) (ask: Queries.ask) variables st =
+    let st = forget_lengths (fun v -> UnsafeVars.mem v variables && (written || not v.vglob)) st in
     let vdask = Queries.to_value_domain_ask ask in
     let invalidate a =
       List.fold_left (fun a variable ->
@@ -677,7 +796,7 @@ struct
     if UnsafeVars.is_top vars then
       poison_all st
     else
-      let st = invalidate_partition_variables ask vars st in
+      let st = invalidate_partition_variables ~written:false ask vars st in
       UnsafeVars.fold (fun v st ->
           if Blocks.mem v (blocks st) then expose_block v st
           else if contains_handles v.vtype then add_unsafe_var v (poison_var v st)
@@ -686,7 +805,9 @@ struct
 
   let invalidate_addresses ask addresses st =
     if AD.is_top addresses then poison_all st
-    else invalidate_vars ask (UnsafeVars.of_list (AD.to_var_may addresses)) st
+    else
+      List.fold_left (fun st (v, offset) -> forget_written_lengths ask v (written_offset ask v offset) st) st (AD.to_mval addresses)
+      |> invalidate_vars ask (UnsafeVars.of_list (AD.to_var_may addresses))
 
   (** Give up everything which depends on the values at [addresses], as they are overwritten by unknown ones. *)
   let overwrite_addresses ask addresses st =
@@ -696,7 +817,7 @@ struct
           match addr with
           | Addr (v, offset) ->
             let offset = written_offset ask v offset in
-            let st = poison_offset v (normalize_offset st v offset) st in
+            let st = forget_written_lengths ask v offset (poison_offset v (normalize_offset st v offset) st) in
             begin match offset with
               | `NoOffset -> invalidate_partition_variables ask (UnsafeVars.singleton v) st
               | _ -> st
@@ -716,6 +837,7 @@ struct
           | Some storage -> lose_slot ask storage st
           | None -> poison_offset v (Offset.Unit.of_cil offset) st
         in
+        let st = forget_written_lengths ask v (Offset.Unit.of_cil offset) st in
         begin match offset with
           | NoOffset -> invalidate_partition_variables ask (UnsafeVars.singleton v) st
           | _ -> st
@@ -767,13 +889,26 @@ struct
       if Cil.isArithmeticType (Cilfacade.typeOf rhs) || is_private_lval ask st lval then st
       else share_reachable_blocks man ask rhs st
 
+  (** After assigning a length to an integer, the integer is also known to be the length. *)
+  let assign_lengths man lval rhs st =
+    let ask = Analyses.ask_of_man man in
+    if Lengths.is_empty (lengths man.local) || Cil.isConstant rhs
+       || not (Cil.isIntegralType (Cilfacade.typeOf rhs)) || not (same_type (Cilfacade.typeOfLval lval) (Cilfacade.typeOf rhs)) then st
+    else
+      match canonical_length ask (Lval lval) with
+      | None -> st
+      | Some exp ->
+        let add v exps = if is_length man man.local v rhs then LengthExps.add exp exps else exps in
+        with_lengths (Lengths.mapi add (lengths st)) st
+
   let assign man lval rhs =
     let ask = Analyses.ask_of_man man in
     let st = share_assigned_blocks man lval rhs man.local in
+    assign_lengths man lval rhs @@
     match lval with
     | Var variable, NoOffset when can_partition_by ask variable ->
       let st = forget_lengths (CilType.Varinfo.equal variable) (poison_exp_owners rhs (poison_var variable st)) in
-      if Arrays.is_empty (arrays st) then st else move_partition_pivots ask variable rhs st
+      if Arrays.is_empty (arrays st) then st else move_partition_pivots man variable rhs st
     | _ ->
       match direct_storage ask st lval, storage_of_exp ask st rhs with
       | Some destination, Some source -> transfer_copy man destination source st
@@ -804,9 +939,8 @@ struct
       in
       let bounds = List.filter (fun (e, _) -> is_integral e) (lower_bounds exp tv) in
       let update (v, _) a =
-        let lengths = known_lengths ask st v in
         List.fold_left (fun a (index, bound) ->
-            if List.exists (equal_values ask bound) lengths then
+            if is_length man st v bound then
               PoolArray.drop_covered_partition a (equal_values ask index)
             else a
           ) a bounds
@@ -821,8 +955,7 @@ struct
       let st = poison_var v st in
       match symbolic_length v with
       | Some length ->
-        let exps = if trackable_length (Analyses.ask_of_man man) length then LengthExps.singleton length else LengthExps.empty () in
-        with_lengths (Lengths.add v exps (lengths st)) st
+        with_lengths (Lengths.add v (length_exps (Analyses.ask_of_man man) length) (lengths st)) st
       | None -> st
     else st
 
@@ -867,10 +1000,11 @@ struct
     match ask.f (Queries.AllocVar location) with
     | `Lifted v when Blocks.mem v (blocks st) && ask.f (Queries.IsMultiple v) -> expose_block v st
     | `Lifted v when not (ask.f (Queries.IsMultiple v)) ->
-      let counts = List.filter (trackable_length ask) [count; strip_size_cast count] in
+      let counts = LengthExps.union (length_exps ask count) (length_exps ask (strip_size_cast count)) in
       poison_var v st
       |> with_blocks (Blocks.add v (`Lifted typ, if is_private_lval ask st lval then Exposure.private_ else Exposure.shared) (blocks st))
-      |> with_lengths (Lengths.add v (LengthExps.of_list counts) (lengths st))
+      |> with_lengths (Lengths.add v counts (lengths st))
+      |> invalidate_lval ask lval (* may overwrite an integer in [count] *)
     | _ -> st
 
   let store_spawned man ~multiple lval tid st =
@@ -948,6 +1082,7 @@ struct
       st
       |> Arrays.fold (fun mval _ -> forget mval) (arrays st)
       |> Scalars.fold (fun mval _ -> forget mval) (scalars st)
+      |> forget_accessible_lengths ask
     )
     else st
 
@@ -962,7 +1097,7 @@ struct
       match AD.to_var_may addresses with
       | [] when AD.is_top addresses -> poison_all st
       | vars ->
-        let st = invalidate_partition_variables ask (UnsafeVars.of_list vars) st in
+        let st = invalidate_partition_variables ~written:false ask (UnsafeVars.of_list vars) st in
         List.fold_left (fun st v -> share_var man v st) st vars
 
   let created_with_nondefault_attributes (ask: Queries.ask) args =
@@ -1133,15 +1268,14 @@ struct
         in
         with_arrays (Arrays.mapi forget (arrays st)) st
     in
-    let passed_lengths v exps =
-      let known = known_lengths ask st v in
+    let passed_lengths v =
       List.filter_map (fun (formal, arg) ->
-          if Cil.isIntegralType formal.vtype && same_type formal.vtype (Cilfacade.typeOf arg) && List.exists (equal_values ask arg) known then
+          if Cil.isIntegralType formal.vtype && same_type formal.vtype (Cilfacade.typeOf arg) && is_length man st v arg then
             Some (Lval (Var formal, NoOffset))
           else None
         ) others
     in
-    let passed = Lengths.mapi (fun v exps -> LengthExps.of_list (passed_lengths v exps)) (lengths st) in
+    let passed = Lengths.mapi (fun v _ -> LengthExps.of_list (passed_lengths v)) (lengths st) in
     let st = forget_lengths (is_local_of f) (forget_frame ask f st) in
     let st = with_lengths (Lengths.mapi (fun v exps -> LengthExps.meet exps (Lengths.find v passed)) (lengths st)) st in
     let st = List.fold_left (fun st (formal, arg) ->
@@ -1194,7 +1328,8 @@ struct
       match exp with
       | Const _ -> Some exp
       | Lval (Var v, NoOffset) when is_local_of f v -> argument v
-      | Lval (Var v, NoOffset) -> Some exp
+      | Lval (Var v, _) when is_local_of f v -> None
+      | Lval (Var v, _) -> Some exp
       | CastE (k, typ, e) -> Option.map (fun e -> CastE (k, typ, e)) (substitute e)
       | BinOp (op, e1, e2, typ) ->
         begin match substitute e1, substitute e2 with
@@ -1221,21 +1356,39 @@ struct
       invalidate_lval ask lval st
     | None -> man.local
 
+  (** Whether an access through [pointer] is only considered to be at an unknown address because base has no address for offsets to a null pointer.
+      Such an access is undefined behavior, so it can be ignored. *)
+  let is_unknown_from_null (ask: Queries.ask) pointer =
+    let rec base_pointer exp =
+      match exp with
+      | AddrOf (Mem pointer, _)
+      | StartOf (Mem pointer, _) -> base_pointer pointer
+      | CastE (_, _, e) when Cil.isPointerType (Cilfacade.typeOf e) -> base_pointer e
+      | BinOp ((PlusPI | IndexPI | MinusPI), e, _, _) -> base_pointer e
+      | _ -> exp
+    in
+    let addresses = ask.f (Queries.MayPointTo (base_pointer pointer)) in
+    not (AD.is_top addresses) && AD.may_be_null addresses
+
   let event man event oman =
     let ask = Analyses.ask_of_man man in
     match event with
     | Events.Escape escaped when UnsafeVars.is_top escaped -> poison_all man.local
     | Events.Escape escaped ->
-      let st = invalidate_partition_variables ask escaped man.local in
+      let st = invalidate_partition_variables ~written:false ask escaped man.local in
       UnsafeVars.fold (share_var man) escaped st
     | Events.Longjmped _ -> poison_all man.local
-    | Events.Access {ad; kind = Write | Free; _} ->
-      (* Handles may be tracked by another thread. *)
+    | Events.Access {ad; exp; kind = Write | Free; reach; _} ->
+      (* Handles may be tracked by another thread, and integers may be used by it as lengths. *)
       let may_be_tracked v =
-        not (is_private ask man.local v) && (contains_handles v.vtype || man.ask (Queries.IsAllocVar v))
+        not (is_private ask man.local v)
+        && match Cil.unrollType v.vtype with
+        | TComp _ | TInt _ | TEnum _ -> true
+        | _ -> contains_handles v.vtype || man.ask (Queries.IsAllocVar v) (* not the unrolled type, as [pthread_t] is recognized by its name and may be a pointer *)
       in
       AD.iter (function
           | Addr (v, offset) when may_be_tracked v -> record_write man (V.written v) (written_offset ask v offset)
+          | UnknownPtr when not reach && is_unknown_from_null (Analyses.ask_of_man oman) exp -> ()
           | UnknownPtr -> record_write man V.written_unknown `NoOffset
           | Addr _
           | NullPtr
