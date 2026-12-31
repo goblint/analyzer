@@ -48,8 +48,31 @@ let integer_variable _ =
   (* With an integer variable, 3*b = 13 already makes the Apron state bottom. *)
   assert_projection ~bottom:true ~bounds:None ~value:(Queries.ID.bot_of IInt) (b_times_three_equals 13)
 
+let marshal_round_trip (module D: Goblint_lib.RelationDomain.RD) _ =
+  let check state =
+    let bytes = Marshal.to_bytes (D.marshal state) [] in
+    let restored = D.unmarshal (Marshal.from_bytes bytes 0) in
+    assert_equal ~cmp:D.equal ~printer:D.show state restored
+  in
+  check (D.top ());
+  let x = makeVarinfo false "x" intType in
+  let y = makeVarinfo false "y" intType in
+  let read v = Lval (Var v, NoOffset) in
+  let state = D.add_vars (D.top ()) [V.local y; V.local x] in
+  check state;
+  let rhs = BinOp (PlusA, read x, integer 1, intType) in
+  let state = D.assign_exp dummyask state (V.local y) rhs (lazy true) in
+  check state;
+  let bottom = D.assert_inv dummyask state (BinOp (Ne, read y, rhs, intType)) false (lazy true) in
+  assert_bool "contradictory guard" (D.is_bot_env bottom);
+  check bottom
+
 let test () =
+  let open Goblint_lib in
   "apronDomainTest" >::: [
     "real Apron variable" >:: real_variable;
     "integer Apron variable" >:: integer_variable;
+    "marshal sparse affeq" >:: marshal_round_trip (module AffineEqualityDomain.D2 (SparseVector.SparseVector) (ListMatrix.ListMatrix));
+    "marshal dense affeq" >:: marshal_round_trip (module AffineEqualityDenseDomain.D2 (ArrayVector.ArrayVector) (ArrayMatrix.ArrayMatrix));
+    "marshal lin2vareq" >:: marshal_round_trip (module LinearTwoVarEqualityDomain.D2);
   ]

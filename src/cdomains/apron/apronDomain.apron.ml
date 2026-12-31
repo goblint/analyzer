@@ -459,7 +459,7 @@ struct
   let compare (x: t) (y: t): int =
     failwith "Apron.Abstract1 doesn't have total order" (* https://github.com/antoinemine/apron/issues/99 *)
 
-  let printXml f x = BatPrintf.fprintf f "<value>\n<map>\n<key>\nconstraints\n</key>\n<value>\n%s</value>\n<key>\nenv\n</key>\n<value>\n%a</value>\n</map>\n</value>\n" (XmlUtil.escape (GobFormat.asprint A.print x)) Environment.printXml (A.env x)
+  let printXml f x = RelationDomain.print_constraints_xml f (GobFormat.asprint A.print x) (A.env x)
 
   let to_yojson (x: t) =
     let constraints =
