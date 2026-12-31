@@ -94,7 +94,7 @@ struct
     let rel_local = RD.remove_filter rel (fun var ->
         match AV.find_metadata var with
         | Some (Global _) -> false
-        | Some (Local r) -> EscapeDomain.EscapedVars.mem r escaped
+        | Some (Local (r, _)) -> EscapeDomain.EscapedVars.mem r escaped
         | _ -> false
       )
     in

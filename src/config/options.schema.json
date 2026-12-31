@@ -1016,6 +1016,18 @@
               "type": "boolean",
               "default": true
             },
+            "struct-members": {
+              "title": "ana.relation.struct-members",
+              "description": "Track integer members of local structs, whose address is never taken, like separate local variables.",
+              "type": "boolean",
+              "default": true
+            },
+            "struct-members-limit": {
+              "title": "ana.relation.struct-members-limit",
+              "description": "Do not track members of structs with more than this many integer members (including nested structs). 0 means no limit.",
+              "type": "integer",
+              "default": 16
+            },
             "privatization": {
               "title": "ana.relation.privatization",
               "description":

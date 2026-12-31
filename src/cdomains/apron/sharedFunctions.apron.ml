@@ -151,6 +151,9 @@ struct
               raise (Unsupported_CilExp (Var_not_found v))
           else
             failwith "texpr1_expr_of_cil_exp: globals must be replaced with temporary locals"
+        | Lval (Var v, (Field _ as off)) when not v.vglob && Environment.mem_var env (V.local_mval (v, off)) ->
+          (* Which struct members are tracked is decided by the analysis when adding them to the environment. *)
+          Var (V.local_mval (v, off))
         | Const (CInt (i, _, _)) ->
           Cst (Coeff.s_of_z i)
         | exp ->

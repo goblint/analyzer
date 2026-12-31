@@ -15,17 +15,17 @@ end
 module VM =
 struct
   type t =
-    | Local of varinfo (** Var for function local variable (or formal argument). *)
-    | Arg of varinfo (** Var for function formal argument entry value. *)
-    | Return (** Var for function return value. *)
+    | Local of varinfo * offset (** Var for function local variable (or formal argument), or its member if the offset is non-empty. *)
+    | Arg of varinfo * offset (** Var for function formal argument entry value, or its member if the offset is non-empty. *)
+    | Return of offset (** Var for function return value, or its member if the offset is non-empty. *)
     | Global of varinfo
 
   let var_name = function
-    | Local x ->
+    | Local (x, off) ->
       (* Used to distinguish locals of different functions that share the same name, not needed for base, as we use varinfos directly there *)
-      x.vname ^ "#" ^ string_of_int x.vid
-    | Arg x -> x.vname ^ "#" ^ string_of_int x.vid ^ "#arg"
-    | Return -> "#ret"
+      x.vname ^ CilType.Offset.show off ^ "#" ^ string_of_int x.vid
+    | Arg (x, off) -> x.vname ^ CilType.Offset.show off ^ "#" ^ string_of_int x.vid ^ "#arg"
+    | Return off -> "#ret" ^ CilType.Offset.show off
     | Global g -> g.vname
 end
 
@@ -54,8 +54,9 @@ sig
   val make_var: ?name:string -> VM.t -> t
   val find_metadata: t -> VM.t Option.t
   val local: varinfo -> t
-  val arg: varinfo -> t
-  val return: t
+  val local_mval: varinfo * offset -> t
+  val arg_mval: varinfo * offset -> t
+  val return: offset -> t
   val global: varinfo -> t
   include RelationCil.RV with type t := t
 end
@@ -70,15 +71,17 @@ struct
 
   type vartable = VM.t VMT.VH.t
 
-  let local x = make_var (Local x)
-  let arg x = make_var (Arg x)
-  let return = make_var Return
+  let local_mval (x, off) = make_var (Local (x, off))
+  let local x = local_mval (x, NoOffset)
+  let arg_mval (x, off) = make_var (Arg (x, off))
+  let return off = make_var (Return off)
   let global g = make_var (Global g)
   let pretty = Var.pretty
 
-  let to_cil_varinfo v =
+  let to_cil_lval v =
     match find_metadata v with
-    | Some (Global v | Local v | Arg v) -> Some v
+    | Some (Global v) -> Some (Cil.var v)
+    | Some (Local (v, off) | Arg (v, off)) -> Some (Var v, off)
     | _ -> None
 end
 
