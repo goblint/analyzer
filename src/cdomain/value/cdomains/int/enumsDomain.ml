@@ -16,7 +16,7 @@ module Enums : S with type int_t = Z.t = struct
 
   type int_t = Z.t
   let name () = "enums"
-  let bot () = Inc (BISet.empty ())
+  let bot () : t = Inc (BISet.empty ())
   let top_bool = Inc (BISet.of_list [Z.zero; Z.one])
 
   let top_of ?bitfield ik =
@@ -179,15 +179,11 @@ module Enums : S with type int_t = Z.t = struct
 
   let handle_bot x y f = match is_bot x, is_bot y with
     | false, false -> f ()
-    | true, false
-    | false, true -> raise (ArithmeticOnIntegerBot (Printf.sprintf "%s op %s" (show x) (show y)))
-    | true, true -> Inc (BISet.empty ())
+    | true, _ | _, true -> bot ()
 
   let handle_bot_bool x y f = match is_bot x, is_bot y with
     | false, false -> f ()
-    | true, false
-    | false, true -> raise (ArithmeticOnIntegerBot (Printf.sprintf "%s op %s" (show x) (show y)))
-    | true, true -> None
+    | true, _ | _, true -> None
 
   let lift1 f ikind v = norm ikind @@ match v with
     | Inc x when BISet.is_empty x -> v (* Return bottom when value is bottom *)

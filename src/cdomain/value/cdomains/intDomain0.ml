@@ -10,8 +10,6 @@ let (%) = Batteries.(%)
 let (|?) = Batteries.(|?)
 
 exception IncompatibleIKinds of string
-exception ArithmeticOnIntegerBot of string
-
 
 
 
