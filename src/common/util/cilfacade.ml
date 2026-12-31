@@ -698,6 +698,81 @@ let varinfo_fundecs: fundec VarinfoH.t ResettableLazy.t =
 (** Find [fundec] by the function's [varinfo] (has the function name and type). *)
 let find_varinfo_fundec vi = VarinfoH.find (ResettableLazy.force varinfo_fundecs) vi (* vi argument must be explicit, otherwise force happens immediately *)
 
+class addressTakenFunctionVisitor h = object (self)
+  inherit nopCilVisitor
+  method! vinst = function
+    | Call (lv, Lval (Var _, NoOffset), args, _, _) ->
+      (* The function of a direct call is not used as a value. *)
+      Option.iter (fun lv -> ignore (visitCilLval (self :> cilVisitor) lv)) lv;
+      List.iter (fun e -> ignore (visitCilExpr (self :> cilVisitor) e)) args;
+      SkipChildren
+    | _ -> DoChildren
+  method! vexpr = function
+    | AddrOf (Var v, NoOffset)
+    | Lval (Var v, NoOffset) when isFunctionType v.vtype ->
+      VarinfoH.replace h v ();
+      DoChildren
+    | _ -> DoChildren
+end
+
+(** The defined functions whose address the program takes, i.e., that it uses other than as the function of a direct
+    call, in the order of their definitions. Only these can be called through a pointer. *)
+let address_taken_fundecs: fundec list ResettableLazy.t =
+  ResettableLazy.from_fun (fun () ->
+      let h = VarinfoH.create 13 in
+      visitCilFileSameGlobals (new addressTakenFunctionVisitor h) !current_file;
+      foldGlobals !current_file (fun acc -> function
+          | GFun (fd, _) when VarinfoH.mem h fd.svar -> fd :: acc
+          | _ -> acc
+        ) []
+      |> List.rev
+    )
+
+(** Whether values of the types may be passed for each other. C requires compatible types for a call through a
+    pointer; this allows mismatches that programs rely on: between integer types, between void * and other pointers,
+    and between pointers to scalars, or to functions. *)
+let rec passable t1 t2 =
+  match unrollType t1, unrollType t2 with
+  | (TInt _ | TEnum _), (TInt _ | TEnum _) -> true
+  | TFloat (k1, _), TFloat (k2, _) -> k1 = k2
+  | (TPtr (b1, _) | TArray (b1, _, _)), (TPtr (b2, _) | TArray (b2, _, _)) ->
+    begin match unrollType b1, unrollType b2 with
+      | TVoid _, _ | _, TVoid _ -> true
+      | TComp (c1, _), TComp (c2, _) -> c1.ckey = c2.ckey
+      | (TInt _ | TEnum _ | TFloat _), (TInt _ | TEnum _ | TFloat _) -> true
+      | TFun _, TFun _ -> true
+      | b1, b2 -> passable b1 b2
+    end
+  | TComp (c1, _), TComp (c2, _) -> c1.ckey = c2.ckey
+  | TBuiltin_va_list _, TBuiltin_va_list _ -> true
+  | _, _ -> false
+
+(** Whether a call through a pointer to a function of type [ftyp], with [args], may call [fd]: its return type must
+    be passable for the pointer's, unless that is void, and it must take as many arguments, unless it is variadic or
+    unprototyped, whose types are passable for its parameters'. Any other call has undefined behavior. *)
+let callable_through ftyp args fd =
+  let returns = match unrollType ftyp, unrollType fd.svar.vtype with
+    | TFun (r1, _, _, _), TFun (r2, _, _, _) -> isVoidType r1 || passable r1 r2
+    | _, _ -> true
+  in
+  match unrollType fd.svar.vtype with
+  | _ when not returns -> false
+  | TFun (_, None, _, _) -> true
+  | TFun (_, Some params, var_arg, _) ->
+    begin match
+        match unrollType ftyp with
+        | TFun (_, Some params, false, _) when List.compare_length_with params (List.length args) = 0 ->
+          List.map (fun (_, t, _) -> t) params
+        | _ -> List.map typeOf args
+      with
+      | arg_types ->
+        let n = List.length arg_types and m = List.length params in
+        (n = m || (var_arg && n >= m)) &&
+        List.for_all2 (fun t (_, p, _) -> passable t p) (BatList.take m arg_types) params
+      | exception TypeOfError _ -> true
+    end
+  | _ -> false
+
 
 module StringH = Hashtbl.Make (Printable.Strings)
 
@@ -814,6 +889,7 @@ let reset_lazy () =
   FieldinfoH.clear fieldBitsOffsetOnly_memo;
   ResettableLazy.reset stmt_fundecs;
   ResettableLazy.reset varinfo_fundecs;
+  ResettableLazy.reset address_taken_fundecs;
   ResettableLazy.reset name_fundecs;
   ResettableLazy.reset varinfo_roles;
   ResettableLazy.reset original_names;

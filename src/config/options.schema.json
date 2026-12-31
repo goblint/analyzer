@@ -1592,6 +1592,13 @@
               "type": "boolean",
               "default": true
             },
+            "address-taken": {
+              "title": "sem.unknown_function.address-taken",
+              "description":
+                "A pointer to an unknown function points to an undefined function or to a defined function whose address the program takes and whose type allows the call. A call through it calls each of them, and a thread started from it runs each of them. This is sound if the file is the whole program. Otherwise, such calls and threads are ignored.",
+              "type": "boolean",
+              "default": false
+            },
             "invalidate": {
               "title": "sem.unknown_function.invalidate",
               "type": "object",

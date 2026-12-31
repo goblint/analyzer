@@ -494,6 +494,8 @@ which cannot take the address of counter either. The facts are the same as for p
   [Warning] The concurrency witness exporter implicitly activates thread analysis.
   [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
   [Warning] The concurrency witness exporter implicitly disables sem.asm.ignore: its facts must also hold for inline assembly.
+  [Warning] The concurrency witness exporter implicitly disables sem.unknown_function.invalidate.globals with witness.yaml.concurrency.whole-program: a library function cannot refer to the program's globals by name.
+  [Warning] The concurrency witness exporter implicitly enables sem.unknown_function.address-taken with witness.yaml.concurrency.whole-program: an unknown function is a library function or one of the program's whose address is taken and whose type allows the call.
   $ sed -n '/    epochs:/,/- id: must_joined_1/{/- id: must_joined_1/!p}' whole-program.yml
       epochs:
         whole:
@@ -999,27 +1001,36 @@ reads and writes spin, and m protects nothing.
         - read
         - write
 
-A call that Goblint ignores blocks all facts. In each program, a worker writes counter without m in a function that
-Goblint does not analyze, so m would wrongly protect counter. The worker calls increment, which takes no argument,
-through a pointer to a function that takes one, and Goblint ignores calls with the wrong number of arguments:
+A call of a defined function with the wrong number of arguments is analyzed, with the arguments that the function
+declares. The worker calls increment, which takes no argument, through a pointer to a function that takes one, and
+increment writes counter without m. So m does not protect counter, and the witness only has the workers' accesses.
 
-  $ goblint --enable witness.yaml.enabled --set 'witness.yaml.entry-types[*]' x_c2rust_concurrency --set witness.yaml.path ignored-call.yml ignored-call.c | grep 'concurrency facts'
+  $ goblint --enable witness.yaml.enabled --set 'witness.yaml.entry-types[*]' x_c2rust_concurrency --set witness.yaml.path wrong-arguments.yml wrong-arguments.c > /dev/null
   [Warning] The concurrency witness exporter implicitly activates threadJoins analysis.
   [Warning] The concurrency witness exporter implicitly activates thread analysis.
   [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
   [Warning] The concurrency witness exporter implicitly disables sem.asm.ignore: its facts must also hold for inline assembly.
-  [Warning][Witness] no concurrency facts exported: the analysis ignored a call of an unknown function or with the wrong number of arguments (withheld: 1 protects, 2 accesses, 1 thread facts)
-  $ sed -n '/    facts:/,$p' ignored-call.yml
-      facts: []
+  $ grep -A3 'predicate: \(protects\|accesses\)' wrong-arguments.yml
+        predicate: accesses
+        during: whole
+        thread: main_worker_22_3
+        region: region_counter
+  --
+        predicate: accesses
+        during: whole
+        thread: main_worker_23_3
+        region: region_counter
 
-The worker calls increment through a pointer cast from an integer, so Goblint does not know the function it calls:
+A call that Goblint ignores blocks all facts. In each program, a worker writes counter without m in a function that
+Goblint does not analyze, so m would wrongly protect counter. The worker calls increment through a pointer cast from
+an integer, so Goblint does not know the function it calls:
 
   $ goblint --enable witness.yaml.enabled --set 'witness.yaml.entry-types[*]' x_c2rust_concurrency --set witness.yaml.path unknown-call.yml unknown-call.c | grep 'concurrency facts'
   [Warning] The concurrency witness exporter implicitly activates threadJoins analysis.
   [Warning] The concurrency witness exporter implicitly activates thread analysis.
   [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
   [Warning] The concurrency witness exporter implicitly disables sem.asm.ignore: its facts must also hold for inline assembly.
-  [Warning][Witness] no concurrency facts exported: the analysis ignored a call of an unknown function or with the wrong number of arguments (withheld: 1 protects, 2 accesses, 1 thread facts)
+  [Warning][Witness] no concurrency facts exported: the analysis ignored a call of an unknown function, or of a library function with the wrong number of arguments (withheld: 1 protects, 2 accesses, 1 thread facts)
   $ sed -n '/    facts:/,$p' unknown-call.yml
       facts: []
 
@@ -1030,9 +1041,82 @@ A thread's start routine is a pointer cast from an integer, so Goblint does not 
   [Warning] The concurrency witness exporter implicitly activates thread analysis.
   [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
   [Warning] The concurrency witness exporter implicitly disables sem.asm.ignore: its facts must also hold for inline assembly.
-  [Warning][Witness] no concurrency facts exported: the analysis ignored a call of an unknown function or with the wrong number of arguments (withheld: 1 protects, 2 accesses, 1 thread facts)
+  [Warning][Witness] no concurrency facts exported: the analysis ignored a call of an unknown function, or of a library function with the wrong number of arguments (withheld: 1 protects, 2 accesses, 1 thread facts)
   $ sed -n '/    facts:/,$p' unknown-thread.yml
       facts: []
+
+In the whole program, an unknown function is a library function, or a function of the program whose address it takes,
+as it does for increment, and whose type allows the call. So Goblint calls both kinds, and m does not protect counter:
+
+  $ goblint --enable witness.yaml.enabled --set 'witness.yaml.entry-types[*]' x_c2rust_concurrency --enable witness.yaml.concurrency.whole-program --set witness.yaml.path unknown-call-whole.yml unknown-call.c > /dev/null
+  [Warning] The concurrency witness exporter implicitly activates threadJoins analysis.
+  [Warning] The concurrency witness exporter implicitly activates thread analysis.
+  [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
+  [Warning] The concurrency witness exporter implicitly disables sem.asm.ignore: its facts must also hold for inline assembly.
+  [Warning] The concurrency witness exporter implicitly disables sem.unknown_function.invalidate.globals with witness.yaml.concurrency.whole-program: a library function cannot refer to the program's globals by name.
+  [Warning] The concurrency witness exporter implicitly enables sem.unknown_function.address-taken with witness.yaml.concurrency.whole-program: an unknown function is a library function or one of the program's whose address is taken and whose type allows the call.
+  $ grep -A3 'predicate: \(protects\|accesses\)' unknown-call-whole.yml
+        predicate: accesses
+        during: whole
+        thread: main_worker_23_3
+        region: region_counter
+  --
+        predicate: accesses
+        during: whole
+        thread: main_worker_24_3
+        region: region_counter
+
+Likewise, a thread whose start routine is unknown runs a library function, rogue, or worker, which all take a pointer. Its selector cannot name
+its entry function at the site, so the witness does not export it, but its accesses count: m does not protect counter.
+
+  $ goblint --enable witness.yaml.enabled --set 'witness.yaml.entry-types[*]' x_c2rust_concurrency --enable witness.yaml.concurrency.whole-program --set witness.yaml.path unknown-thread-whole.yml unknown-thread.c > /dev/null
+  [Warning] The concurrency witness exporter implicitly activates threadJoins analysis.
+  [Warning] The concurrency witness exporter implicitly activates thread analysis.
+  [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
+  [Warning] The concurrency witness exporter implicitly disables sem.asm.ignore: its facts must also hold for inline assembly.
+  [Warning] The concurrency witness exporter implicitly disables sem.unknown_function.invalidate.globals with witness.yaml.concurrency.whole-program: a library function cannot refer to the program's globals by name.
+  [Warning] The concurrency witness exporter implicitly enables sem.unknown_function.address-taken with witness.yaml.concurrency.whole-program: an unknown function is a library function or one of the program's whose address is taken and whose type allows the call.
+  $ grep 'entry:' unknown-thread-whole.yml
+          entry: main
+          entry: worker
+          entry: worker
+  $ grep -A3 'predicate: \(protects\|accesses\)' unknown-thread-whole.yml
+        predicate: accesses
+        during: whole
+        thread: main_worker_22_3
+        region: region_counter
+  --
+        predicate: accesses
+        during: whole
+        thread: main_worker_23_3
+        region: region_counter
+
+Goblint assumes by default that a function without a definition may write every global, so the worker's call of
+lib_init loses the function in the global table, and Goblint ignores the call through it:
+
+  $ goblint --enable witness.yaml.enabled --set 'witness.yaml.entry-types[*]' x_c2rust_concurrency --set witness.yaml.path table.yml table.c | grep 'unknown functions\|concurrency facts'
+  [Warning] The concurrency witness exporter implicitly activates threadJoins analysis.
+  [Warning] The concurrency witness exporter implicitly activates thread analysis.
+  [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
+  [Warning] The concurrency witness exporter implicitly disables sem.asm.ignore: its facts must also hold for inline assembly.
+  [Warning][Imprecise][Call] Function pointer *(handlers[0]) may contain unknown functions. (table.c:17:3-17:16)
+  [Warning][Imprecise][Call] Function pointer *(handlers[0]) may contain unknown functions.
+  [Warning][Witness] no concurrency facts exported: the analysis ignored a call of an unknown function, or of a library function with the wrong number of arguments (withheld: 0 protects, 0 accesses, 1 thread facts)
+
+In the whole program, lib_init belongs to a library, which cannot refer to the table by name. So Goblint keeps the
+table and calls increment only, which writes counter without m:
+
+  $ goblint --enable witness.yaml.enabled --set 'witness.yaml.entry-types[*]' x_c2rust_concurrency --enable witness.yaml.concurrency.whole-program --set witness.yaml.path table-whole.yml table.c | grep 'unknown functions\|concurrency facts'
+  [Warning] The concurrency witness exporter implicitly activates threadJoins analysis.
+  [Warning] The concurrency witness exporter implicitly activates thread analysis.
+  [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
+  [Warning] The concurrency witness exporter implicitly disables sem.asm.ignore: its facts must also hold for inline assembly.
+  [Warning] The concurrency witness exporter implicitly disables sem.unknown_function.invalidate.globals with witness.yaml.concurrency.whole-program: a library function cannot refer to the program's globals by name.
+  [Warning] The concurrency witness exporter implicitly enables sem.unknown_function.address-taken with witness.yaml.concurrency.whole-program: an unknown function is a library function or one of the program's whose address is taken and whose type allows the call.
+  [1]
+  $ grep -A3 'predicate: \(protects\|accesses\)' table-whole.yml | grep 'region:' | sort | uniq -c
+        2       region: region_counter
+        2       region: region_handlers
 
 Threads created in a loop by a thread created once are a class with a singleton parent. The threads that the threads
 of a class create are a class below it, here all grandchildren of all helpers.

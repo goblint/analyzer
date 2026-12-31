@@ -158,6 +158,17 @@ let check_arguments () =
     if get_bool "sem.asm.ignore" then (
       set_bool "sem.asm.ignore" false;
       warn "The concurrency witness exporter implicitly disables sem.asm.ignore: its facts must also hold for inline assembly."
+    );
+    (* In the whole program, an undefined function belongs to a library, which cannot refer to the program's globals by
+       name. Invalidating them at each call loses values, e.g., the function pointers of global tables. *)
+    if get_bool "witness.yaml.concurrency.whole-program" && get_bool "sem.unknown_function.invalidate.globals" then (
+      set_bool "sem.unknown_function.invalidate.globals" false;
+      warn "The concurrency witness exporter implicitly disables sem.unknown_function.invalidate.globals with witness.yaml.concurrency.whole-program: a library function cannot refer to the program's globals by name."
+    );
+    (* Otherwise, calls of unknown functions are ignored, and the exporter exports no facts. *)
+    if get_bool "witness.yaml.concurrency.whole-program" && not (get_bool "sem.unknown_function.address-taken") then (
+      set_bool "sem.unknown_function.address-taken" true;
+      warn "The concurrency witness exporter implicitly enables sem.unknown_function.address-taken with witness.yaml.concurrency.whole-program: an unknown function is a library function or one of the program's whose address is taken and whose type allows the call."
     )
     (* ana.malloc.unique_address_count is left to the user: unique heap variables give allocations of one generation
        concrete locks, but can make the analysis much slower (dnspod-sr does not finish in an hour). Otherwise, the locks

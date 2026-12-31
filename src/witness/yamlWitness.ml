@@ -2600,7 +2600,7 @@ struct
            join anything. *)
         let accesses, thread_facts, epochs, protected =
           if !AnalysisState.call_ignored then (
-            M.warn_noloc ~category:Witness "no concurrency facts exported: the analysis ignored a call of an unknown function or with the wrong number of arguments (withheld: %d protects, %d accesses, %d thread facts)" (List.length protected) (List.length accesses) (List.length thread_facts);
+            M.warn_noloc ~category:Witness "no concurrency facts exported: the analysis ignored a call of an unknown function, or of a library function with the wrong number of arguments (withheld: %d protects, %d accesses, %d thread facts)" (List.length protected) (List.length accesses) (List.length thread_facts);
             [], [], [], []
           )
           else

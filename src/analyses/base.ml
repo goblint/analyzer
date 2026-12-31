@@ -2274,6 +2274,8 @@ struct
         (* try to get function declaration *)
         let fd = Cilfacade.find_varinfo_fundec v in
         let args = Option.map_default_delayed (List.singleton) (fun () -> List.map (fun x -> MyCFG.unknown_exp) fd.sformals) arg in
+        (* The values of parameters without an argument are unknown. *)
+        let args = args @ List.init (max 0 (List.length fd.sformals - List.length args)) (fun _ -> MyCFG.unknown_exp) in
         Some (lval, v, args, multiple)
       with Not_found ->
         if LF.use_special f.vname then None (* we handle this function *)
@@ -2298,9 +2300,21 @@ struct
         let start_funvars = AD.to_var_may start_addr in
         let start_funvars_with_unknown =
           if AD.mem Addr.UnknownPtr start_addr then (
-            (* The unknown function is not any of the program's. *)
-            if !AnalysisState.postsolving then AnalysisState.call_ignored := true;
-            dummyFunDec.svar :: start_funvars
+            if get_bool "sem.unknown_function.address-taken" then (
+              (* The unknown function is an undefined one or a defined one whose address is taken and that may be
+                 a start routine. *)
+              let start_type = TFun (voidPtrType, Some [("arg", voidPtrType, [])], false, []) in
+              let address_taken = List.filter_map (fun fd ->
+                  if Cilfacade.callable_through start_type [ptc_arg] fd then Some fd.svar else None
+                ) (ResettableLazy.force Cilfacade.address_taken_fundecs)
+              in
+              dummyFunDec.svar :: List.sort_uniq CilType.Varinfo.compare (start_funvars @ address_taken)
+            )
+            else (
+              (* The unknown function is not any of the program's. *)
+              if !AnalysisState.postsolving then AnalysisState.call_ignored := true;
+              dummyFunDec.svar :: start_funvars
+            )
           )
           else
             start_funvars
@@ -2313,6 +2327,8 @@ struct
       let shallow_flist = collect_invalidate ~deep:false ~man man.local shallow_args in
       let deep_flist = collect_invalidate ~deep:true ~man man.local deep_args in
       let flist = AD.join shallow_flist deep_flist in
+      (* An unknown function is not spawned: as the witness exporter assumes, an undefined function calls only the
+         functions whose pointers Goblint finds reachable from its arguments. *)
       let addrs = AD.to_var_may flist in
       if addrs <> [] then M.debug ~category:Analyzer "Spawning non-unique functions from unknown function: %a" (d_list ", " CilType.Varinfo.pretty) addrs;
       List.filter_map (create_thread ~multiple:true None None) addrs

@@ -10,7 +10,7 @@ void increment(void) {
 
 void *worker(void *arg) {
   void (*f)(void *) = (void (*)(void *))increment;
-  f(NULL); // one argument too many: Goblint ignores the call
+  f(NULL); // one argument too many, which increment ignores
   pthread_mutex_lock(&m);
   counter++;
   pthread_mutex_unlock(&m);

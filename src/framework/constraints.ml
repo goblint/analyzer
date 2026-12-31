@@ -315,18 +315,33 @@ struct
       | _  -> S.special man lv f args
     in
     let man, r, spawns = common_man var edge prev_node d getl sidel demandl getg sideg in
-    let functions =
+    let functions, unknown =
       match e with
       | Lval (Var v, NoOffset) ->
         (* Handle statically known function call directly.
            Allows deactivating base. *)
-        [v]
+        [v], false
       | _ ->
         (* Depends on base for query. *)
         let ad = man.ask (Queries.EvalFunvar e) in
-        (* An unknown function is not called. *)
-        if !AnalysisState.postsolving && Queries.AD.may_be_unknown ad then AnalysisState.call_ignored := true;
-        Queries.AD.to_var_may ad (* TODO: don't convert, handle UnknownPtr below *)
+        let functions = Queries.AD.to_var_may ad in
+        if not (Queries.AD.may_be_unknown ad) then
+          functions, false
+        else if get_bool "sem.unknown_function.address-taken" then (
+          (* The unknown function is an undefined one, called below, or a defined one whose address is taken and that
+             may be called through e. *)
+          let ftyp = Cilfacade.typeOf e in
+          let address_taken = List.filter_map (fun fd ->
+              if Cilfacade.callable_through ftyp args fd then Some fd.svar else None
+            ) (ResettableLazy.force Cilfacade.address_taken_fundecs)
+          in
+          List.sort_uniq CilType.Varinfo.compare (functions @ address_taken), true
+        )
+        else (
+          (* An unknown function is not called. *)
+          if !AnalysisState.postsolving then AnalysisState.call_ignored := true;
+          functions, false
+        )
     in
     let one_function f =
       match Cil.unrollType f.vtype with
@@ -353,15 +368,32 @@ struct
           Some d
         else begin
           let geq = if var_arg then ">=" else "" in
-          M.warn ~category:Unsound ~tags:[Category Call; CWE 685] "Potential call to function %a with wrong number of arguments (expected: %s%d, actual: %d). This call will be ignored." CilType.Varinfo.pretty f geq p_length arg_length;
-          if !AnalysisState.postsolving then AnalysisState.call_ignored := true;
-          None
+          match Cilfacade.find_varinfo_fundec f with
+          | fd when not (LibraryFunctions.use_special f.vname) ->
+            (* As in the calling convention, a defined function takes the arguments it declares, and the values of
+               missing ones are unknown. The analyses bind parameters to the arguments up to the shorter list. *)
+            M.warn ~category:Call ~tags:[CWE 685] "Potential call to function %a with wrong number of arguments (expected: %s%d, actual: %d). Extra arguments are ignored, missing ones are unknown." CilType.Varinfo.pretty f geq p_length arg_length;
+            let args = args @ List.init (max 0 (p_length - arg_length)) (fun _ -> MyCFG.unknown_exp) in
+            Some (tf_normal_call man lv e fd args getl sidel demandl getg sideg)
+          | _
+          | exception Not_found ->
+            (* A library function's specification would not match the arguments. *)
+            M.warn ~category:Unsound ~tags:[Category Call; CWE 685] "Potential call to function %a with wrong number of arguments (expected: %s%d, actual: %d). This call will be ignored." CilType.Varinfo.pretty f geq p_length arg_length;
+            if !AnalysisState.postsolving then AnalysisState.call_ignored := true;
+            None
         end
       | _ ->
         M.warn ~category:Call "Something that is not a function (%a) is called." CilType.Varinfo.pretty f;
         None
     in
     let funs = List.filter_map one_function functions in
+    let funs =
+      if unknown then
+        (* As any undefined function, it may access what the arguments point to and call the functions there. *)
+        tf_special_call man Cil.dummyFunDec.svar :: funs
+      else
+        funs
+    in
     if [] = funs && not (S.D.is_bot man.local) then begin
       M.msg_final Warning ~category:Unsound ~tags:[Category Call] "No suitable function to call";
       M.warn ~category:Unsound ~tags:[Category Call] "No suitable function to be called at call site. Continuing with state before call.";
