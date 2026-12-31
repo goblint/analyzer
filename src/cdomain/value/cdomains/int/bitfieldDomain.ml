@@ -407,6 +407,18 @@ module BitfieldFunctor (Ints_t : IntOps.IntOps): Bitfield_SOverflow with type in
     let casted = (Ints_t.of_bigint (Size.cast ik ((Ints_t.to_bigint (fst result)))), Ints_t.of_bigint (Size.cast ik ((Ints_t.to_bigint (snd result)))))
     in (wrap ik casted, {underflow=false; overflow=false})
 
+  let to_interval_exact ((z, o) as bf) =
+    (* A bitfield with known bounds represents a contiguous interval
+       exactly when its unknown bits form a low-order suffix,
+       i.e. their mask is 2^k - 1 (including 0 for a singleton). *)
+    let unknown = z &: o in
+    if BArith.is_invalid bf || (unknown &: (unknown +: Ints_t.one)) <>: Ints_t.zero then
+      None
+    else
+      match minimal bf, maximal bf with
+      | Some l, Some u -> Some (l, u)
+      | _ -> None
+
   let of_bool _ik = function true -> BArith.one | false -> BArith.zero
 
   let to_bool d =

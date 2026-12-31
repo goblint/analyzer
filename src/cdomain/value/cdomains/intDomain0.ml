@@ -158,6 +158,8 @@ sig
 
   include SOverflow
 
+  val to_interval_exact : t -> (int_t * int_t) option
+
   (* necessary for baseInvariant *)
   val refine_bor : Cil.ikind -> t -> t -> t -> t * t
   val refine_band : Cil.ikind -> t -> t -> t -> t * t

@@ -276,6 +276,29 @@ struct
   let assert_equal x y =
     OUnit.assert_equal ~printer:I.show x y
 
+  let test_to_interval_exact =
+    let module B = BitfieldDomain.Bitfield in
+    let check name bf expected =
+      name >:: fun _ -> OUnit2.assert_equal ~msg:(B.show bf) expected (B.to_interval_exact bf)
+    in
+    (* Construct bitfields directly to test to_interval_exact independently of of_interval. *)
+    let masks z o = of_int z, of_int o in
+    let bounds l u = Some (of_int l, of_int u) in
+    [
+      check "singleton" (masks (-43) 42) (bounds 42 42);
+      check "negative singleton" (masks 41 (-42)) (bounds (-42) (-42));
+      check "zero sign bit" (minus_one, Z.of_string "2147483647") (Some (zero, Z.of_string "2147483647"));
+      check "leading zeros" (masks (-1) 536870911) (bounds 0 536870911);
+      check "fixed positive prefix" (masks (-9) 15) (bounds 8 15);
+      check "fixed negative prefix" (masks 7 (-1)) (bounds (-8) (-1));
+      check "even numbers" (masks (-1) 14) None;
+      check "negative odd numbers" (masks 6 (-1)) None;
+      check "gap in unknown bits" (masks (-3) 7) None;
+      check "unknown sign" (masks (-1) (-1)) None;
+      check "invalid low bit" (masks (-2) 0) None;
+      check "bottom" (B.bot ()) None;
+    ]
+
   let test_of_int_to_int _ =
     let b1 = I.of_int ik (of_int 17) in
     OUnit.assert_equal 17 (I.to_int b1 |> Option.get |> to_int)
@@ -939,6 +962,7 @@ struct
     "test_widen_2" >:: test_widen_2;
 
 
+    "test_to_interval_exact" >::: test_to_interval_exact;
     "test_of_interval" >:: test_of_interval;
     "test_of_bool" >:: test_of_bool;
     "test_to_bool" >:: test_to_bool;
