@@ -403,6 +403,85 @@ struct
     assert_of_interval (-3) 17;
     assert_of_interval (-17) 3
 
+  let test_of_interval_exhaustive _ =
+    (* Compare with the join of all concrete values, including intervals
+       where the endpoints agree on low bits that vary in between. *)
+    List.iter (fun ik ->
+        let lo, hi = IntDomain.Size.range ik in
+        for l = to_int lo to to_int hi do
+          let expected = ref (I.bot ()) in
+          for u = l to to_int hi do
+            expected := I.join ik !expected (I.of_int ik (of_int u));
+            let actual = I.of_interval ik (of_int l, of_int u) in
+            if not (I.equal !expected actual) then
+              OUnit2.assert_equal ~printer:I.show ~cmp:I.equal
+                ~msg:(Printf.sprintf "interval [%d, %d]" l u) !expected actual
+          done
+        done
+      ) [Cil.IBool; Cil.ISChar; Cil.IUChar]
+
+  let test_of_interval_wide _ =
+    List.iter (fun ik ->
+        let lo, hi = IntDomain.Size.range ik in
+        let signed = Z.sign lo < 0 in
+        let check l u =
+          let expected = ref (I.bot ()) in
+          for offset = 0 to Z.to_int (Z.sub u l) do
+            let v = Z.add l (Z.of_int offset) in
+            expected := I.join ik !expected (I.of_int ik v)
+          done;
+          OUnit2.assert_equal ~printer:I.show ~cmp:I.equal
+            ~msg:(Printf.sprintf "interval [%s, %s]" (Z.to_string l) (Z.to_string u))
+            !expected (I.of_interval ik (l, u))
+        in
+        (* Singleton intervals at the integer kind's bounds. *)
+        check lo lo;
+        check hi hi;
+
+        (* Intervals near the integer kind's bounds. *)
+        check lo (Z.add lo (Z.of_int 7));
+        check (Z.sub hi (Z.of_int 7)) hi;
+
+        (* Interval crossing a high-order bit boundary. *)
+        let boundary = Z.shift_left Z.one (Stdlib.pred (Z.numbits hi)) in
+        check (Z.sub boundary (Z.of_int 3)) (Z.add boundary (Z.of_int 3));
+
+        (* Interval crossing zero. *)
+        if signed then
+          check (Z.of_int (-3)) (Z.of_int 3)
+      ) [Cil.IInt; Cil.IUInt; Cil.ILongLong; Cil.IULongLong]
+
+  let test_of_interval_large_ranges _ =
+    List.iter (fun ik ->
+        let lo, hi = IntDomain.Size.range ik in
+        let interval l u = I.of_interval ik (l, u) in
+
+        (* Entire integer kind's range. *)
+        assert_equal (I.top_of ik) (interval lo hi);
+
+        (* Non-negative values. *)
+        let nonnegative = I.join ik (I.of_int ik Z.zero) (I.of_int ik hi) in
+        assert_equal nonnegative (interval Z.zero hi);
+
+        (* Narrowing the interval without changing the common prefix produces the same bitfield. *)
+        assert_equal nonnegative (interval Z.one (Z.pred hi));
+
+        (* Negative values and intervals crossing zero. *)
+        if Z.sign lo < 0 then (
+          let negative = I.join ik (I.of_int ik lo) (I.of_int ik Z.minus_one) in
+          assert_equal negative (interval lo Z.minus_one);
+          assert_equal (I.top_of ik) (interval Z.minus_one Z.zero)
+        )
+      ) [Cil.IInt; Cil.IUInt; Cil.ILongLong; Cil.IULongLong]
+
+  let test_of_interval_clamping _ =
+    let ik = Cil.IUChar in
+    let interval l u = I.of_interval ik (of_int l, of_int u) in
+    assert_equal (I.top_of ik) (interval (-1) 256);
+    assert_equal (I.of_int ik zero) (interval (-5) (-1));
+    assert_equal (I.of_int ik one) (interval 257 258);
+    assert_equal (I.of_int ik (of_int 9)) (interval 9 3)
+
   let test_of_bool _ =
     let b1 = I.of_bool ik true in
     let b2 = I.of_bool ik false in
@@ -940,6 +1019,10 @@ struct
 
 
     "test_of_interval" >:: test_of_interval;
+    "test_of_interval_exhaustive" >:: test_of_interval_exhaustive;
+    "test_of_interval_wide" >:: test_of_interval_wide;
+    "test_of_interval_large_ranges" >:: test_of_interval_large_ranges;
+    "test_of_interval_clamping" >:: test_of_interval_clamping;
     "test_of_bool" >:: test_of_bool;
     "test_to_bool" >:: test_to_bool;
     "test_cast_to" >:: test_cast_to;
