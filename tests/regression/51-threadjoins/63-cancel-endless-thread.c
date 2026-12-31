@@ -1,4 +1,5 @@
 // PARAM: --set ana.path_sens[+] threadflag --set ana.activated[+] thread --set ana.base.privatization mutex-meet-tid
+// Same program as 56-cancel-endless, but with thread instead of threadJoins.
 #include <pthread.h>
 #include <unistd.h>
 #include <goblint.h>
@@ -7,6 +8,7 @@ int g;
 pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
 
 void *thread(void *arg) {
+  sleep(1); // cancellation point, so g = 1 need not happen
   pthread_mutex_lock(&mutex);
   g = 1;
   pthread_mutex_unlock(&mutex);
