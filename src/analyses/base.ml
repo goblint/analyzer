@@ -2708,21 +2708,14 @@ struct
       Option.map_default (fun lv -> assign man lv e) man.local lv
     (**Floating point classification and trigonometric functions defined in c99*)
     | Math { fun_args; }, _ ->
-      let apply_unary fk float_fun x =
-        let eval_x = eval_rv ~man st x in
-        begin match eval_x with
-          | Float float_x -> float_fun (FD.cast_to fk float_x)
-          | _ -> failwith ("non-floating-point argument in call to function "^f.vname)
-        end
+      let eval_float fk x =
+        match eval_rv ~man st x with
+        | Float float_x -> FD.cast_to fk float_x
+        (* An unknown value, e.g., of a parameter of a function analyzed without a caller, is any float. *)
+        | _ -> FD.top_of fk
       in
-      let apply_binary fk float_fun x y =
-        let eval_x = eval_rv ~man st x in
-        let eval_y = eval_rv ~man st y in
-        begin match eval_x, eval_y with
-          | Float float_x, Float float_y -> float_fun (FD.cast_to fk float_x) (FD.cast_to fk float_y)
-          | _ -> failwith ("non-floating-point argument in call to function "^f.vname)
-        end
-      in
+      let apply_unary fk float_fun x = float_fun (eval_float fk x) in
+      let apply_binary fk float_fun x y = float_fun (eval_float fk x) (eval_float fk y) in
       let apply_abs ik x =
         let eval_x = eval_rv ~man st x in
         begin match eval_x with
