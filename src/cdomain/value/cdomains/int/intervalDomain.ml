@@ -299,7 +299,7 @@ struct
       | _, _->
         let is_nonneg x = Ints_t.compare x Ints_t.zero >= 0 in
         match i1, i2 with
-        | Some (x1, x2), Some (y1,y2) when is_nonneg x1 && is_nonneg y1 ->
+        | Some (x1, x2), Some (y1,y2) when is_nonneg x1 && is_nonneg y1 && Ints_t.compare y1 (Ints_t.of_int (Size.bit ik)) < 0 ->
           of_interval ik (Ints_t.zero, Ints_t.div x2 (Ints_t.shift_left Ints_t.one (Ints_t.to_int y1)))
         | _ -> (top_of ik, {underflow=false; overflow=false})
 
@@ -321,6 +321,9 @@ struct
     | _   , true -> raise (ArithmeticOnIntegerBot (Printf.sprintf "%s op %s" (show a) (show b)))
     | _ ->
       match a, minimal b, maximal b with
+      | Some _, Some bl, Some bu when Ints_t.compare bl Ints_t.zero >= 0 && Ints_t.compare bu (Ints_t.of_int (Size.bit ik)) >= 0 ->
+        (* A shift by the width or more is undefined, and computing 1 << bu could exhaust the memory. *)
+        (top_of ik, {underflow=false; overflow=true})
       | Some a, Some bl, Some bu when (Ints_t.compare bl Ints_t.zero >= 0) ->
         (try
            let r = IArith.shift_left a (Ints_t.to_int bl, Ints_t.to_int bu) in
