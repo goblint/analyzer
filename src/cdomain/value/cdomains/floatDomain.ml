@@ -1230,8 +1230,9 @@ module FloatDomTupleImpl = struct
     create { fi= (fun (type a) (module F : FloatDomain with type t = a) -> F.top); }
   let bot =
     create { fi= (fun (type a) (module F : FloatDomain with type t = a) -> F.bot); }
-  let top_of =
-    create { fi= (fun (type a) (module F : FloatDomain with type t = a) -> F.top_of); }
+  let top_of = function
+    | FFloat16 -> None (* Keep the float value without an interval for this unsupported kind. *)
+    | fkind -> create { fi= (fun (type a) (module F : FloatDomain with type t = a) -> F.top_of); } fkind
   let bot_of =
     create { fi= (fun (type a) (module F : FloatDomain with type t = a) -> F.bot_of); }
 
