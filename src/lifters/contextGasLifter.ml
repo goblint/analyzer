@@ -111,6 +111,8 @@ let get_gas_lifter () =
       let names x = Format.asprintf "%d" x
     end)
   in
+  (* A thread has its own call stack, so it may start with full gas instead of with the gas of the call that creates it. *)
+  let thread_full = get_bool "ana.context.gas_thread_full" in
   if get_string "ana.context.gas_scope" = "global" then
     let module GlobalGas:Gas = struct
       module M = GasChain
@@ -120,7 +122,7 @@ let get_gas_lifter () =
 
       (* callee gas = caller gas - 1 *)
       let callee_gas f v = max 0 (v - 1)
-      let thread_gas f v = max 0 (v - 1)
+      let thread_gas f v = if thread_full then startgas () else max 0 (v - 1)
     end
     in
     (module ContextGasLifter(GlobalGas):Spec2Spec)
@@ -137,11 +139,14 @@ let get_gas_lifter () =
         let c = Option.default (G.bot ()) (M.find_opt f v) in
         M.add f (max 0 c-1) v
       let thread_gas f v =
-        match Cilfacade.find_varinfo_fundec f with
-        | fd ->
-          callee_gas fd v
-        | exception Not_found ->
-          callee_gas Cil.dummyFunDec v
+        if thread_full then
+          startgas ()
+        else
+          match Cilfacade.find_varinfo_fundec f with
+          | fd ->
+            callee_gas fd v
+          | exception Not_found ->
+            callee_gas Cil.dummyFunDec v
     end
     in
     (module ContextGasLifter(PerFunctionGas):Spec2Spec)

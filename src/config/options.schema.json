@@ -1098,6 +1098,12 @@
               "enum": ["global","function"],
               "default": "global"
             },
+            "gas_thread_full": {
+              "title": "ana.context.gas_thread_full",
+              "description": "Whether a created thread starts with full gas, as it has its own call stack. Otherwise, with 'global' gas, it starts with the gas of its creator minus one, and with gas per 'function', with the gas of its creator, minus one for its start routine.",
+              "type": "boolean",
+              "default": false
+            },
             "callString_length": {
               "title": "ana.context.callString_length",
               "description": "Length of the call string that should be used as context for the call_string and/or call_site analyses. In case the value is zero, the analysis is context-insensitive. For a negative value, an infinite call string is used! For this option to have an effect, one of the analyses in `callstring.ml` must be activated.",
