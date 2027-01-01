@@ -96,12 +96,14 @@ struct
     let (n, current, (td, _)) = man.local in
     [man.local, (n, current, (td,TD.bot ()))]
 
-  let combine_env man lval fexp f args fc ((n,current,(_, au_ftd)) as au) f_ask =
-    let (_, _, (td, ftd)) = man.local in
+  let combine_env man lval fexp f args fc (_, _, ((_, au_ftd) as au_tds)) f_ask =
+    (* A call does not change the current thread. The callee's may be the join of its callers' threads, if its context
+       does not contain the thread, e.g., beyond the context gas. *)
+    let (n, current, (td, ftd)) = man.local in
     if not (GobConfig.get_bool "ana.thread.context.create-edges") then
       (n,current,(TD.join td au_ftd, TD.join ftd au_ftd))
     else
-      au
+      (n,current,au_tds)
 
   let created (_, current, (td, _)) =
     match current with
