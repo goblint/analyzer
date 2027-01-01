@@ -2195,8 +2195,20 @@ struct
   let make_entry ?(thread=false) (man:(D.t, G.t, C.t, V.t) Analyses.man) fundec args: D.t =
     let ask = Analyses.ask_of_man man in
     let st: store = man.local in
-    (* Evaluate the arguments. *)
-    let vals = List.map (eval_rv ~man st) args in
+    let rec eval_args formals args = match formals, args with
+      | _, [] -> []
+      | [], args -> List.map (eval_rv ~man st) args (* variadic arguments *)
+      | formal :: formals, arg :: args ->
+        let value =
+          (* For entries without a caller, only the formal provides the type. *)
+          if arg = MyCFG.unknown_exp then
+            VD.top_value ~varAttr:formal.vattr formal.vtype
+          else
+            eval_rv ~man st arg
+        in
+        value :: eval_args formals args
+    in
+    let vals = eval_args fundec.sformals args in
     (* generate the entry states *)
     (* If we need the globals, add them *)
     (* TODO: make this is_private PrivParam dependent? PerMutexOplusPriv should keep *)
