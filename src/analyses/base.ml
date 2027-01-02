@@ -2245,7 +2245,20 @@ struct
         {st with cpa = new_cpa}
     in
     (* Assign parameters to arguments *)
-    let pa = GobList.combine_short fundec.sformals vals in (* TODO: is it right to ignore missing formals/args? *)
+    (* CIL converts each argument to the parameter type in the type of the called expression. The callee's own parameter
+       may have another type: when it is called through a function pointer of another type (undefined behavior, but
+       common for callbacks and thread start routines), or as a candidate for an unknown function. A value must have
+       its variable's type, e.g., an integer its ikind, so convert the argument as CIL does for a direct call
+       (C11 6.5.2.2.7). *)
+    let cast_arg formal arg value =
+      let sig_without_attrs t = typeSigWithAttrs (fun _ -> []) t in
+      match Cilfacade.typeOf arg with
+      | t when sig_without_attrs t = sig_without_attrs formal.vtype -> value
+      | _ -> VD.cast ~kind:Implicit formal.vtype value
+      | exception Cilfacade.TypeOfError _ -> VD.cast ~kind:Implicit formal.vtype value
+    in
+    let pa = GobList.combine_short fundec.sformals (List.combine args vals) in (* TODO: is it right to ignore missing formals/args? *)
+    let pa = List.map (fun (formal, (arg, value)) -> (formal, cast_arg formal arg value)) pa in
     add_to_array_map fundec pa;
     let new_cpa = CPA.add_seq (List.to_seq pa) st'.cpa in
     (* List of reachable variables *)
