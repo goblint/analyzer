@@ -382,74 +382,169 @@ struct
     | TComp (ci, _), Field (f, offset) when CilType.Compinfo.equal f.fcomp ci -> offset_type f.ftype offset
     | _ -> None
 
-  (** The offset and length in bytes of the non-empty part of a variable at a well-typed constant offset. *)
+  (** The index of a per-element lock in the offset of a must-held lock: the element that an access touches, i.e., the
+      lock is in the same element of an array as the accessed part. Goblint's must-held locks have no negative
+      indices. *)
+  let each_index = Z.minus_one
+
+  let is_each_index e = match getInteger e with Some i -> Z.equal i each_index | None -> false
+
+  (** The offset in an object of the first element's part, for a per-element lock or a region of every element. *)
+  let rec first_element: offset -> offset = function
+    | NoOffset -> NoOffset
+    | Field (f, offset) -> Field (f, first_element offset)
+    | Index (e, offset) -> Index ((if is_each_index e then zero else e), first_element offset)
+
+  (** The offset of an access or lock relative to its object. An offset of fields in an array of structs, e.g., in an
+      allocation accessed through a pointer to its start, is in the first element. *)
+  let normalize_offset (v: varinfo) offset =
+    let t = object_type v in
+    match unrollType t, offset with
+    | TArray (elem, _, _), Field _ when offset_type t offset = None && offset_type elem offset <> None -> Index (zero, offset)
+    | _ -> offset
+
+  (** The offset and length in bytes of the non-empty part of a variable at a well-typed constant offset. An array of
+      unknown length, e.g., an allocation of unknown size, has no end. *)
   let byte_range (v: varinfo) offset =
     let t = object_type v in
+    let offset = first_element offset in
     match offset_type t offset with
     | None -> None
     | Some _ ->
-      match bitsOffset t offset, bitsSizeOf t with
+      let size () = match unrollType t with TArray (_, None, _) -> max_int | _ -> bitsSizeOf t in
+      match bitsOffset t offset, size () with
       | (start, width), size when start >= 0 && width > 0 && start + width <= size && start mod 8 = 0 && width mod 8 = 0 ->
         Some (start / 8, width / 8)
       | _ -> None
       | exception SizeOfError _ -> None
 
-  (** A region of a global object: the part selected by nested struct fields, or the whole object if there are none. *)
+  (** The stride and count in bytes of the array whose every element an offset selects: of the array at the first
+      index for which [each] holds. *)
+  let rec strided ~each t (offset: offset) =
+    match unrollType t, offset with
+    | TArray (elem, length, _), Index (e, _) when each e ->
+      let count = Option.bind length (fun l -> Option.bind (getInteger (constFold true l)) (fun z -> if Z.fits_int z then Some (Z.to_int z) else None)) in
+      (try Some (Cilfacade.bytesSizeOf elem, count) with SizeOfError _ -> None)
+    | TArray (elem, _, _), Index (_, offset) -> strided ~each elem offset
+    | TComp (ci, _), Field (f, offset) when CilType.Compinfo.equal f.fcomp ci -> strided ~each f.ftype offset
+    | _ -> None
+
+  let yaml_count = function Some count -> `Float (float_of_int count) | None -> `Null
+
+  (** A region of a global object: the part selected by a path of nested struct fields, possibly in every element of an
+      array of structs, or the whole object if the path is empty. *)
   module Region =
   struct
-    type t = varinfo * fieldinfo list
+    (** A step of a path: a struct member, or every element of an array, i.e., the same part of each of its elements. A
+        path has at most one [Each], followed by a member. *)
+    type step = Member of fieldinfo | Each
 
-    let name ((v, fields): t) = String.concat "." (object_name v :: List.map (fun f -> f.fname) fields)
-    let offset fields = List.fold_right (fun f offset -> Field (f, offset)) fields NoOffset
+    type t = varinfo * step list
 
-    let rec is_prefix fields fields' =
-      match fields, fields' with
+    let equal_step a b = match a, b with
+      | Member f, Member f' -> CilType.Fieldinfo.equal f f'
+      | Each, Each -> true
+      | _ -> false
+
+    let component = function Member f -> f.fname | Each -> "-" (* not a C identifier *)
+
+    let name ((v, path): t) = String.concat "." (object_name v :: List.map component path)
+    let offset path = List.fold_right (fun step offset -> match step with
+        | Member f -> Field (f, offset)
+        | Each -> Index (integer (Z.to_int each_index), offset)
+      ) path NoOffset
+
+    let rec is_prefix path path' =
+      match path, path' with
       | [], _ -> true
-      | f :: fields, f' :: fields' -> CilType.Fieldinfo.equal f f' && is_prefix fields fields'
+      | s :: path, s' :: path' -> equal_step s s' && is_prefix path path'
       | _ :: _, [] -> false
 
-    (** The smallest region containing an accessed offset. Array elements and union members are not distinguished
-        from the whole array or union. An offset that does not fit the type may access anything in the object. *)
+    (** The stride and count of a region of every element of an array. *)
+    let strided ((v, path): t) = strided ~each:is_each_index (object_type v) (offset path)
+
+    (** The smallest region containing an accessed offset. An element of an array of structs is in the region of every
+        element, at most one level deep. Other array elements and union members are not distinguished from the whole
+        array or union. An offset that does not fit the type may access anything in the object. *)
     let accessed_fields (v: varinfo) offset =
-      let rec fields t (offset: offset) =
+      let is_struct t = match unrollType t with TComp ({cstruct = true; _}, _) -> true | _ -> false in
+      let rec path ~each t (offset: offset) =
         match unrollType t, offset with
         | _, NoOffset -> []
-        | TComp (ci, _), Field (f, offset) when ci.cstruct -> f :: fields f.ftype offset
+        | TComp (ci, _), Field (f, offset) when ci.cstruct -> Member f :: path ~each f.ftype offset
+        | TArray (elem, _, _), Index (_, (Field _ as offset)) when each && is_struct elem -> Each :: path ~each:false elem offset
         | _ -> []
       in
       let t = object_type v in
-      match offset_type t offset with
-      | Some _ -> fields t offset
+      let offset = normalize_offset v offset in
+      match offset_type t (first_element offset) with
+      | Some _ -> path ~each:true t offset
       | None -> []
   end
 
-  (** A lock at a constant offset in a global object. *)
+  (** A lock at a constant offset in a global object, or a per-element lock, whose offset has [each_index] as the index
+      of the element that an access touches. *)
   module Lock =
   struct
-    type t = {var: varinfo; offset: offset; bytes: int; (** Offset in bytes. *) kind: string}
+    type t = {var: varinfo; offset: offset; bytes: int; (** Offset in bytes, in the first element for a per-element lock. *) kind: string}
 
     let name lock =
       let rec components: offset -> string list = function
         | NoOffset -> []
         | Field (f, offset) -> f.fname :: components offset
+        | Index (e, offset) when is_each_index e -> Region.component Each :: components offset
         | Index (e, offset) -> (match getInteger e with Some i -> Z.to_string i | None -> assert false (* constant *)) :: components offset
       in
       String.concat "." (object_name lock.var :: components lock.offset)
 
+    (** The stride and count of a per-element lock. *)
+    let strided lock = strided ~each:is_each_index (object_type lock.var) lock.offset
+
+    let rec eaches: offset -> int = function
+      | NoOffset -> 0
+      | Field (_, offset) -> eaches offset
+      | Index (e, offset) -> (if is_each_index e then 1 else 0) + eaches offset
+
+    let is_per_element lock = eaches lock.offset > 0
+
     (** A must-held lock is in a global, or in an allocation. In an allocation of many generations, it is the lock in
-        the generation of the access, i.e., a per-instance lock. *)
+        the generation of the access, i.e., a per-instance lock. A per-element lock is in the element of an array that
+        the access touches, at most one level deep. *)
     let of_must_lock ((var, offset): LockDomain.MustLock.t) =
       let t = object_type var in
-      match Offset.Z.to_cil offset with
+      match normalize_offset var (Offset.Z.to_cil offset) with
       | NoOffset -> Option.map (fun kind -> {var; offset = NoOffset; bytes = 0; kind}) (lock_kind t)
       | offset ->
-        match Option.bind (offset_type t offset) lock_kind, byte_range var offset with
-        | Some kind, Some (bytes, _) -> Some {var; offset; bytes; kind}
+        match Option.bind (offset_type t (first_element offset)) lock_kind, byte_range var offset with
+        | Some kind, Some (bytes, _) ->
+          let lock = {var; offset; bytes; kind} in
+          if eaches offset > 1 || (is_per_element lock && strided lock = None) then None else Some lock
         | _ -> None
 
     (** Whether the lock is a part of the region. *)
-    let is_in ((v, fields): Region.t) lock =
-      CilType.Varinfo.equal v lock.var && Region.is_prefix fields (Region.accessed_fields v lock.offset)
+    let is_in ((v, path): Region.t) lock =
+      CilType.Varinfo.equal v lock.var && Region.is_prefix path (Region.accessed_fields v lock.offset)
+
+    (** Whether a per-element lock can protect a region: one of every element of the same array in the same object. A
+        lock of a single instance can protect any region. *)
+    let can_protect ((v, path): Region.t) lock =
+      if not (is_per_element lock) then true
+      else
+        let rec before_each: offset -> offset option = function
+          | NoOffset -> None
+          | Field (f, offset) -> Option.map (fun o -> Field (f, o)) (before_each offset)
+          | Index (e, _) when is_each_index e -> Some NoOffset
+          | Index (e, offset) -> Option.map (fun o -> Index (e, o)) (before_each offset)
+        in
+        let rec path_before_each = function
+          | [] -> None
+          | Region.Each :: _ -> Some []
+          | s :: path -> Option.map (fun p -> s :: p) (path_before_each path)
+        in
+        CilType.Varinfo.equal v lock.var &&
+        match before_each lock.offset, path_before_each path with
+        | Some lock_prefix, Some region_prefix -> CilType.Offset.equal lock_prefix (Region.offset region_prefix)
+        | _ -> false
   end
 
   let globals () =
@@ -498,7 +593,7 @@ struct
       it to an integer, passing it to unknown code or a function pointer, or as a variadic argument of the file's
       functions. Since Goblint does not track casts to or from pointers to floats, the address of a float always
       escapes, and so does every address cast to a pointer to a float. *)
-  let escaping_addresses (file: file): (varinfo * fieldinfo list) list =
+  let escaping_addresses (file: file): Region.t list =
     let fundecs = Hashtbl.create 113 in
     List.iter (function GFun (fd, _) -> Hashtbl.replace fundecs fd.svar.vid fd | _ -> ()) file.globals;
     let global_escapes = ref [] in
@@ -678,7 +773,8 @@ struct
     List.filter_map (fun must_lock ->
         match Lock.of_must_lock must_lock with
         | Some lock when object_site lock.var <> None && not (Lock.is_in region lock) (* a lock cannot protect itself *)
-                         && (match allocation lock.var with Some {many = true; _} -> CilType.Varinfo.equal lock.var global | _ -> true) ->
+                         && (match allocation lock.var with Some {many = true; _} -> CilType.Varinfo.equal lock.var global | _ -> true)
+                         && Lock.can_protect region lock ->
           Some (must_lock, lock)
         | _ -> None
       ) locks
@@ -689,28 +785,39 @@ struct
     else List.map snd (exportable_locks region (LockDomain.MustLockset.elements locks))
 
   (** The facts that [protect] finds for the largest regions of a global, top-down from the whole object. Each access
-      consists of the accessed fields and some data. [protect region accesses] gives the facts for a data region with
-      the accesses that may reach it, and whether no part of it needs to be considered. A part with a synchronization
-      object is not a data region, and a bit-field shares its memory location with others. *)
+      consists of the accessed path and some data. [protect region accesses] gives the facts for a data region with
+      the accesses that may reach it, and whether no part of it needs to be considered. The parts of a struct are its
+      members, and those of an array of structs the members of every element, at most one level deep. A part with a
+      synchronization object is not a data region, and a bit-field shares its memory location with others. *)
   let fold_regions (global: varinfo) accesses protect =
-    let rec regions fields t accesses =
-      let region = (global, List.rev fields) in
-      let is_data = match fields with
-        | [] | {fbitfield = None; _} :: _ -> not (contains_sync_type t) && byte_range global (Region.offset (List.rev fields)) <> None
+    let is_struct t = match unrollType t with TComp ({cstruct = true; _}, _) -> true | _ -> false in
+    let rec regions path t accesses =
+      let region = (global, List.rev path) in
+      let is_data = match path with
+        | [] -> not (contains_sync_type t) && (byte_range global NoOffset <> None || (match unrollType t with TArray (_, None, _) -> true | _ -> false))
+        | Region.Member {fbitfield = None; _} :: _ -> not (contains_sync_type t) && byte_range global (Region.offset (List.rev path)) <> None
         | _ -> false
       in
       let (facts, done_) = if is_data then protect region accesses else ([], false) in
-      match unrollType t with
-      | TComp ({cstruct = true; cfields; _}, _) when not done_ ->
-        facts @ List.concat_map (fun f ->
-            regions (f :: fields) f.ftype (List.filter_map (fun (accessed, data) ->
-                match accessed with
-                | [] -> Some ([], data)
-                | f' :: accessed when CilType.Fieldinfo.equal f f' -> Some (accessed, data)
-                | _ -> None
-              ) accesses)
-          ) cfields
-      | _ -> facts
+      (* The regions of a part, with the accesses that may reach it: those of the whole, or of the part. *)
+      let part steps t =
+        let rec reaching steps accessed =
+          match steps, accessed with
+          | [], _ -> Some accessed
+          | _, [] -> Some []
+          | s :: steps, s' :: accessed -> if Region.equal_step s s' then reaching steps accessed else None
+        in
+        regions (List.rev_append steps path) t (List.filter_map (fun (accessed, data) -> Option.map (fun a -> (a, data)) (reaching steps accessed)) accesses)
+      in
+      if done_ then facts
+      else match unrollType t with
+        | TComp ({cstruct = true; cfields; _}, _) -> facts @ List.concat_map (fun f -> part [Member f] f.ftype) cfields
+        | TArray (elem, _, _) when is_struct elem && not (List.exists (Region.equal_step Each) path) ->
+          begin match unrollType elem with
+            | TComp ({cfields; _}, _) -> facts @ List.concat_map (fun f -> part [Each; Member f] f.ftype) cfields
+            | _ -> facts
+          end
+        | _ -> facts
     in
     if object_site global = None then [] else regions [] (object_type global) accesses
 
@@ -761,18 +868,22 @@ struct
           if Hashtbl.mem region_vars vid then objects else field (lock_object lock) lock :: objects
         ) lock_vars []
     in
+    let strided = function
+      | Some (stride, count) -> [("stride", yaml_int stride); ("count", yaml_count count)]
+      | None -> []
+    in
     let region_fields =
-      Hashtbl.fold (fun name ((global, fields): Region.t) regions ->
-          let offset, length = match fields with
+      Hashtbl.fold (fun name ((global, path) as region: Region.t) regions ->
+          let offset, length = match path with
             | [] -> 0, `Null
             | _ ->
-              let (offset, length) = Option.get (byte_range global (Region.offset fields)) in
+              let (offset, length) = Option.get (byte_range global (Region.offset path)) in
               offset, yaml_int length
           in
-          ("region_" ^ name, `O [
-              ("object", `String (id "object_" global));
-              ("offset", yaml_int offset); ("length", length);
-            ]) :: regions
+          ("region_" ^ name, `O ([
+               ("object", `String (id "object_" global));
+               ("offset", yaml_int offset); ("length", length);
+             ] @ strided (Region.strided region))) :: regions
         ) regions []
     in
     let lock_fields =
@@ -781,7 +892,8 @@ struct
             | NoOffset -> []
             | _ -> [("offset", yaml_int lock.bytes)]
           in
-          ("lock_" ^ name, `O ([("object", `String (lock_object lock.var))] @ offset @ [("kind", `String lock.kind)])) :: locks
+          let stride = if Lock.is_per_element lock then strided (Lock.strided lock) else [] in
+          ("lock_" ^ name, `O ([("object", `String (lock_object lock.var))] @ offset @ stride @ [("kind", `String lock.kind)])) :: locks
         ) locks []
     in
     let facts =
@@ -810,7 +922,7 @@ struct
       ("entry_type", `String entry_type);
       ("metadata", YamlWitnessType.Metadata.to_yaml metadata);
       ("content", `O [
-          ("extension_version", `String "0.2");
+          ("extension_version", `String "0.3");
           ("compilation", `O [
               ("target", `String (target ()));
               ("flags", `A (List.map (fun flag -> `String flag) (GobConfig.get_string_list "pre.cppflags")));
@@ -1226,7 +1338,7 @@ struct
        A pointer to a field is assumed to only be used for accessing that field. *)
     let address_taken = Hashtbl.create 17 in (* the fields, with multiple bindings per global *)
     List.iter (fun ((v: varinfo), fields) ->
-        if not (List.exists (List.equal CilType.Fieldinfo.equal fields) (Hashtbl.find_all address_taken v.vid)) then
+        if not (List.exists (List.equal Concurrency.Region.equal_step fields) (Hashtbl.find_all address_taken v.vid)) then
           Hashtbl.add address_taken v.vid fields
       ) (Concurrency.escaping_addresses !Cilfacade.current_file);
     let defined = Hashtbl.create 113 in
@@ -1389,10 +1501,11 @@ struct
       | _ -> locks
     in
     (* The offsets in the accessed variable of the per-element locks held at an access: of the lock in the same element
-       as the accessed part, e.g., in the same instance of a struct, if the element is at an offset of fields, and
-       whether it is held exclusively. The accessed part's offset in the element is a suffix of its offset in the
-       variable, up to the values of indices. *)
-    let per_element_offsets ({offs_opt; per_element; _}: AccessDomain.Event.t) =
+       as the accessed part, e.g., in the same instance of a struct, and whether it is held exclusively. The accessed
+       part's offset in the element is a suffix of its offset in the variable, up to the values of indices. An index in
+       the element's offset is the element that the access touches, the index of a per-element lock. [offset] is the
+       access's offset, by default that of the event. *)
+    let per_element_offsets ?offset ({offs_opt; per_element; _}: AccessDomain.Event.t) =
       let rec same_shape offset offset' =
         match offset, offset' with
         | NoOffset, NoOffset -> true
@@ -1404,9 +1517,10 @@ struct
         if same_shape offset suffix then Some NoOffset
         else match offset with
           | Field (f, offset) -> Option.map (fun p -> Field (f, p)) (prefix offset suffix)
-          | Index _ | NoOffset -> None
+          | Index (_, offset) -> Option.map (fun p -> Index (Cil.integer (Z.to_int Concurrency.each_index), p)) (prefix offset suffix)
+          | NoOffset -> None
       in
-      match offs_opt, per_element with
+      match (match offset with Some _ -> offset | None -> offs_opt), per_element with
       | _, `Top | None, _ -> [] (* never accessed *)
       | Some offset, per_element ->
         List.filter_map (fun (access, lock, exclusive) ->
@@ -1422,7 +1536,7 @@ struct
     (* Allocations: an object for each allocation node of Goblint's heap variables, except stack allocations, which
        all its heap variables represent. It has one generation if a single unique heap variable represents it, i.e.,
        a unique thread allocates there at most once. Its type is the struct whose fields the accesses to it and its
-       locks name, else an array of bytes of the allocated size. Allocations of neither, or whose allocating call has
+       locks name, an array of that struct if they name them in elements, else an array of bytes of the allocated size. Allocations of neither, or whose allocating call has
        no exact anchor, are not exported. *)
     Hashtbl.reset Concurrency.allocations;
     let heap_objects = Hashtbl.create 17 in (* the representative of each heap variable, by vid *)
@@ -1470,13 +1584,28 @@ struct
               | exception _ -> None
             in
             let bytes_type = Option.map (fun bytes -> TArray (Cil.charType, Some (Cil.integer bytes), [])) bytes in
-            let typ = match List.sort_uniq CilType.Compinfo.compare (List.filter_map (function Field (f, _) -> Some f.fcomp | _ -> None) offsets) with
-              | [ci] when not (List.exists (function Index _ -> true | _ -> false) offsets) ->
+            (* The struct whose member an offset names first, in the allocation or in an element of it. *)
+            let heads = List.filter_map (function
+                | Field (f, _) -> Some (`Struct f.fcomp)
+                | Index (_, Field (f, _)) -> Some (`Elements f.fcomp)
+                | Index (_, Index _) -> Some `Other
+                | Index (_, NoOffset) | NoOffset -> None (* the whole allocation, or a whole element *)
+              ) offsets
+            in
+            let comps = List.sort_uniq CilType.Compinfo.compare (List.filter_map (function `Struct ci | `Elements ci -> Some ci | `Other -> None) heads) in
+            let typ = match comps with
+              | [ci] when not (List.mem `Other heads) ->
                 let t = TComp (ci, []) in
-                begin match bytes with
-                  | Some bytes when (try Cil.bitsSizeOf t > 8 * bytes with SizeOfError _ -> true) -> bytes_type
-                  | _ -> Some t
-                end
+                if List.exists (function `Elements _ -> true | _ -> false) heads then
+                  match (try Some (Cilfacade.bytesSizeOf t) with SizeOfError _ -> None), bytes with
+                  | Some size, Some bytes when size > 0 && bytes >= size && bytes mod size = 0 -> Some (TArray (t, Some (Cil.integer (bytes / size)), []))
+                  | Some size, None when size > 0 -> Some (TArray (t, None, [])) (* of unknown length *)
+                  | _ -> bytes_type
+                else
+                  begin match bytes with
+                    | Some bytes when (try Cil.bitsSizeOf t > 8 * bytes with SizeOfError _ -> true) -> bytes_type
+                    | _ -> Some t
+                  end
               | _ -> bytes_type
             in
             begin match typ, Concurrency.call_anchor loc f.vname with
@@ -1500,17 +1629,19 @@ struct
       let rec z_offset: offset -> Offset.Z.t option = function
         | NoOffset -> Some `NoOffset
         | Field (f, offset) -> Option.map (fun offset -> `Field (f, offset)) (z_offset offset)
+        | Index (e, offset) when Concurrency.is_each_index e -> Option.map (fun offset -> `Index (Concurrency.each_index, offset)) (z_offset offset)
         | Index _ -> None
       in
       match event.var_opt with
       | Some v ->
         let v = object_of v in
+        let offset = Option.map (Concurrency.normalize_offset v) event.offs_opt in
         List.fold_left (fun locks (offset, exclusive) ->
-            let kind = Option.bind (Concurrency.offset_type (Concurrency.object_type v) offset) Concurrency.lock_kind in
+            let kind = Option.bind (Concurrency.offset_type (Concurrency.object_type v) (Concurrency.first_element offset)) Concurrency.lock_kind in
             match kind, z_offset offset with
             | Some _, Some offset when exclusive || event.kind = Read -> LockDomain.MustLockset.add (v, offset) locks
             | _ -> locks
-          ) (access_locks event) (per_element_offsets event)
+          ) (access_locks event) (per_element_offsets ?offset event)
       | None -> access_locks event
     in
     (* The accesses to a global of the given access events, as the accessed fields and the locks held. *)
@@ -1995,7 +2126,7 @@ struct
                       ) var_opt
                     in
                     let same (target', is_main', locks') =
-                      Option.equal (fun (vid, fields) (vid', fields') -> vid = vid' && List.equal CilType.Fieldinfo.equal fields fields') target target'
+                      Option.equal (fun (vid, fields) (vid', fields') -> vid = vid' && List.equal Concurrency.Region.equal_step fields fields') target target'
                       && Bool.equal is_main is_main' && LockDomain.MustLockset.equal locks locks'
                     in
                     if not (List.exists same !seen) then (

@@ -21,7 +21,7 @@
 
   $ sed -n '/  content:/,$p' witness.yml
     content:
-      extension_version: "0.2"
+      extension_version: "0.3"
       compilation:
         target: x86_64-linux-gnu
         flags: []
@@ -142,7 +142,7 @@ joined. Accesses to the _Atomic counter are atomic.
 
   $ sed -n '/  content:/,$p' threads.yml
     content:
-      extension_version: "0.2"
+      extension_version: "0.3"
       compilation:
         target: x86_64-linux-gnu
         flags: []
@@ -962,6 +962,67 @@ pointers, such as those of the accounts that the workers could get, are not memo
         during: initialized_34_3
         lock: lock_alloc_28_20.m
         region: region_alloc_28_20.balance
+      - id: accesses_1
+
+In an array of structs, a lock in the same element as an accessed field is a per-element lock: the mutex of each bucket
+protects the count of the same bucket, in the global array and in the allocation, whose accesses name elements of the
+bucket struct, so it is an array of buckets of unknown length. The hits are written without a lock.
+
+  $ goblint --enable witness.yaml.enabled --set 'witness.yaml.entry-types[*]' x_c2rust_concurrency --set 'ana.activated[+]' var_eq --set 'ana.activated[+]' symb_locks --set witness.yaml.path buckets.yml buckets.c > /dev/null
+  [Warning] The concurrency witness exporter implicitly activates threadJoins analysis.
+  [Warning] The concurrency witness exporter implicitly activates thread analysis.
+  [Warning] The concurrency witness exporter implicitly disables sem.thread.fail: its facts are about successful pthread calls.
+  [Warning] The concurrency witness exporter implicitly disables sem.asm.ignore: its facts must also hold for inline assembly.
+  $ sed -n '/^ *regions:/,/^ *epochs:/p' buckets.yml
+      regions:
+        region_alloc_30_3.-.count:
+          object: object_alloc_30_3
+          offset: 40
+          length: 4
+          stride: 48
+          count:
+        region_global_buckets:
+          object: object_global_buckets
+          offset: 0
+          length:
+        region_global_buckets.-.count:
+          object: object_global_buckets
+          offset: 40
+          length: 4
+          stride: 48
+          count: 8
+        region_heap_buckets:
+          object: object_heap_buckets
+          offset: 0
+          length:
+        region_n:
+          object: object_n
+          offset: 0
+          length:
+      locks:
+        lock_alloc_30_3.-.m:
+          object: object_alloc_30_3
+          offset: 0
+          stride: 48
+          count:
+          kind: mutex
+        lock_global_buckets.-.m:
+          object: object_global_buckets
+          offset: 0
+          stride: 48
+          count: 8
+          kind: mutex
+      epochs:
+  $ grep -A4 'predicate: protects' buckets.yml
+        predicate: protects
+        during: whole
+        lock: lock_global_buckets.-.m
+        region: region_global_buckets.-.count
+      - id: protects_2
+        predicate: protects
+        during: whole
+        lock: lock_alloc_30_3.-.m
+        region: region_alloc_30_3.-.count
       - id: accesses_1
 
 Facts for whole objects consider accesses through unknown pointers, too: the worker's unlocked write through the result
