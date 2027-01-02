@@ -20,27 +20,31 @@ module Spec =
 struct
   include Analyses.DefaultSpec
 
-  (** The must-held locks, and those of them that are held exclusively, i.e., not rwlocks held for reading. *)
+  (** The must-held locks, those of them that are held exclusively, i.e., not rwlocks held for reading, and the
+      addresses that the function may have unlocked since its entry, also in its callees. *)
   module D =
   struct
     module L = SymbLocksDomain.Symbolic
-    include Lattice.Prod (L) (L)
+    module U = Queries.AD
+    include Lattice.Prod3 (L) (L) (U)
     let name () = "symbolic locks"
-    let add ask ~write e (all, exclusive) = (L.add ask e all, if write then L.add ask e exclusive else exclusive)
-    let remove ask e (all, exclusive) = (L.remove ask e all, L.remove ask e exclusive)
-    let remove_var v (all, exclusive) = (L.remove_var v all, L.remove_var v exclusive)
-    let filter f (all, exclusive) = (L.filter f all, L.filter f exclusive)
-    let fold f (all, _) acc = L.fold f all acc
-    let is_exclusive e (_, exclusive) = L.S.mem e exclusive
+    let empty () = (L.top (), L.top (), U.empty ()) (* no locks held *)
+    let add ask ~write e (all, exclusive, unlocked) = (L.add ask e all, (if write then L.add ask e exclusive else exclusive), unlocked)
+    let remove (ask: Queries.ask) e (all, exclusive, unlocked) =
+      (L.remove ask e all, L.remove ask e exclusive, U.join unlocked (ask.f (Queries.MayPointTo e)))
+    let remove_var v (all, exclusive, unlocked) = (L.remove_var v all, L.remove_var v exclusive, unlocked)
+    let filter f (all, exclusive, unlocked) = (L.filter f all, L.filter f exclusive, unlocked)
+    let fold f (all, _, _) acc = L.fold f all acc
+    let is_exclusive e (_, exclusive, _) = L.S.mem e exclusive
   end
   include Analyses.ValueContexts(D)
 
   let name () = "symb_locks"
 
-  let startstate v = D.top ()
-  let threadenter man ~multiple lval f args = [D.top ()]
+  let startstate v = D.empty ()
+  let threadenter man ~multiple lval f args = [D.empty ()]
   let threadspawn man ~multiple lval f args fman = man.local
-  let exitstate  v = D.top ()
+  let exitstate  v = D.empty ()
 
   let branch man exp tv = man.local
   let body   man f = man.local
@@ -70,8 +74,44 @@ struct
     let rm list acc = List.fold_left (Fun.flip D.remove_var) acc list in
     rm fundec.slocals (rm fundec.sformals man.local)
 
-  let enter man lval fexp f args = [(man.local,man.local)]
-  let combine_env man lval fexp f args fc au f_ask = au
+  let enter man lval fexp f args =
+    let (all, exclusive, _) = man.local in
+    [(man.local, (all, exclusive, D.U.empty ()))]
+
+  (** Whether the value of an expression depends only on locals whose address is not taken, which a callee cannot
+      change: the address of a variable or of memory at such a pointer, with offsets of such indices. *)
+  let rec is_stable = function
+    | Const _ | SizeOf _ | SizeOfE _ | SizeOfStr _ | AlignOf _ | AlignOfE _ -> true
+    | Lval (Var v, offset) -> not v.vglob && not v.vaddrof && is_stable_offset offset
+    | Lval (Mem _, _) -> false
+    | AddrOf lval | StartOf lval -> is_stable_address lval
+    | UnOp (_, e, _) | CastE (_, _, e) -> is_stable e
+    | BinOp (_, e1, e2, _) -> is_stable e1 && is_stable e2
+    | Real _ | Imag _ | Question _ | AddrOfLabel _ -> false
+  and is_stable_address = function
+    | (Var _, offset) -> is_stable_offset offset
+    | (Mem e, offset) -> is_stable e && is_stable_offset offset
+  and is_stable_offset = function
+    | NoOffset -> true
+    | Field (_, offset) -> is_stable_offset offset
+    | Index (e, offset) -> is_stable e && is_stable_offset offset
+
+  (** After a call, the caller still holds a lock that the callee cannot have changed and may not have unlocked. In the
+      callee, the lock's expression may use the caller's locals, which the callee's state does not have, so that any
+      unlock there removes it. Whether the callee may have unlocked it is decided here, where the expression's value
+      is known, from the addresses it may have unlocked. *)
+  let combine_env man lval fexp f args fc au f_ask =
+    let (all, exclusive, unlocked) = man.local in
+    let (all', exclusive', unlocked') = au in
+    let ask = Analyses.ask_of_man man in
+    let kept lock =
+      is_stable lock && (D.U.is_bot unlocked' || D.U.is_bot (D.U.meet unlocked' (ask.f (Queries.MayPointTo lock))))
+    in
+    let restore caller callee =
+      if D.L.S.is_top caller || D.L.S.is_top callee then callee (* dead *)
+      else D.L.S.union callee (D.L.S.filter kept caller)
+    in
+    (restore all all', restore exclusive exclusive', D.U.join unlocked unlocked')
   let combine_assign man lval fexp f args fc st2 f_ask = man.local
 
   let get_locks e st =
